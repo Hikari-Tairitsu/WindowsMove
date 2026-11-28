@@ -1146,3 +1146,46 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   窗口静止、对象已左移。
 * 状态：已提交并推送 044765e（05136b2..044765e main -> main）。
 
+
+
+========================================================
+
+[2026-11-29] 局部单位：任意一个数字都能带 ms/s/m/bt/px/pt
+* 用户诉求：全局 Units/CoordUnits 只是默认值，个别值仍然需要 ms 或 pixel；
+  引入 bt/ms/pt/px，并扩展 s/m；解析层换算，不改旧谱面默认行为。
+* 语法：数字后紧跟后缀，允许中间空格、大小写不敏感；ms 毫秒、s 秒、m 分钟
+  （60000ms）、bt 拍（60000/BPM，无 BPM 报错）、px 像素、pt（percent 比例，
+  0.5pt=50%，也接受 pct/percent/%）。无后缀仍跟全局单位。
+* 代码：chart.h 新增 InlineUnit；chart.cpp 新增 NumberLiteral/ParseLiteral、
+  LiteralToChartTime/LiteralToChartCoord（ParseNumber 后）。时间槽接受
+  ms/s/m/bt，坐标槽接受 px/pt；写错槽位报“单位只能写在时间/坐标槽”。
+  AudioOffset 单独走 MillisecondsValue(timeScale=1)，Units:beat 下裸数字
+  仍是毫秒，写 2s 才按秒。
+* 组区间 =[group:N, t1, t2] 标记解析时不知道 BPM/全局单位，Group 新增
+  startRaw/endRaw/startUnit/endUnit，头部读完 BPM 后再统一换算，并延迟
+  校验 end>start；支持 0bt..4bt 等。
+* 对象改为逐字段单位：ChartObject/DrawnObject/CompiledObject/ObjectGeometry
+  的单一 percent 拆成 xPercent/yPercent/wPercent/hPercent；
+  ObjectParamSegment 增加 percent（一段只动一个属性）。space:view 对象
+  允许 x/y/w/h 各自 px/pt 混写，但动画 from/to 必须沿用该字段单位，
+  ViewLiteral 拒绝 px<->pt；屏幕对象混写会折成屏幕坐标，flag 回到全局。
+* 编译格式 kVersion 5->6：对象表写 4-bit percentMask(x=1,y=2,w=4,h=8)；
+  读 v3/v4/v5 时把旧单 bit percent 展开到四字段。--play 旧
+  object-show.wmb(v4)、object-demo.wmb(v3) 正常；v5 无现成文件，仅代码路径。
+* 新示例 charts\units.txt（8 s）：Units:beat/BPM:120/CoordUnits:percent；
+  窗口 x:96px, y:0.22, width:640px, height:240px；view 对象
+  position:(24px,0.18pt), size:(592px,0.42pt)；对象 y 0.18pt->0.30pt；
+  movePosition 0ms/2s/6s；controlSize 640px->720px；组 0bt..4bt
+  （BPM=120 即 0..2000ms）。--check：params 1/moves 3/sizes 1/objects 1/
+  shows 1/groups 1(1, 0-2000ms)，640x240 at (96,238)，duration 8.00s。
+  --diff 2001 samples/1 窗，位置/尺寸/对象均 0.00。
+* 自测：--selftest 92 条 OK、0 failure；新增 13g（beat+percent 下 2s/500ms/
+  AudioOffset 500/100px/0.5pt/组 0ms..2s/对象混写）与 13h（ms+px 下 4bt、
+  0.1pt、1bt 终点 500ms）；charts 递归 --check 0 失败。
+* 文档：SYNTAX.md 新增 2.1 后缀表与限制，头部表、5.3/5.4/5.6、第 7 章组区间、
+  第 9 章报错同步；charts/README 增 units.txt；根 README 功能行补单位；
+  SYNTAX.pdf 25 页，第 2 页 2.1 表/代码已目检。
+* 待确认/边界：pt 按 percent（0.5=50%）解释，不是 typographic point；
+  space:view 的 px<->pt 动画被限制为同单位；多屏虚拟原点非 0 时坐标换算
+  仍按 vw/vh 比例，未显式加 VirtualScreenBounds.left/top（1280x720 单屏已过）。
+* 状态：已提交并推送 b862679（fdcd1b1..b862679 main -> main）。
