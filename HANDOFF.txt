@@ -206,7 +206,8 @@ x=217 / w=418（容差 0.5 ms，因为 ClockMasterAt 二分给 999.999...）；
 WindowsMove\
   build.bat                    Debug 构建脚本
   WindowsMove.sln / .vcxproj   MSBuild 工程
-  README.md                    面向使用者的说明（含切线家族表、自测清单）
+  README.md                    简短说明（项目定位 + 编译运行 + 最小谱面 + 文档索引）；
+                               语法细节不写这里，一律指向 SYNTAX.pdf / SYNTAX.md
   SYNTAX.md                    语法参考（markdown）
   SYNTAX.pdf                   语法参考（A4 8 页，浏览器打印）
   HANDOFF.txt                  本文件
