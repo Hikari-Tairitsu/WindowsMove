@@ -151,7 +151,7 @@ addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 - `width` / `height` 是初始尺寸（同样按 `CoordUnits`），必须大于 0
 - `layer` **必须写**，是浮点数，相当于 z 轴：**layer 大的画在上面；layer 相同的，index 小的在上面**
 - `layer` 可以负数、可以小数（例如 `1.5` 插在 1 和 2 之间）
-- 目前 `addWindow` 只做声明＋登记：窗口怎么和真实窗口绑定，后面再加
+- `addWindow` 只做声明＋登记，不指定真实窗口；真实窗口用 `bindWindow` 绑定（见 5.2），没绑上的窗口就是**空窗口**
 - 给 `index: 0` 声明一次也可以，用来给主窗口定初值/图层；不声明就当作「本来就是那个 `Target:` 窗口」
 - 不能挂在 `<clock=N>` / `<window=(…)>` 上，也不能带 `=<group:N>`
 - 同一个 `index` 声明两次会报错，并指出前一次的行号
@@ -194,6 +194,51 @@ controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       # 什么都不写 → 默认窗口
 - 句法糖 `controlState` 展开出来的两条动作，共享同一个窗口列表
 - `addWindow` / `addClock` / `adjustClock` / `tangent` 这些声明类语句不能用 `<window=(…)>`，会报错
 - 编号必须是已经声明过的窗口（`0` 除外），否则报错并带行号
+
+---
+
+## 5.2 绑定真实窗口：`bindWindow(index: N, target: "标题", match: …)`
+
+`addWindow` 只说「谱面里有这个窗口」，`bindWindow` 才把它接到桌面上真实存在的窗口。程序完整读完 txt 后会先算出**需要几个窗口**（`addWindow` 声明过的、`bindWindow` 绑过的、以及所有排动作里点到的窗口取并集），再逐个找真实窗口：
+
+```
+addWindow(index: 0, x: 0.10, y: 0.15, width: 0.20, height: 0.15, layer: 0)
+addWindow(index: 1, x: 0.60, y: 0.15, width: 0.20, height: 0.15, layer: 1)
+
+bindWindow(index: 0, target: "无标题 - 记事本")            # 默认「包含」匹配
+bindWindow(index: 1, target: "记事本", match: fuzzy)
+bindWindow(index: 2, target: "Visual Studio Code", match: exact)   # 标题必须完全一致
+```
+
+| 参数 | 别名 | 说明 |
+| --- | --- | --- |
+| `index:` | `n` / `id` / `number` | 要绑的是哪个谱面窗口，0~255 |
+| `target:` | `title` / `name` / `window` | 真实窗口标题，会自动去掉首尾引号和空格 |
+| `match:` | — | `fuzzy`（默认，标题**包含**这个串即可）/ `exact`（标题必须一字不差） |
+
+规则：
+
+- **一条 `index` 只能绑一次**，重复写会报错并指出前一次的行号
+- `index` 越界（不在 0~255）报错
+- 只能写在**顶层**：不能挂在 `<clock=N>` / `<window=(…)>` 里，也不能带 `=<group:N>`——绑定和谱面时间轴无关
+- 不支持按窗口句柄绑：写 `hwnd:` / `handle:` 会报「只按标题绑定，hwnd 请在操作面板里手动绑」
+- 标题匹配到多个窗口时取**第一个**（按标题顺序枚举，通常是最早创建的那个）；想指定具体窗口就用 `match: exact` 或改标题再用面板绑
+- 没被绑上的窗口就是**空窗口**：它的 `movePosition` / `controlSize` / `animateParameter` 照常解析、照常用 `--check` 通过，但播放时**完全不动**（不会报错，也不会拿别的窗口顶替）
+- `match: exact` 时标题要跟窗口标题**完全一致**（含引号内的空格），`fuzzy` 只要包含即可
+
+### 5.2.1 在操作面板里手动绑定
+
+不想在谱面里写标题（例如窗口标题带变量、或者临时换窗口）时，直接在面板上绑：
+
+1. 点「绑定窗口」按钮，进入拾取模式；
+2. 面板会提示当前要绑的是第几个未绑定的 `index`；
+3. 用鼠标点住目标窗口松手，这个 `index` 就接到它了。
+
+优先级：**手动绑定 > 谱面里的 `bindWindow` > `Target:` 头（只对 0 号生效）> 空窗口**。手动绑定在重新载入谱面时会清空，需要重新点一次。
+
+面板的信息区会显示一行 `绑定：0→记事本 1→(空)`，括号里是 `(空)` 就说明这个 `index` 目前没接任何窗口。
+
+开始播放要求**至少有一个窗口被绑上**；一个都没有时会提示「没有任何窗口被绑定」，绑了但窗口已经关掉会提示「绑定的窗口已经不在」。
 
 ---
 
@@ -422,6 +467,15 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `<window=(…)>` 挂在 `addClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
 | 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window" |
 | `window=(…)` 列表为空 / 有不是 1~255 的项 | 报错 |
+| `bindWindow` 缺 `target` / 标题为空串 | 报错 |
+| `bindWindow` 同一个 `index` 写两次 | 报错，指出前一次的行号 |
+| `bindWindow` 的 `index` 不在 0~255 | 报错 |
+| `bindWindow` 的 `match:` 不是 fuzzy/exact | 报错 |
+| `bindWindow` 用 `hwnd:` / `handle:` 绑 | 报错："只按标题绑定" |
+| `bindWindow` 挂在 `<window=(…)>` 或带 `=<group:N>` | 报错 |
+| 播放时一个窗口都没绑上 | 不播放，面板提示"没有任何窗口被绑定" |
+| 绑定的窗口已经关掉 | 不播放，面板提示"绑定的窗口已经不在" |
+| 某 `index` 没绑窗口（空窗口） | 不报错，该窗口的动作不显示 |
 
 ---
 
@@ -443,7 +497,7 @@ set WINDOWS_MOVE_TRACE=D:\trace.csv
 WindowsMove.exe --play charts\demo.txt
 ```
 
-逐帧写入 `时间,x,y,w,h,是否带尺寸`，可以直接画曲线看运动是否顺滑。
+逐帧写入 `时间,index,x,y,w,h,是否带尺寸`（`index` 是谱面窗口编号），可以直接画曲线看运动是否顺滑；没绑窗口的 `index` 不会出现。
 
 ---
 
@@ -456,6 +510,10 @@ Units:   ms
 CoordUnits: percent
 Duration: 6000
 Loop:    1
+
+# 0 号就是 Target 窗口，按标题把它绑上
+addWindow(index: 0, x: 0.20, y: 0.50, width: 0.20, height: 0.20, layer: 0)
+bindWindow(index: 0, target: "MoveTarget")
 
 # 主计时器上的开场：从左侧滑到中间，缓入缓出
 movePosition(0, 1200, 0.20, 0.50, 0.50, 0.50)=<group:1>

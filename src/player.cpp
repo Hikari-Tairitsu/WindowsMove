@@ -41,8 +41,9 @@ LONGLONG MsToTicks(double ms) {
 }
 
 // Optional per-frame trace for debugging: point WINDOWS_MOVE_TRACE at a file
-// and every applied frame is appended as "ms,x,y,w,h,hasSize". Off by default.
-void TraceFrame(double positionMs, int x, int y, int w, int h, bool hasSize) {
+// and every applied frame is appended as "ms,index", followed by the rect of
+// each bound window: "ms,index,x,y,w,h,hasSize". Off by default.
+void TraceFrame(double positionMs, int index, int x, int y, int w, int h, bool hasSize) {
     static FILE* fp = []() -> FILE* {
         wchar_t path[MAX_PATH]{};
         if (GetEnvironmentVariableW(L"WINDOWS_MOVE_TRACE", path, MAX_PATH) == 0) {
@@ -54,59 +55,72 @@ void TraceFrame(double positionMs, int x, int y, int w, int h, bool hasSize) {
     if (!fp) {
         return;
     }
-    std::fprintf(fp, "%.2f,%d,%d,%d,%d,%d\n", positionMs, x, y, w, h, hasSize ? 1 : 0);
+    std::fprintf(fp, "%.2f,%d,%d,%d,%d,%d,%d\n", positionMs, index, x, y, w, h, hasSize ? 1 : 0);
     std::fflush(fp);
 }
 
 } // namespace
 
-bool WindowPlayer::Start(HWND target, const Chart* chart, double speedScale) {
+bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& targets,
+                         double speedScale) {
     Stop();
 
-    if (!target || !IsWindow(target) || !chart || chart->Empty()) {
+    if (!chart || chart->Empty()) {
         return false;
     }
 
-    RestoreIfMaximized(target);
-
-    RECT wr{};
-    if (!GetWindowRect(target, &wr)) {
-        return false;
-    }
-
-    hwnd_ = target;
-    chart_ = chart;
     speed_ = std::clamp(speedScale > 0.0 ? speedScale : 1.0, kMinSpeed, kMaxSpeed);
     duration_ = std::max(chart->durationMs, 0.001);
     loop_ = chart->loop;
-    curW_ = static_cast<int>(wr.right - wr.left);
-    curH_ = static_cast<int>(wr.bottom - wr.top);
+    chart_ = chart;
 
-    // The target window is window 0 and is declared like any other window.
-    // When the chart states its initial state, snap the window there before
-    // the first frame, so charts start from a known geometry.
-    if (const ChartWindow* w0 = chart->FindWindow(0)) {
-        const int w = static_cast<int>(std::lround(w0->width));
-        const int h = static_cast<int>(std::lround(w0->height));
-        if (w > 0 && h > 0 && (w0->x != wr.left || w0->y != wr.top ||
-                               w != static_cast<int>(wr.right - wr.left) ||
-                               h != static_cast<int>(wr.bottom - wr.top))) {
-            SetWindowPos(target, nullptr, w0->x, w0->y, w, h,
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-            curW_ = w;
-            curH_ = h;
+    wins_.clear();
+    for (const WindowTarget& t : targets) {
+        if (!t.hwnd || !IsWindow(t.hwnd)) {
+            continue;   // empty window: the chart may talk about it, nothing answers
         }
-    }
-    hasApplied_ = false;
-    startTick_ = PerfNow();
+        RestoreIfMaximized(t.hwnd);
 
+        RECT wr{};
+        if (!GetWindowRect(t.hwnd, &wr)) {
+            continue;
+        }
+
+        WindowState st{};
+        st.index = t.index;
+        st.hwnd = t.hwnd;
+        st.curW = static_cast<int>(wr.right - wr.left);
+        st.curH = static_cast<int>(wr.bottom - wr.top);
+
+        // The chart declares each window's initial state; snap to it before the
+        // first frame so a chart starts from a known geometry.
+        if (const ChartWindow* w0 = chart->FindWindow(t.index)) {
+            const int w = static_cast<int>(std::lround(w0->width));
+            const int h = static_cast<int>(std::lround(w0->height));
+            if (w > 0 && h > 0 &&
+                (w0->x != wr.left || w0->y != wr.top || w != st.curW || h != st.curH)) {
+                SetWindowPos(t.hwnd, nullptr, w0->x, w0->y, w, h,
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                st.curW = w;
+                st.curH = h;
+            }
+        }
+        wins_.push_back(st);
+    }
+
+    if (wins_.empty()) {
+        chart_ = nullptr;
+        return false;
+    }
+
+    startTick_ = PerfNow();
     Apply(0.0);
     return true;
 }
 
 void WindowPlayer::Stop() {
-    hwnd_ = nullptr;
     chart_ = nullptr;
+    wins_.clear();
     duration_ = 0.0;
     loop_ = false;
 }
@@ -116,7 +130,7 @@ void WindowPlayer::SetSpeedScale(double scale) {
         return;
     }
     const double next = std::clamp(scale, kMinSpeed, kMaxSpeed);
-    if (hwnd_ && chart_ && next != speed_) {
+    if (chart_ && next != speed_) {
         // Re-base the clock so the timeline does not jump.
         const double pos = RealPositionMs();
         const double elapsedNeeded = (pos + chart_->audioOffsetMs) / next;
@@ -126,7 +140,7 @@ void WindowPlayer::SetSpeedScale(double scale) {
 }
 
 double WindowPlayer::RealPositionMs() const {
-    if (!hwnd_ || !chart_) {
+    if (!chart_) {
         return 0.0;
     }
     const double elapsed = TicksToMs(PerfNow() - startTick_);
@@ -145,11 +159,7 @@ double WindowPlayer::PositionMs() const {
 }
 
 void WindowPlayer::Tick() {
-    if (!hwnd_ || !chart_) {
-        return;
-    }
-    if (!IsWindow(hwnd_)) {
-        Stop();
+    if (!chart_) {
         return;
     }
 
@@ -176,17 +186,33 @@ void WindowPlayer::Tick() {
 }
 
 void WindowPlayer::Apply(double positionMs) {
-    const ChartSample s = SampleChart(*chart_, positionMs);
+    for (WindowState& st : wins_) {
+        if (!IsWindow(st.hwnd)) {
+            continue;
+        }
+        ApplyTo(st, positionMs);
+    }
+
+    // Every bound window is gone: stop asking the host for more frames.
+    const bool any = std::any_of(wins_.begin(), wins_.end(),
+                                 [](const WindowState& st) { return IsWindow(st.hwnd) != FALSE; });
+    if (!any) {
+        Stop();
+    }
+}
+
+void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
+    const ChartSample s = SampleChart(*chart_, positionMs, st.index);
     if (!s.hasPosition && !s.hasSize && !s.hasX && !s.hasY) {
         return;
     }
 
     const bool hasSize = s.hasSize;
-    int w = hasSize ? static_cast<int>(s.size.cx) : curW_;
-    int h = hasSize ? static_cast<int>(s.size.cy) : curH_;
+    int w = hasSize ? static_cast<int>(s.size.cx) : st.curW;
+    int h = hasSize ? static_cast<int>(s.size.cy) : st.curH;
     if (w <= 0 || h <= 0) {
         RECT wr{};
-        if (GetWindowRect(hwnd_, &wr)) {
+        if (GetWindowRect(st.hwnd, &wr)) {
             w = static_cast<int>(wr.right - wr.left);
             h = static_cast<int>(wr.bottom - wr.top);
         }
@@ -200,7 +226,7 @@ void WindowPlayer::Apply(double positionMs) {
         double cx = 0.0;
         double cy = 0.0;
         RECT wr{};
-        if (GetWindowRect(hwnd_, &wr)) {
+        if (GetWindowRect(st.hwnd, &wr)) {
             cx = (wr.left + wr.right) / 2.0;
             cy = (wr.top + wr.bottom) / 2.0;
         }
@@ -219,7 +245,7 @@ void WindowPlayer::Apply(double positionMs) {
     } else {
         // Size-only moment: keep the current top-left corner.
         RECT wr{};
-        if (GetWindowRect(hwnd_, &wr)) {
+        if (GetWindowRect(st.hwnd, &wr)) {
             x = wr.left;
             y = wr.top;
         }
@@ -227,8 +253,8 @@ void WindowPlayer::Apply(double positionMs) {
 
     // Skip redundant moves: during holds and before the first keyframe the
     // rect does not change, and every SetWindowPos costs a cross-thread wait.
-    if (hasApplied_ && x == lastX_ && y == lastY_ && hasSize == lastSized_ &&
-        (!hasSize || (w == lastW_ && h == lastH_))) {
+    if (st.hasApplied && x == st.lastX && y == st.lastY && hasSize == st.lastSized &&
+        (!hasSize || (w == st.lastW && h == st.lastH))) {
         return;
     }
 
@@ -237,20 +263,21 @@ void WindowPlayer::Apply(double positionMs) {
         flags |= SWP_NOSIZE;
     }
 
-    TraceFrame(positionMs, x, y, hasSize ? w : curW_, hasSize ? h : curH_, hasSize);
+    TraceFrame(positionMs, st.index, x, y, hasSize ? w : st.curW, hasSize ? h : st.curH,
+               hasSize);
 
-    SetWindowPos(hwnd_, nullptr, x, y, hasSize ? w : 0, hasSize ? h : 0, flags);
+    SetWindowPos(st.hwnd, nullptr, x, y, hasSize ? w : 0, hasSize ? h : 0, flags);
 
-    hasApplied_ = true;
-    lastX_ = x;
-    lastY_ = y;
-    lastW_ = w;
-    lastH_ = h;
-    lastSized_ = hasSize;
+    st.hasApplied = true;
+    st.lastX = x;
+    st.lastY = y;
+    st.lastW = w;
+    st.lastH = h;
+    st.lastSized = hasSize;
 
     if (hasSize) {
-        curW_ = w;
-        curH_ = h;
+        st.curW = w;
+        st.curH = h;
     }
 }
 

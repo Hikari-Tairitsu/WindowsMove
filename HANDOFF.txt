@@ -21,12 +21,12 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
 --------------------------------------------------------
 * Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
 * Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
-* 自测：--selftest 全部 [PASS]（0 failure），共 67 条 [OK]
+* 自测：--selftest 全部 [PASS]（0 failure），共 76 条 [OK]
 * 谱面校验：--check charts\ 下全部示例均通过（含 window-scope-demo.txt）
 * README.md 已精简为"项目定位 + 编译运行 + 最小谱面 + 文档索引"，并加了一节
   灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
   SYNTAX.pdf / SYNTAX.md，不要再往 README 里塞。
-* 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（11 页 A4，浏览器打印生成）
+* 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（13 页 A4，浏览器打印生成）
 * 新增语法糖 controlState(t1, t2, position: (…), size: (…))：一条语句同时生成
   一段 movePosition + 一段 controlSize，共用同一时间区间（2026-11-28）。
   实现在 chart.cpp 的语句转换分支（fn == "controlstate"/"state"），
@@ -105,6 +105,42 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
     priority、组 + tangent、controlState、抛物线、宽高、单轴 x/y、clock bpm、
     作用域嵌套、组区间过冲）
   · 新增 charts\README.md：所有示例的时长与用途表
+* 新增窗口绑定 bindWindow（2026-11-28 第四轮，本轮）：
+  bindWindow(index: N, target: "窗口标题" [, match: fuzzy|exact])
+  · 程序读完 txt 后先算「需要几个窗口」：NeededWindows() = addWindow 声明 ∪
+    bindings ∪ 所有 move/size 语句点到的 windows（空→0）∪ winParams 的 window，
+    排序去重；--check 摘要现在打印 binds : / needs : 两行
+  · 解析是独立 pass（紧跟 addWindow 之后）：WindowBinding{index,line,title,exact}，
+    Chart::bindings + FindBinding(int) + NeededWindows()
+  · 别名：target/title/name/window 都是标题；match 支持 fuzzy/contains/any（默认，
+    包含匹配）与 exact/equal/full（完全一致）；hwnd:/handle: 报「只按标题绑定，
+    hwnd 请在操作面板里手动绑」
+  · 只能写在顶层：不能挂 <window=(…)>、不能带 =<group:N>、index 0~255、
+    同一 index 重复报错并指前一行
+  · 动作循环(逐时钟语句那个大循环)里 bindWindow 必须直接 continue（跳过），
+    否则会被末尾兜底判「不认识的函数」——这条就是本轮最初唯一一条 selftest FAIL
+  · player.h/.cpp 重写成多窗口：WindowTarget{index,hwnd}；
+    Start(chart, targets, speedScale) 内部 std::vector<WindowState>（每窗各自
+    curW/curH/last*/hasApplied），ApplyTo 用 SampleChart(chart, ms, st.index)；
+    窗口被销毁就从列表里丢掉，全没了就 Stop()；BoundCount() 供面板显示
+  · trace 格式变了：ms,index,x,y,w,h,hasSize（没绑的 index 不会出现）
+  · ui.cpp：std::map<int,HWND> g_binds 手动绑定表（重载谱面时清空）、
+    CollectTargets()（手动绑定 > chart FindBinding 按标题 > 0 号回退 Target: 头 >
+    空）、BindingSummary() 信息面板显示「绑定：0→标题 1→(空)」；
+    新增按钮「绑定窗口」(kIdBind=2006)，点它取第一个未绑定 index 进拾取模式；
+    StartPlay 要求至少 1 个窗口，失败文案区分「没有任何窗口被绑定」/
+    「绑定的窗口已经不在」；删掉了 EnsureTarget()
+  · 自测新增：bindWindow 正向 1 条 + 7 条报错（缺 target / 空标题 / 重复 index /
+    index 300 / match strict / hwnd / 带 <window=(1)>）；
+    另加「两个真窗口各走各的」用例（create probe + probe2，同一谱面 0 号往右、
+    1 号往左下、2 号不绑，跑完断言方向和 BoundCount==2 → [OK] two windows
+    drove independently）
+  · --play 真机验证（charts 里临时改的 bindtest）：仅 index 0 有 trace（19,65 →
+    979,551），1 号未绑因此一条不出现、controlSize 也没生效
+  · 新增示例 chartsind-demo.txt（0/1 号按标题绑、2 号故意空着）；
+    SYNTAX.md 新增 5.2 / 5.2.1 章（语法表、fuzzy/exact、报错、面板绑定、空窗口），
+    报错表补 9 行、trace 格式说明更新；SYNTAX.pdf 重出为 13 页
+  · 空窗口的细节（是否允许占位、要不要在面板里显示成虚线框）留待后续
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
@@ -267,7 +303,7 @@ groups 一行：组号(成员数,切线名, 组区间)。
 
 
 --------------------------------------------------------
-六、自测覆盖（--selftest，67 条）
+六、自测覆盖（--selftest，76 条）
 --------------------------------------------------------
 线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
 超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
@@ -281,6 +317,9 @@ addWindow（index 2 -> (192,216) 480x108 百分比换算、layer 2.5 原样保�
 窗口作用域嵌套（外 (1) 内 (2) 覆盖、裸语句落到默认 0）；
 clock priority（priority 5 压住主计时器、-5 被主盖住）+ 1 条非数字报错；
 隐藏探针窗口真跑一遍（终点 (400,900)、600×400）。
+bindWindow（2 条 binding 的标题/exact、FindBinding(7)==nullptr、NeedsWindows={0,1}）
++ 7 条报错用例；两个真窗口同时驱动（0 号往右 0→816，1 号往左下 800→240，
+2 号未绑定完全不出现，BoundCount==2）。
 
 
 --------------------------------------------------------

@@ -965,6 +965,47 @@ const ChartWindow* Chart::FindWindow(int index) const {
     return nullptr;
 }
 
+const WindowBinding* Chart::FindBinding(int index) const {
+    for (const WindowBinding& b : bindings) {
+        if (b.index == index) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<int> Chart::NeededWindows() const {
+    std::vector<int> indexes;
+    for (const ChartWindow& w : windows) {
+        indexes.push_back(w.index);
+    }
+    for (const WindowBinding& b : bindings) {
+        indexes.push_back(b.index);
+    }
+    for (const Clock& c : clocks) {
+        for (const MoveSegment& m : c.moves) {
+            if (m.windows.empty()) {
+                indexes.push_back(0);
+            } else {
+                indexes.insert(indexes.end(), m.windows.begin(), m.windows.end());
+            }
+        }
+        for (const SizeSegment& s : c.sizes) {
+            if (s.windows.empty()) {
+                indexes.push_back(0);
+            } else {
+                indexes.insert(indexes.end(), s.windows.begin(), s.windows.end());
+            }
+        }
+        for (const WindowParamSegment& p : c.winParams) {
+            indexes.push_back(p.window);
+        }
+    }
+    std::sort(indexes.begin(), indexes.end());
+    indexes.erase(std::unique(indexes.begin(), indexes.end()), indexes.end());
+    return indexes;
+}
+
 namespace {
 
 struct Call {
@@ -1510,6 +1551,102 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.windows.push_back(win);
     }
 
+    // bindWindow: ties a declared window to a real top-level window by its title.
+    // A window with no binding stays empty, and its motion is simply not played.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"bindwindow" && fn != L"bind_window") {
+            continue;
+        }
+        if (call.clockNumber != 0) {
+            error = AtLine(call.line, L"bindWindow 只能写在顶层，不能挂在 <clock=N> 上");
+            return false;
+        }
+        if (!call.windows.empty()) {
+            error = AtLine(call.line, L"bindWindow 不能用 <window=(…)> 指定窗口，它自己就带 index");
+            return false;
+        }
+        if (call.group != 0) {
+            error = AtLine(call.line, L"组标记只能加在动作上，bindWindow 不能打组");
+            return false;
+        }
+
+        WindowBinding bind{};
+        bind.line = call.line;
+        bool hasIndex = false;
+        bool hasTitle = false;
+        std::wstring matchText;
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"bindWindow 的参数要写成 name: value，例如 "
+                                              L"bindWindow(index: 0, target: \"记事本\")");
+                return false;
+            }
+            if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, bind.index) || bind.index < 0 || bind.index > 255) {
+                    error = AtLine(call.line, L"bindWindow 的 index 要是 0 到 255 的整数");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"target" || name == L"title" || name == L"name" ||
+                       name == L"window") {
+                std::wstring title = value;
+                Trim(title);
+                if (title.size() >= 2 && (title.front() == L'"' || title.front() == L'\'') &&
+                    title.back() == title.front()) {
+                    title = title.substr(1, title.size() - 2);
+                    Trim(title);
+                }
+                if (title.empty()) {
+                    error = AtLine(call.line, L"bindWindow 的 target 不能是空标题");
+                    return false;
+                }
+                bind.title = title;
+                hasTitle = true;
+            } else if (name == L"match" || name == L"mode") {
+                matchText = Lower(value);
+                Trim(matchText);
+            } else if (name == L"hwnd" || name == L"handle") {
+                error = AtLine(call.line, L"bindWindow 只按标题绑定，hwnd 请在操作面板里手动绑");
+                return false;
+            } else {
+                error = AtLine(call.line, L"bindWindow 不支持参数 “" + name + L"”（可用 index / target / match）");
+                return false;
+            }
+        }
+
+        if (!hasIndex) {
+            error = AtLine(call.line, L"bindWindow 必须指定 index");
+            return false;
+        }
+        if (!hasTitle) {
+            error = AtLine(call.line, L"bindWindow 必须指定 target（窗口标题）");
+            return false;
+        }
+        if (!matchText.empty()) {
+            if (matchText == L"exact" || matchText == L"equal" || matchText == L"full") {
+                bind.exact = true;
+            } else if (matchText == L"fuzzy" || matchText == L"contains" || matchText == L"any") {
+                bind.exact = false;
+            } else {
+                error = AtLine(call.line, L"bindWindow 的 match 只能是 fuzzy（包含）或 exact（完全相同）");
+                return false;
+            }
+        }
+        if (const WindowBinding* existing = chart.FindBinding(bind.index)) {
+            error = AtLine(call.line, L"bindWindow 的 index " + std::to_wstring(bind.index) +
+                                          L" 和第 " + std::to_wstring(existing->line) + L" 行重复了");
+            return false;
+        }
+        chart.bindings.push_back(bind);
+    }
+
     // addClock first: it defines the clocks the rest of the file may use.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
@@ -1610,6 +1747,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         const std::wstring fn = Lower(call.name);
         if (fn == L"addwindow" || fn == L"add_window" || fn == L"window") {
             continue;   // declarations were collected above
+        }
+        if (fn == L"bindwindow" || fn == L"bind_window") {
+            continue;   // bindings were collected above, they carry no timeline
         }
         if (!call.windows.empty() &&
             (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||

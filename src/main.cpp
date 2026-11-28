@@ -240,6 +240,23 @@ void PrintChartSummary(const wmove::Chart& chart) {
         }
         printf("\n");
     }
+    if (!chart.bindings.empty()) {
+        printf("binds   :");
+        for (const wmove::WindowBinding& b : chart.bindings) {
+            printf("  #%d \"", b.index);
+            PrintW(b.title);
+            printf("\"%s", b.exact ? " exact" : "");
+        }
+        printf("\n");
+    }
+    const std::vector<int> need = chart.NeededWindows();
+    if (!need.empty()) {
+        printf("needs   :");
+        for (const int n : need) {
+            printf(" %d", n);
+        }
+        printf("\n");
+    }
     printf("duration: %.2f s\n", chart.durationMs / 1000.0);
     printf("time    : %ls   coords: %ls   loop: %s\n",
            wmove::UnitsName(chart.units), wmove::CoordUnitsName(chart.coords),
@@ -664,6 +681,75 @@ int RunSelfTest() {
     //     parameters is rejected. Statements longer than their clock are cut, not
     //     rejected.
     {
+        // 13) bindWindow: script-side binding and the window bookkeeping it drives.
+        {
+            const wchar_t* bindChart =
+                L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.2, layer: 0)\n"
+                L"addWindow(index: 1, x: 0.5, y: 0.5, width: 0.2, height: 0.2, layer: 1)\n"
+                L"bindWindow(index: 0, target: \"MoveTarget\")\n"
+                L"bindWindow(index: 1, target: \"Note - Pad\", match: exact)\n"
+                L"controlSize(0, 2000, 0.2, 0.2, 0.4, 0.3)\n"
+                L"<window=(1)>\nmovePosition(0, 2000, 0.6, 0.6, 0.8, 0.5)\n";
+            wmove::Chart bc;
+            std::wstring err;
+            if (!wmove::ParseChartText(bindChart, bc, err)) {
+                printf("[FAIL] bindWindow chart: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::WindowBinding* b0 = bc.FindBinding(0);
+                const wmove::WindowBinding* b1 = bc.FindBinding(1);
+                const std::vector<int> need = bc.NeededWindows();
+                const bool okBind = b0 != nullptr && b0->title == L"MoveTarget" && !b0->exact &&
+                                    b1 != nullptr && b1->title == L"Note - Pad" && b1->exact &&
+                                    bc.FindBinding(7) == nullptr;
+                const bool okNeed = need.size() == 2 && need[0] == 0 && need[1] == 1;
+                if (!okBind || !okNeed) {
+                    printf("[FAIL] bindWindow: b0=%d b1=%d needs=%zu\n", b0 ? 1 : 0, b1 ? 1 : 0,
+                           need.size());
+                    ++failures;
+                } else {
+                    printf("[OK] bindWindow: titles + exact flag parsed, needs 0,1\n");
+                }
+            }
+        }
+
+        struct BindBad { const wchar_t* text; const wchar_t* needle; const char* what; };
+        const BindBad bindBad[] = {
+            { L"Units:ms\nDuration:1000\nbindWindow(index: 0)\n",
+              L"必须指定 target", "bindWindow missing target" },
+            { L"Units:ms\nDuration:1000\nbindWindow(index: 0, target: \"\")\n",
+              L"不能是空标题", "bindWindow empty title" },
+            { L"Units:ms\nDuration:1000\nbindWindow(index: 0, target: \"a\")\n"
+              L"bindWindow(index: 0, target: \"b\")\n",
+              L"重复了", "bindWindow duplicate index" },
+            { L"Units:ms\nDuration:1000\nbindWindow(index: 300, target: \"a\")\n",
+              L"0 到 255", "bindWindow bad index" },
+            { L"Units:ms\nDuration:1000\nbindWindow(index: 0, target: \"a\", match: strict)\n",
+              L"只能是 fuzzy", "bindWindow bad match" },
+            { L"Units:ms\nDuration:1000\nbindWindow(index: 0, target: \"a\", hwnd: 1)\n",
+              L"只按标题绑定", "bindWindow hwnd param" },
+            { L"Units:ms\nDuration:1000\n<window=(1)>\nbindWindow(index: 0, target: \"a\")\n",
+              L"不能用 <window", "bindWindow with window scope" },
+        };
+        for (const BindBad& b : bindBad) {
+            wmove::Chart c;
+            std::wstring err;
+            if (wmove::ParseChartText(b.text, c, err)) {
+                printf("[FAIL] accepted: %s\n", b.what);
+                ++failures;
+            } else if (err.find(b.needle) == std::wstring::npos) {
+                printf("[FAIL] wrong error for %s: ", b.what);
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                printf("[OK] rejected: %s\n", b.what);
+            }
+        }
+
         struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const Bad bad[] = {
             { L"Units:ms\nDuration:2000\nmovePosition(0, 2000, 100, 500, 900, 500)\n"
@@ -1206,7 +1292,7 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(probe, &c, 4.0)) {
+        if (!player.Start(&c, {{0, probe}}, 4.0)) {
             printf("[FAIL] player did not start\n");
             ++failures;
         } else {
@@ -1242,7 +1328,7 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(probe, &c, 8.0)) {
+        if (!player.Start(&c, {{0, probe}}, 8.0)) {
             printf("[FAIL] player did not start on the position-only chart\n");
             ++failures;
         } else {
@@ -1277,7 +1363,7 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(probe, &c, 8.0)) {
+        if (!player.Start(&c, {{0, probe}}, 8.0)) {
             printf("[FAIL] player did not start on the size-only chart\n");
             ++failures;
         } else {
@@ -1298,6 +1384,70 @@ int RunSelfTest() {
                 printf("[OK] size-only chart resized in place to %ldx%ld\n", r.right - r.left,
                        r.bottom - r.top);
             }
+        }
+    }
+
+    // Two real windows at once: one chart, two bindings, each window follows its
+    // own track; an extra window in the chart that nobody is bound to is ignored.
+    {
+        HWND probe2 = CreateWindowExW(0, wc.lpszClassName, L"probe2", WS_OVERLAPPEDWINDOW,
+                                      800, 500, 400, 300, nullptr, nullptr, wc.hInstance, nullptr);
+        if (!probe2) {
+            printf("[FAIL] second probe window: %lu\n", GetLastError());
+            ++failures;
+        } else {
+            const wchar_t* twoChart =
+                L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.10, y: 0.15, width: 0.15, height: 0.15, layer: 0)\n"
+                L"addWindow(index: 1, x: 0.70, y: 0.15, width: 0.15, height: 0.15, layer: 1)\n"
+                L"addWindow(index: 2, x: 0.40, y: 0.60, width: 0.15, height: 0.15, layer: 2)\n"
+                L"bindWindow(index: 0, target: \"probe\")\n"
+                L"bindWindow(index: 1, target: \"probe2\")\n"
+                L"<window=(0)>\nmovePosition(0, 1200, 0.10, 0.15, 0.50, 0.15)\n"
+                L"<window=(1)>\nmovePosition(0, 1200, 0.70, 0.15, 0.20, 0.70)\n"
+                L"<window=(2)>\nmovePosition(0, 1200, 0.40, 0.60, 0.90, 0.90)\n";
+            wmove::Chart c;
+            std::wstring twoErr;
+            if (!wmove::ParseChartText(twoChart, c, twoErr)) {
+                printf("[FAIL] two-window chart: ");
+                PrintW(twoErr);
+                printf("\n");
+                ++failures;
+            } else {
+                RECT a0{}, b0{};
+                GetWindowRect(probe, &a0);
+                GetWindowRect(probe2, &b0);
+                wmove::WindowPlayer player;
+                if (!player.Start(&c, {{0, probe}, {1, probe2}}, 8.0)) {
+                    printf("[FAIL] player did not start on the two-window chart\n");
+                    ++failures;
+                } else if (player.BoundCount() != 2) {
+                    printf("[FAIL] two-window chart bound %zu windows, expected 2\n",
+                           player.BoundCount());
+                    ++failures;
+                } else {
+                    while (player.Active()) {
+                        player.Tick();
+                        Sleep(3);
+                    }
+                    RECT a1{}, b1{};
+                    GetWindowRect(probe, &a1);
+                    GetWindowRect(probe2, &b1);
+                    const bool aRight = a1.left > a0.left + 40;
+                    const bool bLeft = b1.left < b0.left - 40;
+                    const bool bDown = b1.top > b0.top + 40;
+                    if (!aRight || !bLeft || !bDown) {
+                        printf("[FAIL] two-window chart: a %ld->%ld b (%ld,%ld)->(%ld,%ld)\n",
+                               a0.left, a1.left, b0.left, b0.top, b1.left, b1.top);
+                        ++failures;
+                    } else {
+                        printf("[OK] two windows drove independently: #0 right %ld -> %ld, "
+                               "#1 left+down %ld -> %ld\n",
+                               a0.left, a1.left, b0.left, b1.left);
+                    }
+                }
+            }
+            DestroyWindow(probe2);
         }
     }
 

@@ -1,0 +1,30 @@
+// bindWindow：把谱面里的窗口接到真实窗口上（不绑 = 空窗口，那段动作就不播）
+Target:无标题 - 记事本
+Units:ms
+CoordUnits:percent
+Duration:4000
+Loop:off
+
+addWindow(index: 0, x: 0.06, y: 0.10, width: 0.25, height: 0.20, layer: 0)
+addWindow(index: 1, x: 0.60, y: 0.10, width: 0.25, height: 0.20, layer: 1)
+addWindow(index: 2, x: 0.60, y: 0.60, width: 0.25, height: 0.20, layer: 2)
+
+// 按标题绑：默认是「包含」匹配，加 match: exact 就要求标题完全一致
+bindWindow(index: 0, target: "无标题 - 记事本")
+bindWindow(index: 1, target: "记事本", match: fuzzy)
+
+// 2 号故意不绑：它照样能写动作，只是播放时没人接
+// 在操作面板里点「绑定窗口」，逐个点真实窗口也能补上
+
+// 0 号：左右平移
+<window=(0)>
+movePosition(0, 2000, 0.185, 0.20, 0.50, 0.20)
+
+// 1 号：上下弹跳
+<window=(1)>
+movePosition(0, 4000, 0.725, 0.20, 0.725, 0.70) =<group:1>
+tangent(group: 1, mod: bounceOut)
+
+// 2 号：空窗口，动作照写不误
+<window=(2)>
+controlSize(0, 4000, 0.25, 0.20, 0.40, 0.35)

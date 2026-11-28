@@ -5,22 +5,31 @@
 #endif
 
 #include <windows.h>
+#include <vector>
 
 #include "chart.h"
 
 namespace wmove {
 
-// Plays a chart on a window: every frame is reached at its exact time, the
-// window centre follows the interpolated curve in between.
+// One chart window and the real window it was bound to.
+struct WindowTarget {
+    int  index = 0;      // chart window index (addWindow / bindWindow)
+    HWND hwnd = nullptr; // real top-level window
+};
+
+// Plays a chart across its bound windows: every frame is reached at its exact
+// time, each window's centre follows the curve written for it. Windows that are
+// not bound are simply not driven; the chart keeps whatever it says about them.
 //
 // The player owns no timer: the host loop calls Tick() once per displayed
 // frame (right after DwmFlush), and position comes from a QPC clock.
 class WindowPlayer {
 public:
-    bool Start(HWND target, const Chart* chart, double speedScale = 1.0);
+    bool Start(const Chart* chart, const std::vector<WindowTarget>& targets,
+               double speedScale = 1.0);
     void Stop();
 
-    bool Active() const { return hwnd_ != nullptr; }
+    bool Active() const { return chart_ != nullptr; }
     void Tick();
 
     double PositionMs() const;
@@ -30,24 +39,32 @@ public:
 
     bool Looping() const { return loop_; }
 
+    size_t BoundCount() const { return wins_.size(); }
+
 private:
+    struct WindowState {
+        int  index = 0;
+        HWND hwnd = nullptr;
+        int  curW = 0;
+        int  curH = 0;
+        bool hasApplied = false;
+        int  lastX = 0;
+        int  lastY = 0;
+        int  lastW = 0;
+        int  lastH = 0;
+        bool lastSized = false;
+    };
+
     void   Apply(double positionMs);
+    void   ApplyTo(WindowState& st, double positionMs);
     double RealPositionMs() const;
 
-    HWND         hwnd_ = nullptr;
-    const Chart* chart_ = nullptr;
-    ULONGLONG    startTick_ = 0;
-    double       speed_ = 1.0;
-    double       duration_ = 0.0;
-    bool         loop_ = false;
-    int          curW_ = 0;
-    int          curH_ = 0;
-    bool         hasApplied_ = false;
-    int          lastX_ = 0;
-    int          lastY_ = 0;
-    int          lastW_ = 0;
-    int          lastH_ = 0;
-    bool         lastSized_ = false;
+    const Chart*          chart_ = nullptr;
+    std::vector<WindowState> wins_;
+    ULONGLONG             startTick_ = 0;
+    double                speed_ = 1.0;
+    double                duration_ = 0.0;
+    bool                  loop_ = false;
 };
 
 } // namespace wmove

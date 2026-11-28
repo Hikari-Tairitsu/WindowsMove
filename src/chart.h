@@ -149,6 +149,16 @@ struct ChartWindow {
     double layer = 0.0;   // z axis, may be negative
 };
 
+// bindWindow(index: N, target: "窗口标题" [, match: fuzzy|exact])
+// Ties a chart window to a real top-level window by title. Without a binding the
+// window simply stays empty: its statements are parsed but never played.
+struct WindowBinding {
+    int          index = -1;
+    size_t       line = 0;
+    std::wstring title;
+    bool         exact = false;   // false = title contains the text
+};
+
 struct Chart {
     std::wstring sourcePath;
     std::wstring targetTitle;
@@ -161,6 +171,7 @@ struct Chart {
     std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
     std::vector<Group> groups;       // operation groups mentioned by =<group:N>
     std::vector<ChartWindow> windows;   // addWindow declarations, in file order
+    std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
 
     bool   Empty() const;
     size_t MoveCount() const;
@@ -170,6 +181,10 @@ struct Chart {
     const Group* FindGroup(int number) const;   // nullptr when the group is unused
     size_t WindowCount() const;
     const ChartWindow* FindWindow(int index) const;   // nullptr when undeclared
+    const WindowBinding* FindBinding(int index) const;   // nullptr when unbound
+    // Every window index the chart can touch, sorted: declarations, bindings and
+    // the targets of each statement. Empty window lists mean the main window 0.
+    std::vector<int> NeededWindows() const;
 };
 
 // What the chart says about a moment in time. Fields are independent tracks:

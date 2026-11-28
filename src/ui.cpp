@@ -9,8 +9,11 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <windowsx.h>
+#include <algorithm>
 #include <cwctype>
+#include <map>
 #include <string>
+#include <vector>
 
 #include "chart.h"
 #include "move_window.h"
@@ -31,6 +34,7 @@ constexpr int kIdReload = 2002;
 constexpr int kIdPlay   = 2003;
 constexpr int kIdStop   = 2004;
 constexpr int kIdPick   = 2005;
+constexpr int kIdBind   = 2006;
 constexpr int kIdSpeed  = 2010;
 
 HWND g_hwnd      = nullptr;
@@ -39,6 +43,7 @@ HWND g_btnReload = nullptr;
 HWND g_btnPlay   = nullptr;
 HWND g_btnStop   = nullptr;
 HWND g_btnPick   = nullptr;
+HWND g_btnBind   = nullptr;
 HWND g_speedBar  = nullptr;
 HWND g_lblSpeed  = nullptr;
 HWND g_info      = nullptr;
@@ -50,6 +55,8 @@ wmove::WindowPlayer g_player;
 std::wstring        g_chartPath;
 HWND                g_target = nullptr;
 HWND                g_pick = nullptr;
+std::map<int, HWND> g_binds;       // manual bindings from the panel (index -> hwnd)
+int                 g_pendingBind = -1;   // index the picker will bind next
 double              g_speedScale = 1.0;
 ULONGLONG           g_lastInfo = 0;
 int                 g_frames = 0;
@@ -81,6 +88,7 @@ std::wstring WindowTitleOf(HWND hwnd) {
 struct TitleSearch {
     const std::wstring* needle = nullptr;
     HWND                skip = nullptr;
+    bool                exact = false;
     HWND                found = nullptr;
 };
 
@@ -103,7 +111,9 @@ BOOL CALLBACK FindByTitleProc(HWND hwnd, LPARAM lp) {
     for (wchar_t& c : hay) {
         c = static_cast<wchar_t>(std::towlower(c));
     }
-    if (hay.find(*ctx->needle) == std::wstring::npos) {
+    const bool hit = ctx->exact ? (hay == *ctx->needle)
+                                : (hay.find(*ctx->needle) != std::wstring::npos);
+    if (!hit) {
         return TRUE;
     }
 
@@ -111,7 +121,7 @@ BOOL CALLBACK FindByTitleProc(HWND hwnd, LPARAM lp) {
     return FALSE;
 }
 
-HWND FindWindowByTitle(const std::wstring& needle) {
+HWND FindWindowByTitle(const std::wstring& needle, bool exact = false) {
     if (needle.empty()) {
         return nullptr;
     }
@@ -122,6 +132,7 @@ HWND FindWindowByTitle(const std::wstring& needle) {
     TitleSearch ctx;
     ctx.needle = &low;
     ctx.skip = g_hwnd;
+    ctx.exact = exact;
     EnumWindows(FindByTitleProc, reinterpret_cast<LPARAM>(&ctx));
     return ctx.found;
 }
@@ -138,6 +149,43 @@ void RefreshButtons() {
     if (g_btnReload) {
         EnableWindow(g_btnReload, g_chartPath.empty() ? FALSE : TRUE);
     }
+}
+
+std::vector<wmove::WindowTarget> CollectTargets() {
+    std::vector<wmove::WindowTarget> out;
+    for (const int idx : g_chart.NeededWindows()) {
+        HWND h = nullptr;
+        const auto it = g_binds.find(idx);
+        if (it != g_binds.end() && IsWindow(it->second)) {
+            h = it->second;
+        }
+        if (!h) {
+            if (const wmove::WindowBinding* b = g_chart.FindBinding(idx)) {
+                h = FindWindowByTitle(b->title, b->exact);
+            } else if (idx == 0 && !g_chart.targetTitle.empty()) {
+                h = FindWindowByTitle(g_chart.targetTitle, false);
+            }
+        }
+        wmove::WindowTarget t;
+        t.index = idx;
+        t.hwnd = h;
+        out.push_back(t);
+    }
+    return out;
+}
+
+std::wstring BindingSummary(const std::vector<wmove::WindowTarget>& targets) {
+    std::wstring text;
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (i) {
+            text += L"　";
+        }
+        wchar_t buf[80] = {0};
+        swprintf_s(buf, L"%d→", targets[i].index);
+        text += buf;
+        text += targets[i].hwnd ? WindowTitleOf(targets[i].hwnd) : std::wstring(L"(空)");
+    }
+    return text.empty() ? std::wstring(L"(无)") : text;
 }
 
 void RefreshInfo(bool force) {
@@ -167,7 +215,7 @@ void RefreshInfo(bool force) {
                    wmove::CoordUnitsName(g_chart.coords),
                    g_chart.loop ? L"开" : L"关");
         info += buf;
-        info += L"目标：" + WindowTitleOf(g_target) + L"\n";
+        info += L"绑定：" + BindingSummary(CollectTargets()) + L"\n";
 
         const double pos = g_player.Active() ? g_player.PositionMs() : 0.0;
         if (g_player.Active()) {
@@ -202,22 +250,6 @@ void StopPlay() {
     }
 }
 
-bool EnsureTarget() {
-    if (g_target && IsWindow(g_target)) {
-        return true;
-    }
-    if (!g_chart.targetTitle.empty()) {
-        HWND found = FindWindowByTitle(g_chart.targetTitle);
-        if (found) {
-            g_target = found;
-            return true;
-        }
-    }
-    // No implicit "whatever is in front" fallback: the user must say which
-    // window to move, either in the chart or with the picker.
-    return false;
-}
-
 bool StartPlay() {
     if (g_player.Active()) {
         return true;
@@ -226,18 +258,23 @@ bool StartPlay() {
         SetStatus(L"还没有谱面：点「载入谱面…」，或者把 .txt 拖进来。");
         return false;
     }
-    if (!EnsureTarget()) {
-        SetStatus(g_chart.targetTitle.empty()
-                      ? std::wstring(L"没有目标窗口：点「选择目标窗口」选一个。")
-                      : std::wstring(L"谱面里写的窗口没找到，可以手动选一个目标。"));
+    const std::vector<wmove::WindowTarget> targets = CollectTargets();
+    size_t bound = 0;
+    for (const wmove::WindowTarget& t : targets) {
+        if (t.hwnd) {
+            ++bound;
+        }
+    }
+    if (bound == 0) {
+        SetStatus(L"没有任何窗口被绑定：在谱面里写 bindWindow，或者点「绑定窗口」手动绑一个。");
         return false;
     }
-    if (!g_player.Start(g_target, &g_chart, g_speedScale)) {
-        SetStatus(L"播放启动失败，检查谱面里的关键帧。");
+    if (!g_player.Start(&g_chart, targets, g_speedScale)) {
+        SetStatus(L"播放启动失败：绑定的窗口已经不在，或者谱面里没有可播的动作。");
         return false;
     }
     ResetFrameStats();
-    SetStatus(L"播放中…窗口正按谱面移动。");
+    SetStatus(L"播放中…" + std::to_wstring(bound) + L" 个窗口正按谱面移动。");
     RefreshButtons();
     RefreshInfo(true);
     return true;
@@ -268,6 +305,7 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
     g_chart = parsed;
     g_chartPath = path;
     g_player.Stop();
+    g_binds.clear();   // panel bindings belong to the chart that was loaded with them
 
     if (!g_chart.targetTitle.empty()) {
         HWND found = FindWindowByTitle(g_chart.targetTitle);
@@ -362,8 +400,17 @@ LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HWND hit = WindowFromPoint(pt);
             HWND root = hit ? GetAncestor(hit, GA_ROOT) : nullptr;
             if (root && root != g_hwnd && root != hwnd) {
-                g_target = root;
-                SetStatus(L"目标已选定：" + WindowTitleOf(root));
+                if (g_pendingBind >= 0) {
+                    g_binds[g_pendingBind] = root;
+                    wchar_t bindBuf[200] = {0};
+                    swprintf_s(bindBuf, L"已把 %d 号窗口绑定到：%s", g_pendingBind,
+                               WindowTitleOf(root).c_str());
+                    SetStatus(bindBuf);
+                    g_pendingBind = -1;
+                } else {
+                    g_target = root;
+                    SetStatus(L"目标已选定：" + WindowTitleOf(root));
+                }
             } else {
                 SetStatus(L"选中的是本程序窗口，已忽略。");
             }
@@ -393,6 +440,25 @@ LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+void StartPick();
+
+// Binds the first window the chart needs but has no target for.
+void StartBind() {
+    if (g_chart.Empty()) {
+        SetStatus(L"先载入一个谱面，才知道要绑几个窗口。");
+        return;
+    }
+    const std::vector<wmove::WindowTarget> targets = CollectTargets();
+    for (const wmove::WindowTarget& t : targets) {
+        if (!t.hwnd) {
+            g_pendingBind = t.index;
+            StartPick();
+            return;
+        }
+    }
+    SetStatus(L"谱面需要的窗口都已经绑好了。");
+}
+
 void StartPick() {
     if (g_pick) {
         return;
@@ -420,7 +486,13 @@ void StartPick() {
     ShowWindow(g_pick, SW_SHOW);
     SetForegroundWindow(g_pick);
     SetFocus(g_pick);
-    SetStatus(L"选择模式：点任意窗口设为目标，右键或 Esc 取消。");
+    if (g_pendingBind >= 0) {
+        wchar_t bindBuf[200] = {0};
+        swprintf_s(bindBuf, L"绑定模式：点任意窗口绑给 %d 号，右键或 Esc 取消。", g_pendingBind);
+        SetStatus(bindBuf);
+    } else {
+        SetStatus(L"选择模式：点任意窗口设为目标，右键或 Esc 取消。");
+    }
 }
 
 // ---------------- panel ----------------
@@ -443,6 +515,7 @@ void CreateControls(HWND parent) {
     g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 200, 30, kIdPlay);
     g_btnStop   = make(L"BUTTON", L"停止", BS_PUSHBUTTON, 16, 130, 200, 30, kIdStop);
     g_btnPick   = make(L"BUTTON", L"选择目标窗口", BS_PUSHBUTTON, 16, 178, 200, 30, kIdPick);
+    g_btnBind   = make(L"BUTTON", L"绑定窗口", BS_PUSHBUTTON, 232, 178, 200, 30, kIdBind);
 
     g_info = make(L"STATIC", L"", SS_LEFT, 232, 14, 272, 152, 0);
 
@@ -489,7 +562,11 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     StopAllInternal();
                     return 0;
                 case kIdPick:
+                    g_pendingBind = -1;
                     StartPick();
+                    return 0;
+                case kIdBind:
+                    StartBind();
                     return 0;
                 default:
                     break;
