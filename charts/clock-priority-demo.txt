@@ -10,12 +10,13 @@ addWindow(index: 1, x: 0.10, y: 0.10, width: 0.25, height: 0.20, layer: 0)
 movePosition(0, 2000, 0.10, 0.10, 0.40, 0.40)
 
 // 2 号计时器：400~1200 ms 插一段“抢戏”的位移，priority 比主高，所以这段时间它说了算
-addClock(number: 2, start: 400, priority: 2)
+addClock(number: 2, start: 400, duration: 800, priority: 2)
 <clock=2>
 movePosition(0, 800, 0.40, 0.40, 0.70, 0.60)
 
-// 3 号计时器：同样覆盖 1200~1800 ms，但 priority 是负的，被主计时器盖住，实际看不到
-addClock(number: 3, start: 1200, priority: -1)
+// 3 号计时器：1200~1800 ms 改尺寸，priority 是负的。主计时器这段没给尺寸，
+// 所以尺寸不冲突、照常生效；一旦主也给了尺寸，它就会被盖住
+addClock(number: 3, start: 1200, duration: 600, priority: -1)
 <clock=3>
 controlSize(0, 600, 0.20, 0.20, 0.50, 0.50)
 
