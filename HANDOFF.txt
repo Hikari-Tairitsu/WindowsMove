@@ -1111,3 +1111,4 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   本示例为了明确“屏幕绝对坐标”显式写了 <transform:(screen, screen)>。
   若要把“默认就是屏幕绝对坐标”落到代码，需要改 ChartObject 默认 / SampleObjectDepth，
   并重做依赖窗口客户区的 object-demo、object-show（它们目前仍靠默认相对坐标）。
+* 状态：已提交并推送 55d4695（42c27f1..55d4695 main -> main）。
