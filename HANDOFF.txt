@@ -135,8 +135,11 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
     另加「两个真窗口各走各的」用例（create probe + probe2，同一谱面 0 号往右、
     1 号往左下、2 号不绑，跑完断言方向和 BoundCount==2 → [OK] two windows
     drove independently）
-  · --play 真机验证（charts 里临时改的 bindtest）：仅 index 0 有 trace（19,65 →
-    979,551），1 号未绑因此一条不出现、controlSize 也没生效
+  · --play 真机验证（临时谱 %TEMP%\run_bind.txt，0 号绑 MoveTarget、1 号绑
+    Notepad（fuzzy）、2 号故意不绑）：trace 351 行，index 只有 0/1，最后 3000 ms
+    时 0 号 (922,465) 461x259（带 size，hasSize=1）、1 号 (231,130)（bounceOut
+    落点），2 号一条不出。注意：绑定的窗口被反过来关掉/被杀时，trace 自然只剩
+    还活着的 index
   · 新增示例 chartsind-demo.txt（0/1 号按标题绑、2 号故意空着）；
     SYNTAX.md 新增 5.2 / 5.2.1 章（语法表、fuzzy/exact、报错、面板绑定、空窗口），
     报错表补 9 行、trace 格式说明更新；SYNTAX.pdf 重出为 13 页
