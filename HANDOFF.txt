@@ -28,6 +28,11 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
   灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
   SYNTAX.pdf / SYNTAX.md，不要再往 README 里塞。
 * 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（8 页 A4，浏览器打印生成）
+* 新增语法糖 controlState(t1, t2, position: (…), size: (…))：一条语句同时生成
+  一段 movePosition + 一段 controlSize，共用同一时间区间（2026-11-28）。
+  实现在 chart.cpp 的语句转换分支（fn == "controlstate"/"state"），
+  只认 position/size 两个关键字，至少给一个，position 偶数个>=4、size 恰好 4 个。
+  自测加了 1 条正向（200 ms -> x=576 w=576）+ 4 条报错用例。
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   首次提交 7137ffc；迁移后在新目录重新编译 + --selftest 全部通过
 * 本轮之前的一个坑：main.cpp 曾被 PowerShell 的 Get-Content/Set-Content
@@ -112,6 +117,10 @@ Duration: 总时长
 -- 动作 --
 movePosition(t1, t2, x0, y0, x1, y1 [, cx, cy ...])   通用贝塞尔，点数>=2，多点可贴曲线
 controlSize(t1, t2, w0, h0, w1, h1)                  尺寸，起点/终点各一组，宽高必须成对
+controlState(t1, t2, position: (x0,y0,x1,y1[,..]), size: (w0,h0,w1,h1))
+                                                     语法糖：一句同时生成 move + size，
+                                                     共用同一区间；两个元素至少给一个
+                                                     别名 state，position 也可写 pos/move
 
 -- 计时器 --
 addClock(number: N [, start: ms] [, duration: ms] [, bpm: B])   N=1..64，0 是主计时器
@@ -160,13 +169,14 @@ groups 一行：组号(成员数,切线名, 组区间)。
 
 
 --------------------------------------------------------
-六、自测覆盖（--selftest，31 条）
+六、自测覆盖（--selftest，37 条）
 --------------------------------------------------------
 线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
 超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
 切线 sine 数值；cubic-out=331 / back-in=74 / elastic-out=465 / bounce-out=289
 （同一段 100→500 在 250 ms 处的 x）；显式组区间 0-2000 ms 在 500 ms 处
 x=217 / w=418（容差 0.5 ms，因为 ClockMasterAt 二分给 999.999...）；
+controlState（200 ms -> x=576 w=576，两段同区间）+ 4 条报错用例；
 隐藏探针窗口真跑一遍（终点 (400,900)、600×400）。
 
 
@@ -230,6 +240,8 @@ WindowsMove\
     parabola-demo.txt          平抛 + 摔扁：左上 -> 右下（二次贝塞尔当抛物线，
                                0-1200 ms），落地后 1200-1360 ms 一组 cubic-out 里
                                同时下沉 + 压扁 + 摊宽；Target 要自己改成目标标题
+    state-demo.txt             controlState 示例：一句同时改位置 + 尺寸，
+                               第二句只改尺寸（600-1000 ms，cubic-out）
 
 
 --------------------------------------------------------

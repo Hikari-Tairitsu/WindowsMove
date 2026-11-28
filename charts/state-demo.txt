@@ -1,0 +1,15 @@
+// controlState：一句里同时给位置和尺寸，两条轨道共用同一个时间区间
+// 效果：窗口一边往右下走，一边变大，然后在原地缩小一点（第二段只改 size）
+Target:无标题 - 记事本
+Units:ms
+CoordUnits:percent
+Duration:1200
+Loop:off
+
+// 第一段 0-600：同时移动 + 放大，整组共用 sine 缓动
+controlState(0, 600, position: (0.15, 0.15, 0.55, 0.55), size: (0.22, 0.20, 0.34, 0.30))=<group:1, 0, 600>
+tangent(group: 1, mod: sine)
+
+// 第二段 600-1000：位置不动，只把尺寸收回来（仍可打组）
+controlState(600, 1000, size: (0.34, 0.30, 0.26, 0.24))=<group:2, 600, 1000>
+tangent(group: 2, mod: cubic-out)

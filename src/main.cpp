@@ -791,6 +791,39 @@ int RunSelfTest() {
             }
         }
 
+        // 8) controlState: one statement, two segments on the same span.
+        {
+            const wchar_t* stateChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"controlState(0, 400, position: (0.1, 0.1, 0.5, 0.5), "
+                L"size: (0.2, 0.2, 0.4, 0.3))=<group:1, 0, 400>\n"
+                L"tangent(group: 1, mod: sine)\n";
+            wmove::Chart sc;
+            if (!wmove::ParseChartText(stateChart, sc, error)) {
+                printf("[FAIL] controlState chart: ");
+                PrintW(error);
+                printf("\n");
+                ++failures;
+            } else if (sc.MoveCount() != 1 || sc.SizeCount() != 1 ||
+                       sc.groups.size() != 1 || sc.groups[0].mod != wmove::GroupMod::SineInOut) {
+                fail("controlState should expand into one move and one size in the same group");
+            } else {
+                const wmove::ChartSample mid = wmove::SampleChart(sc, 200.0);
+                const wmove::ChartSample end = wmove::SampleChart(sc, 400.0);
+                // sine at u=0.5 -> 0.5; centre 192 -> 960 gives 576,
+                // size 384 -> 768 gives 576 wide
+                if (mid.center.x != 576 || mid.size.cx != 576 ||
+                    end.center.x != 960 || end.size.cx != 768) {
+                    printf("[FAIL] controlState mid: x=%ld w=%ld (want 576 / 576)\n",
+                           static_cast<long>(mid.center.x), static_cast<long>(mid.size.cx));
+                    ++failures;
+                } else {
+                    printf("[OK] controlState: position + size share one span "
+                           "(200 ms -> x=576 w=576)\n");
+                }
+            }
+        }
+
         struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const Bad bad[] = {
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
@@ -803,6 +836,15 @@ int RunSelfTest() {
               L"tangent(group: 1, mod: sine)\n"
               L"tangent(group: 1, mod: sine)\n",
               L"已经调整过", "duplicate tangent" },
+            { L"Units:ms\nDuration:1000\ncontrolState(0, 400, size: (0.2, 0.2, 0.4))\n",
+              L"固定两组宽高", "controlState size arity" },
+            { L"Units:ms\nDuration:1000\ncontrolState(0, 400)\n",
+              L"至少要有 position 或 size", "controlState without tracks" },
+            { L"Units:ms\nDuration:1000\ncontrolState(0, 400, position: (0.1, 0.1, 0.5))\n",
+              L"数量必须是偶数", "controlState odd point list" },
+            { L"Units:ms\nDuration:1000\ncontrolState(0, 400, position: (0.1, 0.1, 0.5, 0.5), "
+              L"rotation: (0, 90))\n",
+              L"不支持参数", "controlState unknown element" },
         };
         for (const Bad& b : bad) {
             wmove::Chart bc;

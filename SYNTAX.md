@@ -68,6 +68,30 @@ movePosition(t1, t2, x0,y0, c1x,c1y, c2x,c2y, x1,y1)   # 四个点 = 三次贝�
 
 ---
 
+## 4.1 位置 + 尺寸一起：`controlState(t1, t2, position: (…), size: (…))`
+
+`controlState` 是语法糖：把一条 `movePosition` 和一条 `controlSize` 合成一句，**两条轨道共用同一个时间区间**，天然同步起停。
+
+```
+controlState(0, 400,
+    position: (0.2, 0.3, 0.8, 0.6),
+    size: (0.2, 0.2, 0.5, 0.4))
+
+controlState(0, 400,
+    position: (0.2, 0.3, 0.5, 0.2, 0.8, 0.6),   # 三个点照样是二次贝塞尔
+    size: (0.2, 0.2, 0.5, 0.4))=<group:1, 0, 400>
+```
+
+- 前两个参数仍是起止时间，后面用 `position:` 和 `size:` 指明要控制哪些元素，圆括号里写数值
+- `position: (x0, y0, x1, y1 [, …])`：语义完全等同 `movePosition` 的点列表，偶数个，至少两组
+- `size: (w0, h0, w1, h1)`：语义完全等同 `controlSize` 的两组宽高
+- 两项**至少给一项**；只写 `size:` 就是"只改尺寸"，只写 `position:` 就是"只改位置"
+- 生成出来的仍然是一段 move 和一段 size，所以 `--check` 的 `moves` / `sizes` 计数各 +1，段表里也是两行
+- 组标记照写：`=<group:N>` 或 `=<group:N, t1, t2>`，两段都进这个组，`tangent` 一次就同时管住位置和尺寸
+- 不认识的关键字（比如 `rotation:`）会报错，目前只有 `position` / `size`（别名 `pos` / `move`、`controlsize`）
+
+---
+
 ## 5. 计时器
 
 ### 5.1 主计时器与子计时器
@@ -263,6 +287,10 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `tangent` 的 `mod` 不认识 | 报错并列出可用家族 |
 | 组区间写成 `=<group:N, t1, t2>` 但 `t2 <= t1` | 报错 |
 | 同一个组两处写了不同区间 | 报错，指出前一次的行号 |
+| `controlState` 既没 `position:` 也没 `size:` | 报错 |
+| `controlState` 的 `size:` 不是 4 个数 | 报错 |
+| `controlState` 的 `position:` 数量不是偶数 / 少于两组 | 报错 |
+| `controlState` 写了不认识的关键字 | 报错，只认 position / size |
 
 ---
 

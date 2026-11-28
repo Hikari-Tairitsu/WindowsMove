@@ -1424,7 +1424,134 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             parts.clear();
         }
 
-        if (fn == L"moveposition" || fn == L"move") {
+        if (fn == L"controlstate" || fn == L"state") {
+            // Sugar for one movePosition plus one controlSize over the same span,
+            // so the two tracks always start and stop together.
+            double t1 = 0.0;
+            double t2 = 0.0;
+            size_t positional = 0;
+            std::vector<double> posNums;
+            std::vector<double> sizeNums;
+            bool hasPos = false;
+            bool hasSize = false;
+
+            for (const std::wstring& arg : parts) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!ParseNumber(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是数字");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        t1 = n;
+                    } else if (positional == 1) {
+                        t2 = n;
+                    } else {
+                        error = AtLine(call.line, L"controlState 前两个参数是时间，之后要写成 "
+                                                      L"position: (…) / size: (…)");
+                        return false;
+                    }
+                    ++positional;
+                    continue;
+                }
+
+                if (name != L"position" && name != L"pos" && name != L"move" &&
+                    name != L"size" && name != L"controlsize") {
+                    error = AtLine(call.line, L"controlState 不支持参数 “" + name +
+                                                  L"”（目前只有 position / size）");
+                    return false;
+                }
+                if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+                    error = AtLine(call.line, L"controlState 的 " + name + L" 要写成 (…)");
+                    return false;
+                }
+
+                std::vector<double> nums;
+                for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
+                    if (piece.empty()) {
+                        continue;
+                    }
+                    double n = 0.0;
+                    if (!ParseNumber(piece, n)) {
+                        error = AtLine(call.line, L"controlState 的 " + name +
+                                                      L" 里有不是数字的 “" + piece + L"”");
+                        return false;
+                    }
+                    nums.push_back(n);
+                }
+                if (name == L"position" || name == L"pos" || name == L"move") {
+                    posNums = nums;
+                    hasPos = true;
+                } else {
+                    sizeNums = nums;
+                    hasSize = true;
+                }
+            }
+
+            if (positional < 2) {
+                error = AtLine(call.line, L"controlState 需要写成 "
+                                              L"controlState(t1, t2, position: (…), size: (…))");
+                return false;
+            }
+            if (!hasPos && !hasSize) {
+                error = AtLine(call.line, L"controlState 至少要有 position 或 size 其中一项");
+                return false;
+            }
+            if (hasPos && (posNums.size() < 4 || posNums.size() % 2 != 0)) {
+                error = AtLine(call.line, L"controlState 的 position 至少要两组 x, y，数量必须是偶数");
+                return false;
+            }
+            if (hasSize && sizeNums.size() != 4) {
+                error = AtLine(call.line, L"controlState 的 size 要写成 (w0, h0, w1, h1)，固定两组宽高");
+                return false;
+            }
+
+            const double startMs = t1 * timeScale;
+            const double endMs = t2 * timeScale;
+            if (endMs <= startMs) {
+                error = AtLine(call.line, L"controlState 的结束时间必须大于开始时间");
+                return false;
+            }
+
+            if (hasPos) {
+                MoveSegment seg{};
+                seg.line = call.line;
+                seg.group = call.group;
+                seg.startMs = startMs;
+                seg.endMs = endMs;
+                for (size_t k = 0; k + 1 < posNums.size(); k += 2) {
+                    POINT p{};
+                    p.x = static_cast<LONG>(std::llround(toX(posNums[k])));
+                    p.y = static_cast<LONG>(std::llround(toY(posNums[k + 1])));
+                    if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
+                        error = AtLine(call.line, L"坐标超出允许范围");
+                        return false;
+                    }
+                    seg.points.push_back(p);
+                }
+                clock->moves.push_back(std::move(seg));
+            }
+            if (hasSize) {
+                SizeSegment seg{};
+                seg.line = call.line;
+                seg.group = call.group;
+                seg.startMs = startMs;
+                seg.endMs = endMs;
+                seg.from.cx = toW(sizeNums[0]);
+                seg.from.cy = toH(sizeNums[1]);
+                seg.to.cx = toW(sizeNums[2]);
+                seg.to.cy = toH(sizeNums[3]);
+                if (seg.from.cx <= 0 || seg.from.cy <= 0 || seg.to.cx <= 0 || seg.to.cy <= 0 ||
+                    seg.from.cx > 20000 || seg.from.cy > 20000 || seg.to.cx > 20000 ||
+                    seg.to.cy > 20000) {
+                    error = AtLine(call.line, L"宽高需要大于 0 且不超过 20000");
+                    return false;
+                }
+                clock->sizes.push_back(std::move(seg));
+            }
+        } else if (fn == L"moveposition" || fn == L"move") {
             std::vector<double> v;
             for (const std::wstring& part : parts) {
                 double n = 0.0;
