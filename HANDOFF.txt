@@ -252,19 +252,29 @@ WindowsMove\
 --------------------------------------------------------
 十一、git 工作流
 --------------------------------------------------------
-仓库就在项目目录里，remote 还没配。日常：
+仓库就在项目目录里，远端是 Codeberg：
+
+  origin  https://codeberg.org/Hikaritsu/WindowsMove.git   （分支 main）
+
+日常：
 
   cd /d "D:\Sort - Disk D\Works\Projects\Mine\WindowsMove"
   git status
   git add -A
   git commit -m "..."        # 中英文都行，说明改了什么语法/修了什么
+  git push origin main
 
 约定：
 * 提交前先编译 + --selftest，别把编译不过的状态提交上去
-* 二进制不进库（.gitignore 已忽略 bin/ obj/ .vs/ *.obj）
+* 二进制不进库（.gitignore 已忽略 bin/ obj/ .vs/ *.obj .idea/）
 * 语法行为变了，同一次提交里把 SYNTAX.md / README.md / HANDOFF.txt 一起更新
-* remote 需要时自己加：git remote add origin <url>；首次推送 git push -u origin master
-* 历史：d191406 空仓库 Initial commit → 7137ffc 导入本项目
+* 凭据：走 Windows 的 GCM（credential.helper=manager）。2026-11-28 第一次 push
+  报过 "Credentials are incorrect or have expired"，重新 push 一次就好了
+  （GCM 会刷新）。如果一直失败，去 Windows 凭据管理器删掉
+  "GitHub - https://codeberg.org//Hikaritsu" 这条再 push，重新输一次账号密码。
+  cmdkey 的删除写法是 cmdkey /delete:<target>（冒号分隔，不是 /delete /target:）。
+* 历史：d191406 空仓库 Initial commit → 7137ffc 导入本项目 →
+  2fbe3c1 HANDOFF 迁移说明 → f31baaf 记录旧目录已删（已推到 origin）
 
 迁移说明：2026-11-28 从 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove
 复制到这个仓库目录，验证编译与自测通过后，旧目录已按要求删除。
