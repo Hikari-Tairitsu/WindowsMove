@@ -1,0 +1,15 @@
+// addWindow：声明谱面要驱动的窗口（编号 + 初始位置/尺寸 + 图层）
+// 图层是 z 轴：layer 大的在上，layer 相同的 index 大的在上
+// 目前只做声明与登记，具体绑定真实窗口、动作指定窗口后面再加
+Target:无标题 - 记事本
+Units:ms
+CoordUnits:percent
+Duration:1000
+Loop:off
+
+addWindow(index: 1, x: 0.08, y: 0.10, width: 0.30, height: 0.22, layer: 0)
+addWindow(index: 2, x: 0.55, y: 0.12, width: 0.22, height: 0.18, layer: 0)
+addWindow(index: 3, x: 0.20, y: 0.55, width: 0.26, height: 0.26, layer: 1.5)
+
+// 占位动作：谱面目前仍然只驱动一个目标窗口，这里用一条原地不动的位移把时间轴撑住
+movePosition(0, 1000, 0.20, 0.55, 0.20, 0.55)

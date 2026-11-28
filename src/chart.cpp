@@ -866,6 +866,19 @@ const Group* Chart::FindGroup(int number) const {
     return nullptr;
 }
 
+size_t Chart::WindowCount() const {
+    return windows.size();
+}
+
+const ChartWindow* Chart::FindWindow(int index) const {
+    for (const ChartWindow& w : windows) {
+        if (w.index == index) {
+            return &w;
+        }
+    }
+    return nullptr;
+}
+
 namespace {
 
 struct Call {
@@ -1254,6 +1267,135 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     master.bpm = chart.bpm;
     chart.clocks.push_back(master);
 
+    // addWindow: declares the windows the chart may drive later. Only the
+    // declaration is stored for now (index, initial geometry, layer).
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addwindow" && fn != L"add_window" && fn != L"window") {
+            continue;
+        }
+        if (call.clockNumber != 0) {
+            error = AtLine(call.line, L"addWindow 只能写在顶层，不能挂在 <clock=N> 上");
+            return false;
+        }
+        if (call.group != 0) {
+            error = AtLine(call.line, L"组标记只能加在动作上，addWindow 不能打组");
+            return false;
+        }
+
+        ChartWindow win{};
+        win.line = call.line;
+        bool hasIndex = false;
+        bool hasX = false;
+        bool hasY = false;
+        bool hasWidth = false;
+        bool hasHeight = false;
+        bool hasLayer = false;
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addWindow 的参数要写成 name: value，例如 "
+                                              L"addWindow(index: 1, x: 0, y: 0, width: 400, "
+                                              L"height: 300, layer: 1.0)");
+                return false;
+            }
+            if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, win.index) || win.index < 1 || win.index > 255) {
+                    error = AtLine(call.line, L"addWindow 的 index 要是 1 到 255 的整数");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"x" || name == L"left") {
+                double v = 0.0;
+                if (!ParseNumber(value, v)) {
+                    error = AtLine(call.line, L"addWindow 的 x 不是数字");
+                    return false;
+                }
+                win.x = static_cast<LONG>(std::llround(toX(v)));
+                hasX = true;
+            } else if (name == L"y" || name == L"top") {
+                double v = 0.0;
+                if (!ParseNumber(value, v)) {
+                    error = AtLine(call.line, L"addWindow 的 y 不是数字");
+                    return false;
+                }
+                win.y = static_cast<LONG>(std::llround(toY(v)));
+                hasY = true;
+            } else if (name == L"width" || name == L"w") {
+                double v = 0.0;
+                if (!ParseNumber(value, v)) {
+                    error = AtLine(call.line, L"addWindow 的 width 不是数字");
+                    return false;
+                }
+                win.width = toW(v);
+                hasWidth = true;
+            } else if (name == L"height" || name == L"h") {
+                double v = 0.0;
+                if (!ParseNumber(value, v)) {
+                    error = AtLine(call.line, L"addWindow 的 height 不是数字");
+                    return false;
+                }
+                win.height = toH(v);
+                hasHeight = true;
+            } else if (name == L"layer" || name == L"z" || name == L"depth") {
+                if (!ParseNumber(value, win.layer)) {
+                    error = AtLine(call.line, L"addWindow 的 layer 不是数字");
+                    return false;
+                }
+                if (std::fabs(win.layer) > 100000.0) {
+                    error = AtLine(call.line, L"addWindow 的 layer 超出允许范围（-100000 ~ 100000）");
+                    return false;
+                }
+                hasLayer = true;
+            } else if (name == L"target" || name == L"title" || name == L"handle" || name == L"hwnd") {
+                error = AtLine(call.line, L"addWindow 目前只接受 index / x / y / width / height / layer");
+                return false;
+            } else {
+                error = AtLine(call.line, L"addWindow 不支持参数 “" + name + L"”");
+                return false;
+            }
+        }
+
+        if (!hasIndex) {
+            error = AtLine(call.line, L"addWindow 必须指定 index（1 到 255）");
+            return false;
+        }
+        if (!hasX || !hasY) {
+            error = AtLine(call.line, L"addWindow 必须指定初始位置 x 和 y");
+            return false;
+        }
+        if (!hasWidth || !hasHeight) {
+            error = AtLine(call.line, L"addWindow 必须指定初始尺寸 width 和 height");
+            return false;
+        }
+        if (!hasLayer) {
+            error = AtLine(call.line, L"addWindow 必须指定 layer（图层，相当于 z 轴，越大越靠上）");
+            return false;
+        }
+        if (win.width <= 0.0 || win.height <= 0.0 ||
+            win.width > 20000.0 || win.height > 20000.0) {
+            error = AtLine(call.line, L"addWindow 的宽高需要大于 0 且不超过 20000");
+            return false;
+        }
+        if (std::fabs(static_cast<double>(win.x)) > 100000.0 ||
+            std::fabs(static_cast<double>(win.y)) > 100000.0) {
+            error = AtLine(call.line, L"addWindow 的坐标超出允许范围");
+            return false;
+        }
+        if (const ChartWindow* existing = chart.FindWindow(win.index)) {
+            error = AtLine(call.line, L"addWindow 的 index " + std::to_wstring(win.index) +
+                                          L" 和第 " + std::to_wstring(existing->line) +
+                                          L" 行重复了");
+            return false;
+        }
+        chart.windows.push_back(win);
+    }
+
     // addClock first: it defines the clocks the rest of the file may use.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
@@ -1342,6 +1484,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     std::vector<Tangent> tangents;
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
+        if (fn == L"addwindow" || fn == L"add_window" || fn == L"window") {
+            continue;   // declarations were collected above
+        }
         if (fn == L"addclock" || fn == L"add_clock" || fn == L"add") {
             if (call.group != 0) {
                 error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");

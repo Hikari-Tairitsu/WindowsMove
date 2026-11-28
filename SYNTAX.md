@@ -64,7 +64,7 @@ movePosition(t1, t2, x0,y0, c1x,c1y, c2x,c2y, x1,y1)   # 四个点 = 三次贝�
 - 固定 6 个参数：时间区间 + 起始宽高 + 结束宽高
 - 区间内按比例从 `w0,h0` 变到 `w1,h1`，区间之后保持 `w1,h1`
 - 尺寸和位置是**两条独立轨道**：没写 `controlSize` 的谱面绝不会改窗口大小；只写 `controlSize` 的谱面窗口原地变大变小
-- 尺寸默认走线性；想要缓动就把它打包进组，用 `tangent` 调（见第 7 节）
+- 尺寸默认走线性；想要缓动就把它打包进组，用 `tangent` 调（见第 8 节）
 
 ---
 
@@ -92,9 +92,30 @@ controlState(0, 400,
 
 ---
 
-## 5. 计时器
+## 5. 窗口声明：`addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)`
 
-### 5.1 主计时器与子计时器
+一个谱面现在是「一组窗口」而不是单个窗口。用 `addWindow` 声明它要驱动的窗口，每条声明给一个编号、一组初始位置/尺寸，以及必填的图层：
+
+```
+addWindow(index: 1, x: 0.10, y: 0.10, width: 0.30, height: 0.20, layer: 1.0)
+addWindow(index: 2, x: 0.55, y: 0.60, width: 0.20, height: 0.15, layer: 1.0)
+addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
+```
+
+- `index` 取 1~255，谱面内唯一；后面所有动作都靠它指认窗口
+- `x` / `y` 是初始左上角（按 `CoordUnits` 解释，百分比就是虚拟桌面的 0~1）
+- `width` / `height` 是初始尺寸（同样按 `CoordUnits`），必须大于 0
+- `layer` **必须写**，是浮点数，相当于 z 轴：**layer 大的画在上面；layer 相同的，index 大的在上面**
+- `layer` 可以负数、可以小数（例如 `1.5` 插在 1 和 2 之间）
+- 目前 `addWindow` 只做声明＋登记：窗口怎么和真实窗口绑定、动作怎么指定窗口，后面再加
+- 不能挂在 `<clock=N>` 上，也不能带 `=<group:N>`
+- 同一个 `index` 声明两次会报错，并指出前一次的行号
+
+---
+
+## 6. 计时器
+
+### 6.1 主计时器与子计时器
 
 主计时器固定叫 `clock=0`：
 
@@ -118,7 +139,7 @@ addClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快
 | `duration` | `life` / `length` | 到谱面结束 | 寿命；`[start, start+duration)` 之外不贡献 |
 | `bpm` | `speed` | 继承主 | 本地时间按 `bpm / 基准 bpm` 推进 |
 
-### 5.2 把语句挂到计时器上
+### 6.2 把语句挂到计时器上
 
 ```
 <clock=1>movePosition(0, 500, 0.1, 0.1, 0.3, 0.3)
@@ -135,7 +156,7 @@ addClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快
 - 语句超出计时器寿命的部分**只截断，不报错**（没走到的地方就停在那儿）
 - 多个计时器同时有效时，**后声明的覆盖先声明的**
 
-### 5.3 改参数：`adjustClock(t1, t2, number: N, bpm: (初值, 末值))`
+### 6.3 改参数：`adjustClock(t1, t2, number: N, bpm: (初值, 末值))`
 
 ```
 adjustClock(2000, 4000, number: 1, bpm: (120, 60))
@@ -149,7 +170,7 @@ adjustClock(2000, 4000, number: 1, bpm: (120, 60))
 
 ---
 
-## 6. 操作组：`=<group:N>` / `=<group:N, t1, t2>`
+## 7. 操作组：`=<group:N>` / `=<group:N, t1, t2>`
 
 给语句（或整块语句）打上组号，之后好整体调整：
 
@@ -169,7 +190,7 @@ controlSize(0, 1600, 0.3, 0.3, 0.36, 0.36)=<group:1>
 - 块标记只给块内**没打标记**的语句补上；语句自带的标记优先
 - 只有标记没有语句也报错
 
-### 6.1 组的时间区间
+### 7.1 组的时间区间
 
 在尖括号里再写两个数，就是这一组的时间区间（**主时间轴**，跟 `Duration` 同一套单位）：
 
@@ -189,7 +210,7 @@ tangent(group: 1, mod: sine)
 
 ---
 
-## 7. 动画切线：`tangent(group: N, mod: …)`
+## 8. 动画切线：`tangent(group: N, mod: …)`
 
 `tangent` 换掉整组的动画节奏——也就是"进度怎么走"。曲线/起终点都不变，变的只是快慢分布。
 
@@ -205,7 +226,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 - 同一个组只能调一次
 - 不写 `tangent` 的组默认 `linear`（匀速）
 
-### 7.1 可用的 mod
+### 8.1 可用的 mod
 
 每个家族都有三种方向：`-in`（慢起）、`-out`（慢收）、`inout`（两头都慢）。**只写家族名 = inout**。
 
@@ -225,7 +246,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 
 别名：`sin` = `sine`，`ease` / `easein` / `easeout` / `easeinout` = 对应的 sine 方向，`quadratic` = `quad`，`quartic` = `quart`，`quintic` = `quint`，`exponential` = `expo`，`circle` = `circ`。大小写、空格、下划线、连字符都不影响：`Cubic Out`、`cubic_out`、`cubic-out` 完全等价。
 
-### 7.2 数学形式
+### 8.2 数学形式
 
 记 `u` 为区间内的时间进度（0→1），`u'` 为输出的动画进度：
 
@@ -247,7 +268,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 
 `-inout` 是标准做法：前半段用 `-in` 加速一倍跑完，后半段用 `-out` 反向拼回去。`back` / `elastic` / `bounce` 的 `inout` 用各自的对称形式，保证两端都停得稳。
 
-### 7.3 过冲是故意的
+### 8.3 过冲是故意的
 
 `back-*` 和 `elastic-*` 的 `u'` 会短暂跑出 `[0,1]`：
 
@@ -259,7 +280,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 
 ---
 
-## 8. 报错规则一览
+## 9. 报错规则一览
 
 解析失败时会在谱面旁边生成 `<谱名>.error.txt`（UTF-8 BOM），里面带行号和原因；解析成功会删掉旧的报错文件。面板上也会高亮显示。
 
@@ -291,10 +312,15 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `controlState` 的 `size:` 不是 4 个数 | 报错 |
 | `controlState` 的 `position:` 数量不是偶数 / 少于两组 | 报错 |
 | `controlState` 写了不认识的关键字 | 报错，只认 position / size |
+| `addWindow` 的 `index` 不是 1~255 | 报错 |
+| 同一个 `index` 声明两次 | 报错，指出前一次的行号 |
+| `addWindow` 少了 `layer` | 报错："必须指定 layer" |
+| `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
+| `addWindow` 带 `=<group:N>` 或挂 `<clock=N>` | 报错 |
 
 ---
 
-## 9. 校验与调试
+## 10. 校验与调试
 
 ```
 WindowsMove.exe --play  charts\demo.txt       # 直接播放
@@ -316,7 +342,7 @@ WindowsMove.exe --play charts\demo.txt
 
 ---
 
-## 10. 完整示例
+## 11. 完整示例
 
 ```txt
 # 开场居中，然后横移 + 放大，最后弹一下收尾

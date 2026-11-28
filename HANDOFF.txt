@@ -33,6 +33,12 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
   实现在 chart.cpp 的语句转换分支（fn == "controlstate"/"state"），
   只认 position/size 两个关键字，至少给一个，position 偶数个>=4、size 恰好 4 个。
   自测加了 1 条正向（200 ms -> x=576 w=576）+ 4 条报错用例。
+* 新增 addWindow(index: N, x:, y:, width:, height:, layer:)（2026-11-28，下一步功能的地基）：
+  多窗口声明的登记，layer 是浮点 z 轴（大在上，相同 layer 时 index 大在上）。
+  只做解析 + 存储（Chart.windows / ChartWindow{index,line,x,y,width,height,layer}，
+  提供 WindowCount() / FindWindow(index)），还没有绑定真实窗口、也没有让动作指向
+  某个 index，这些等后续需求。解析在 ParseChartText 的独立 pass（addClock 之后、
+  动作之前），动作循环里直接 continue 跳过。自测 1 正 + 6 报错。
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   首次提交 7137ffc；迁移后在新目录重新编译 + --selftest 全部通过
 * 本轮之前的一个坑：main.cpp 曾被 PowerShell 的 Get-Content/Set-Content
@@ -122,6 +128,12 @@ controlState(t1, t2, position: (x0,y0,x1,y1[,..]), size: (w0,h0,w1,h1))
                                                      共用同一区间；两个元素至少给一个
                                                      别名 state，position 也可写 pos/move
 
+-- 窗口 --
+addWindow(index: N, x: ..., y: ..., width: ..., height: ..., layer: ...)
+   index 1..255 且唯一；x/y/width/height 按 CoordUnits；
+   layer 必填、浮点、可负，z 轴：layer 大在上，layer 相同则 index 大在上。
+   目前只登记（Chart.windows），不绑定真实窗口，动作也还不需要指定 index。
+
 -- 计时器 --
 addClock(number: N [, start: ms] [, duration: ms] [, bpm: B])   N=1..64，0 是主计时器
 <clock=N>  单条语句     —— 只对下一条语句生效
@@ -169,7 +181,7 @@ groups 一行：组号(成员数,切线名, 组区间)。
 
 
 --------------------------------------------------------
-六、自测覆盖（--selftest，37 条）
+六、自测覆盖（--selftest，47 条）
 --------------------------------------------------------
 线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
 超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
@@ -177,6 +189,7 @@ groups 一行：组号(成员数,切线名, 组区间)。
 （同一段 100→500 在 250 ms 处的 x）；显式组区间 0-2000 ms 在 500 ms 处
 x=217 / w=418（容差 0.5 ms，因为 ClockMasterAt 二分给 999.999...）；
 controlState（200 ms -> x=576 w=576，两段同区间）+ 4 条报错用例；
+addWindow（index 2 -> (192,216) 480x108 百分比换算、layer 2.5 原样保留）+ 6 条报错用例；
 隐藏探针窗口真跑一遍（终点 (400,900)、600×400）。
 
 
@@ -242,6 +255,7 @@ WindowsMove\
                                同时下沉 + 压扁 + 摊宽；Target 要自己改成目标标题
     state-demo.txt             controlState 示例：一句同时改位置 + 尺寸，
                                第二句只改尺寸（600-1000 ms，cubic-out）
+    window-demo.txt             addWindow 示例：三个窗口、layer 0/0/1.5
 
 
 --------------------------------------------------------

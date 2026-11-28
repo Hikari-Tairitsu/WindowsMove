@@ -114,6 +114,20 @@ struct Clock {
     std::vector<SizeSegment>  sizes;
 };
 
+// addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)
+// A window that the chart may drive, declared with its initial geometry and its
+// layer (a float z axis: bigger layer draws on top; equal layers are ordered by
+// index, bigger index on top). Units follow CoordUnits.
+struct ChartWindow {
+    int    index = 0;     // 1..255, unique within the chart
+    size_t line = 0;
+    LONG   x = 0;         // initial left edge (px, already converted)
+    LONG   y = 0;         // initial top edge
+    double width = 0.0;   // initial size (px, already converted)
+    double height = 0.0;
+    double layer = 0.0;   // z axis, may be negative
+};
+
 struct Chart {
     std::wstring sourcePath;
     std::wstring targetTitle;
@@ -125,12 +139,15 @@ struct Chart {
     double       durationMs = 0.0;   // decided by the master clock
     std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
     std::vector<Group> groups;       // operation groups mentioned by =<group:N>
+    std::vector<ChartWindow> windows;   // addWindow declarations, in file order
 
     bool   Empty() const;
     size_t MoveCount() const;
     size_t SizeCount() const;
     size_t GroupMemberCount(int group) const;   // statements tagged with this group
     const Group* FindGroup(int number) const;   // nullptr when the group is unused
+    size_t WindowCount() const;
+    const ChartWindow* FindWindow(int index) const;   // nullptr when undeclared
 };
 
 // What the chart says about a moment in time. Fields are independent tracks:

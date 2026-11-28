@@ -231,6 +231,14 @@ void PrintChartSummary(const wmove::Chart& chart) {
         }
         printf("\n");
     }
+    if (!chart.windows.empty()) {
+        printf("windows : %zu", chart.windows.size());
+        for (const wmove::ChartWindow& w : chart.windows) {
+            printf("  #%d %.0fx%.0f at (%ld,%ld) layer %.2f", w.index, w.width, w.height,
+                   static_cast<long>(w.x), static_cast<long>(w.y), w.layer);
+        }
+        printf("\n");
+    }
     printf("duration: %.2f s\n", chart.durationMs / 1000.0);
     printf("time    : %ls   coords: %ls   loop: %s\n",
            wmove::UnitsName(chart.units), wmove::CoordUnitsName(chart.coords),
@@ -824,6 +832,31 @@ int RunSelfTest() {
             }
         }
 
+        // 9) addWindow: declaration with index, initial geometry and layer.
+        {
+            const wchar_t* winChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"addWindow(index: 2, x: 0.10, y: 0.20, width: 0.25, height: 0.10, layer: 2.5)\n"
+                L"addWindow(index: 5, x: 0.60, y: 0.50, width: 0.20, height: 0.20, layer: 2.5)\n"
+                L"movePosition(0, 1000, 0.1, 0.2, 0.6, 0.5)\n";
+            wmove::Chart wc;
+            if (!wmove::ParseChartText(winChart, wc, error)) {
+                printf("[FAIL] addWindow chart: ");
+                PrintW(error);
+                printf("\n");
+                ++failures;
+            } else if (wc.WindowCount() != 2 || wc.FindWindow(2) == nullptr ||
+                       wc.FindWindow(5) == nullptr) {
+                fail("addWindow should register two windows");
+            } else if (wc.FindWindow(2)->x != 192 || wc.FindWindow(2)->y != 216 ||
+                       wc.FindWindow(2)->width != 480.0 || wc.FindWindow(2)->height != 108.0 ||
+                       wc.FindWindow(2)->layer != 2.5) {
+                fail("addWindow should store the converted initial geometry and layer");
+            } else {
+                printf("[OK] addWindow: index 2 at (192,216) 480x108 layer 2.5, index 5 registered\n");
+            }
+        }
+
         struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const Bad bad[] = {
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
@@ -845,6 +878,27 @@ int RunSelfTest() {
             { L"Units:ms\nDuration:1000\ncontrolState(0, 400, position: (0.1, 0.1, 0.5, 0.5), "
               L"rotation: (0, 90))\n",
               L"不支持参数", "controlState unknown element" },
+            { L"Units:ms\nDuration:1000\n"
+              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100)\n"
+              L"movePosition(0, 1000, 100, 500, 500, 500)\n",
+              L"必须指定 layer", "addWindow without layer" },
+            { L"Units:ms\nDuration:1000\n"
+              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
+              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
+              L"重复了", "addWindow duplicate index" },
+            { L"Units:ms\nDuration:1000\n"
+              L"addWindow(index: 0, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
+              L"1 到 255", "addWindow index 0" },
+            { L"Units:ms\nDuration:1000\n"
+              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: deep)\n",
+              L"layer 不是数字", "addWindow bad layer" },
+            { L"Units:ms\nDuration:1000\n"
+              L"addWindow(index: 1, x: 0, y: 0, height: 100, layer: 1)=<group:1>\n",
+              L"不能打组", "addWindow with group tag" },
+            { L"Units:ms\nDuration:1000\n"
+              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "
+              L"title: notepad)\n",
+              L"只接受 index", "addWindow unknown parameter" },
         };
         for (const Bad& b : bad) {
             wmove::Chart bc;
