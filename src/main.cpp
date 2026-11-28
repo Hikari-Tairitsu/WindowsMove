@@ -1401,7 +1401,7 @@ int RunSelfTest() {
             L"addWindow(index: 1, x: 0.60, y: 0.60, width: 0.10, height: 0.10, layer: 1)\n"
             L"movePosition(0, 2000, 0.10, 0.15, 0.60, 0.55)\n"
             L"<window=(1), reference=0>{\n"
-            L"  movePosition(0, 2000, 0.5, 0.5, 0.5, 0.5)\n"
+            L"  movePosition(0, 2000, 0, 0, 0, 0)\n"
             L"  controlSize(0, 2000, 0.5, 0.5, 0.5, 0.5)\n"
             L"}\n";
         wmove::Chart c;
@@ -1426,9 +1426,11 @@ int RunSelfTest() {
                            a.center.y, b.center.x, b.center.y);
                     ok = false;
                 }
-                const wmove::ChartWindow* w0 = c.FindWindow(0);
-                const int wantW = w0 ? static_cast<int>(std::llround(w0->width * 0.5)) : -1;
-                const int wantH = w0 ? static_cast<int>(std::llround(w0->height * 0.5)) : -1;
+                RECT vs{};
+                vs.right = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                vs.bottom = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                const int wantW = static_cast<int>(std::llround(vs.right * 0.5));
+                const int wantH = static_cast<int>(std::llround(vs.bottom * 0.5));
                 if (!b.hasSize || std::abs(b.size.cx - wantW) > 1 ||
                     std::abs(b.size.cy - wantH) > 1) {
                     printf("[FAIL] reference: t=%.0f size %d,%d want %d,%d\n", t, b.size.cx,
@@ -1437,7 +1439,7 @@ int RunSelfTest() {
                 }
             }
             if (ok) {
-                printf("[OK] reference: window 1 rides window 0's centre and size\n");
+                printf("[OK] reference: window 1 sits on window 0's centre, sizes stay absolute\n");
             } else {
                 ++failures;
             }

@@ -253,42 +253,42 @@ bindWindow(index: 2, target: "Visual Studio Code", match: exact)   # 标题必�
 
 ## 5.3 相对坐标：`<reference=N>`
 
-尖括号里还可以写 `reference=N`，表示**接下来的坐标都按第 N 号窗口的矩形来算**——把那个窗口当作局部坐标系的原点：
+尖括号里还可以写 `reference=N`，表示**接下来的坐标都写成「第 N 号窗口的位置 + 一个偏移」**：
 
 ```
 <window=(1), reference=0>{
-    movePosition(0, 4000, 0.15, 0.15, 0.85, 0.85)
-    controlSize(0, 4000, 0.25, 0.25, 0.50, 0.50)
+    movePosition(0, 4000, -0.10, -0.05, 0.10, 0.05)
+    controlSize(0, 4000, 0.12, 0.08, 0.08, 0.06)
 }
 ```
 
-`reference=0` 时，1 号的 0.15→0.85 不再横跨整个屏幕，而是在 0 号窗口内部从靠左上走到靠右下；`controlSize` 的 0.25→0.50 也变成「参考窗口宽高的 25% → 50%」，所以 1 号会一直比 0 号小，并且跟着 0 号的缩放而变化。
+`reference=0` 时，1 号的坐标不再是屏幕上的绝对位置，而是**相对 0 号窗口中心**的偏移：`(0, 0)` 正好落在 0 号中心，`(0.01, 0)` 就是往右挪 1% 屏宽。0 号自己移动或缩放时，1 号跟着它跑。
 
-**坐标怎么解释**：
+**怎么算**：
 
 | 写法 | 含义 |
 | --- | --- |
-| `percent` 下 `(0, 0)` | 参考窗口的左上角 |
-| `percent` 下 `(0.5, 0.5)` | 参考窗口的中心 |
-| `percent` 下 `(1, 1)` | 参考窗口的右下角 |
-| 超出 0~1（如 `1.0`、`-0.2`） | 走出参考窗口，`1.0` 就是紧贴右边界 |
-| `px` 下 `(100, 50)` | 从参考窗口左上角往右下偏 100 / 50 像素 |
+| `(0, 0)` | 参考窗口此刻的中心 |
+| `percent` 的 `(0.1, -0.05)` | 往右 10% 屏宽、往上 5% 屏高的偏移 |
+| `px` 的 `(100, 50)` | 往右下 100 / 50 像素的偏移 |
+| 偏移可以正负任意 | 超出屏幕或被参考窗口挡住都无所谓，只是位置 |
 
-尺寸同理：`percent` 的宽高是参考窗口宽高的比例，`px` 的宽高仍是绝对像素（坐标跟着参考走，尺寸不需要）。
-
-参考窗口的位置是**按当前时刻实时取的**：参考窗口自己也在动、也在缩放，被参考的窗口就跟着它动——参考链最多 8 层，可以 A 参考 B、B 参考 C。
+- 偏移量的单位**跟 `CoordUnits` 一致**：percent 就是屏幕宽高的比例（不是参考窗口的比例），px 就是像素
+- 参考的是参考窗口的**中心**（`movePosition` / `animateParameter` 的 x/y 本来就是中心坐标）
+- **尺寸不受参考影响**：`controlSize`、`animateParameter` 的 width / height 仍然是绝对值，参考只改位置
+- 参考窗口的位置是**按当前时刻实时取的**：参考窗口自己在动、在缩放，被参考的窗口就跟着动；参考链最多 8 层，可以 A 参考 B、B 参考 C
+- `addWindow` 的初始状态与 `reference` 无关，永远是绝对坐标
+- 组（`=<group:N>`）与缓动照常作用在偏移曲线上
 
 规则：
 
 - 键名 `reference` 的别名是 `ref`
 - 作用域和 `clock` / `window` 完全一样：单条语句形式管下一行，`<…>{` 形式管整块，块可以嵌套，内层写了就覆盖外层，不写就继承
-- `reference` 只能给**排动作**的语句用（`movePosition` / `controlSize` / `controlState` / `animateParameter`）；`addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上写会报错
+- `reference` 只能给**排动作**的语句用（`movePosition` / `controlSize` / `controlState` / `animateParameter`）；写在 `addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上会报错
 - 被参考的窗口要存在（`0` 号可以直接用，其余要先 `addWindow` 声明）
-- 不能参考自己：`<reference=N>` 的 N 不能出现在同一条语句的 `window=(…)` 里；只写 `<reference=0>` 又不写 window（默认就是 0 号）也会被拦下
-- `addWindow` 的初始状态始终是**绝对坐标**（它是被参考的底），不受 `reference` 影响
-- `animateParameter` 里被参考的 X / Y 是「参考窗口内的中心坐标」，宽度 / 高度是「参考窗口的比例」
+- 不能参考自己：`reference=N` 的 N 不能出现在同一条语句的 `window=(…)` 里；只写 `<reference=0>` 又不写 window（默认就是 0 号）也会被拦下
 
-示例见 `charts\reference-demo.txt`：0 号当母窗口慢慢漂，1 号待在它里面走对角线并跟着缩放，2 号贴着它的右边界上下滑。
+示例见 `charts\reference-demo.txt`：0 号当母窗口慢慢漂，1 号以它的中心为原点在它附近游走，2 号始终待在它右侧 14% 屏宽的位置上下滑。
 
 ---
 

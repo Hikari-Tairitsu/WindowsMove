@@ -3040,49 +3040,36 @@ LocalFrame FrameOf(const Chart& chart, double tMs, int refIndex, int depth) {
     return f;
 }
 
-// Percent values were stored as px on the screen; recover the fraction and lay
-// it into the reference rect. Pixel values just shift to the reference corner.
+// <reference=N> means "the reference window's position plus this offset": the
+// written value is an offset from the reference window's centre, in the chart's
+// own unit (percent = a fraction of the screen, px = pixels). Sizes are not
+// positions, so they stay absolute.
 double LocalToScreenX(const Chart& chart, const LocalFrame& f, double x) {
     if (!f.ok) {
         return x;
     }
-    const ScreenBox& s = Screen();
     if (chart.coords == CoordUnits::Percent) {
-        return f.left + (x - s.left) / s.w * f.w;
+        return f.left + f.w / 2.0 + (x - Screen().left);
     }
-    return f.left + x;
+    return f.left + f.w / 2.0 + x;
 }
 
 double LocalToScreenY(const Chart& chart, const LocalFrame& f, double y) {
     if (!f.ok) {
         return y;
     }
-    const ScreenBox& s = Screen();
     if (chart.coords == CoordUnits::Percent) {
-        return f.top + (y - s.top) / s.h * f.h;
+        return f.top + f.h / 2.0 + (y - Screen().top);
     }
-    return f.top + y;
+    return f.top + f.h / 2.0 + y;
 }
 
-double LocalToScreenW(const Chart& chart, const LocalFrame& f, double w) {
-    if (!f.ok) {
-        return w;
-    }
-    const ScreenBox& s = Screen();
-    if (chart.coords == CoordUnits::Percent) {
-        return w / s.w * f.w;
-    }
+// Sizes keep their own (absolute) meaning under a reference frame.
+double LocalToScreenW(const Chart&, const LocalFrame&, double w) {
     return w;
 }
 
-double LocalToScreenH(const Chart& chart, const LocalFrame& f, double h) {
-    if (!f.ok) {
-        return h;
-    }
-    const ScreenBox& s = Screen();
-    if (chart.coords == CoordUnits::Percent) {
-        return h / s.h * f.h;
-    }
+double LocalToScreenH(const Chart&, const LocalFrame&, double h) {
     return h;
 }
 

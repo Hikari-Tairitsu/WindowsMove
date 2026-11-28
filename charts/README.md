@@ -16,7 +16,7 @@
 | `parabola-demo.txt` | 3 s | 平抛 + 摔扁（二次贝塞尔 = 精确抛物线） |
 | `window-demo.txt` | 3 s | addWindow 多窗口声明、layer 图层 |
 | `window-scope-demo.txt` | 4 s | `<clock=N, window=(A,B)>` 单条 / 块级 / 嵌套 / 默认 0 |
-| `reference-demo.txt` | 4 s | `<reference=N>` 相对坐标：子窗口在母窗口内部走对角线、跟着缩放、贴右边界滑动 |
+| `reference-demo.txt` | 4 s | `<reference=N>` 相对坐标：坐标 = 参考窗口中心 + 偏移，子窗口跟着母窗口跑 |
 | `bind-demo.txt` | 4 s | bindWindow：0/1 号按标题绑定、2 号故意留空（空窗口动作不显示）；面板手动绑定 |
 | `animate-demo.txt` | 2 s | animateParameter：object / parameter / value，单轴 x、y、宽高、计时器 bpm |
 

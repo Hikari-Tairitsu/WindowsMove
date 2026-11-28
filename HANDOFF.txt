@@ -162,38 +162,40 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
     滑条 288、状态栏 328
   · 真机验证（截图 + SendMessage 2007 模拟点击）：点解绑 1 号后信息区变成
     「0→MoveTarget 1→(空) 2→(空)」，列表行变「1 → (空)」，状态栏文案正确
-* 新增 <reference=N> 相对坐标（2026-11-28 第六轮，本轮）：
-  语法 <window=(1), reference=0>{ movePosition(...) }：坐标改用 0 号窗口的矩形
-  作局部坐标系。percent 下 (0,0)=参考窗口左上角、(0.5,0.5)=中心、(1,1)=右下角；
-  px 下是相对左上角的像素偏移。宽高 percent 变成参考窗口宽高的比例，px 不变。
-  · 解析：ClockMark 加 reference/hasReference，ParseMark 认 reference / ref
-    （0~255）；Item 尾部加 reference/hasReference 两个字段（聚合初始化少写即
-    "无参考"）；OpenBlock 加 reference（-1 = 绝对坐标），pendingReference /
-    pendingHasReference 负责单行标记；Call 加 reference。作用域规则与 clock /
-    window 完全一致（单行 / 块 / 嵌套继承 / 内层覆盖）
-  · 数据结构：MoveSegment / SizeSegment / WindowParamSegment 各加 int reference
-    = -1（-1 = 绝对坐标）
-  · 报警：reference 窗口没声明；reference 出现在同一语句的 window=(…) 里
-    （"不能是这个语句自己动的窗口"）；只写 <reference=0> 却动默认 0 号
-    （"自己参考自己"）；写在 addWindow / addClock / adjustClock / tangent /
-    bindWindow 上（"只能给排动作的语句用"）
-  · 采样：chart.cpp 新增匿名命名空间里的 ScreenBox / LocalFrame / FrameOf /
+* 新增 <reference=N> 相对坐标（2026-11-28 第六轮，本轮，语义按用户定稿）：
+  <window=(1), reference=0>{ movePosition(...) }
+  · **语义 = 「参考窗口当前位置 + 偏移」**：坐标写成相对参考窗口中心的偏移，
+    (0,0) 正好是参考窗口此刻的中心；偏移单位跟 CoordUnits 走（percent 是屏幕
+    宽高的比例，不是参考窗口的比例；px 是像素）。已被用户明确纠正过一次：
+    第一版做成了「归一化到参考矩形」((0.5,0.5)=参考中心)，已废弃
+  · 尺寸不受参考影响：controlSize / animateParameter 的 width-height 仍是绝对值
+  · 参考取自参考窗口的**当前时刻**位置与尺寸（自己动/缩放，被参考者跟着动），
+    参考链上限 8 层
+  · 解析：ClockMark 加 reference/hasReference，ParseMark 认 reference / ref；
+    Item 尾部加 reference/hasReference；OpenBlock 加 reference（-1=绝对）；
+    pendingReference / pendingHasReference 管单行标记；Call 加 reference。
+    作用域规则同 clock / window（单行 / 块 / 嵌套继承 / 内层覆盖）
+  · 数据：MoveSegment / SizeSegment / WindowParamSegment 各加 int reference=-1
+  · 报错：参考窗口没声明；reference 出现在同一语句 window=(…) 里（"不能是这个
+    语句自己动的窗口"）；只写 <reference=0> 却动默认 0 号（"自己参考自己"）；
+    写在 addWindow/addClock/adjustClock/tangent/bindWindow 上（"只能给排动作的
+    语句用"）
+  · 采样：chart.cpp 匿名命名空间里的 ScreenBox / LocalFrame / FrameOf /
     LocalToScreenX|Y|W|H。FrameOf 用 SampleChartDepth(chart,t,ref,depth) 取参考
-    窗口当下的中心+尺寸，缺项回落到 addWindow 声明；链式参考深度上限 8。
-    SampleChart 拆成 SampleChartDepth(chart,t,idx,depth) + 公开 SampleChart 包装
-    （depth=0）。percent 值的反推方式：px 已经是 "vs.left + v*vw"，
-    所以 LocalToScreenX = f.left + (x - vs.left)/vw * f.w（宽度则
-    LocalToScreenW = w/vw * f.w），px 模式直接 f.left + x。
-    move 的三处（曲线、组 hold、普通 hold）、size 的三处、winParams 四个属性
-    都已接上映射
-  · --check 的段表在有参考时追加 ref=N
-  · 自测新增 1 正向（1 号以 reference=0 写死 (0.5,0.5) 并在 0..2000 ms 每 500 ms
-    采样，断言 1 号中心与 0 号中心重合（±1px）、尺寸等于 0 号声明宽高的一半）
-    + 4 条报错用例；自测 76 → 81 条全 PASS
-  · 新增示例 charts\reference-demo.txt（0 号母窗口漂移，1 号在它内部走对角线
-    并按比例缩放，2 号贴右边界滑动）；真机 --play（trace 433 行）验证：
-    764 ms 时 1 号 (60,75,160x77) 落在 0 号 (-8,43,538x259) 内，
-    4000 ms 时 1 号 269x130 = 0 号 538x259 的一半，中心仍在 0 号内
+    窗口当下的中心+尺寸，缺项回落到 addWindow 声明；SampleChart 拆成
+    SampleChartDepth（带 depth）+ 公开 SampleChart(depth=0) 包装。
+    LocalToScreenX = 参考中心 + (x - vs.left)（percent，x 里已经含 vs.left）
+    / + x（px）；LocalToScreenW/H 目前直接返回原值（尺寸不跟参考）
+  · move 的三处（曲线、组 hold、普通 hold）、size 的三处、winParams 四个属性
+    全部接上映射
+  · --check 段表在有参考时追加 ref=N
+  · 自测：正向 1 条（1 号 reference=0 写死 (0,0)，0~2000 ms 每 500 ms 采样，
+    中心与 0 号重合 ±1px；同时断言 1 号尺寸是 0.5 屏宽高，证明尺寸没被缩放）
+    + 4 条报错；76 → 81 条全 PASS
+  · 示例 charts\reference-demo.txt（0 号母窗口漂移，1 号以它中心为原点游走，
+    2 号待在它右侧 0.14 屏宽处上下滑）；真机 --play trace 验证：4000 ms 时
+    0 号 (787,519,538x259) 中心 (1056,648)，1 号 (1171,670,154x65) 中心正好是
+    (1248,702) = 0 号中心 + (192,54)（0.10/0.05 屏宽高）
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
