@@ -1011,14 +1011,14 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
 [2026-11-28] 示例：阻尼振动 + transform 换系（damped-transform.txt）
 * 需求：窗口 x 轴匀速向右、y 轴阻尼振动，用新的块级 transform。
 * charts\window\damped-transform.txt（6 s，两窗 self）：
-  - 1 号是锚点窗口，和 0 号同速向右（0.22 -> 0.82 屏宽，y 固定 0.5）；
+  - 1 号是锚点窗口，和 0 号同速向右（0.22 -> 0.82 屏宽），y 自己在阻尼振动；
   - 0 号目标窗口 x 匀速 0.10 -> 0.70 屏宽；y 用
     0.5 + 0.12 * exp(-t/2200ms) * sin(5π t/6000)，2.5 个周期后基本停住；
   - 阻尼正弦用 17 个贝塞尔控制点最小二乘拟合（最大误差 2.8e-6），
     写成一条 movePosition；x 控制点线性，所以曲线 x 分量严格匀速；
   - A 轨迹用 <transform:(screen, screen)>，B 轨迹用
-    <transform:((window,1),(window,1))>；B 的 x 偏移恒为 -0.12、y 偏移为
-    阻尼振动减 0.5。两条轨迹其实是同一条可见路径，transform 只负责在
+    <transform:((window,1),(window,1))>；B 的 x 偏移恒为 -0.12、y 偏移恒为 0，
+    直接继承锚点自己的振动。两条轨迹其实是同一条可见路径，transform 只负责在
     overlay 0.25 / offset 0.5 附近把坐标系从屏幕换成「跟着 1 号走」，无跳变；
   - 锚点自己的 movePosition 必须套 <window=(1)>{…}，否则默认打 0 号，
     会让 B 轨迹的参考原点停着不动（本轮实际踩到，--check 采样 x 从 3 s 起
