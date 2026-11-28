@@ -1,8 +1,8 @@
-# 跨窗口渲染：对象钉在屏幕坐标上，窗口只是三扇取景框
-#   对象只有一份，不跟着任何窗口走；showObject 决定它能从哪些窗口被看见
-#   <transform:(screen, screen)> 把对象固定在屏幕绝对坐标（percent = 屏幕宽高比例）
-#   0~4 s 只开 0/1 号窗，2 号窗看不见它；4~10 s 三扇窗都能看见同一对象的不同切片
-#   三扇窗一起向右平移，像镜头扫过同一行字
+# 跨窗口渲染：对象在屏幕绝对坐标里，窗口只是三扇固定取景框
+#   对象只有一份，默认就在屏幕坐标系（percent = 屏幕宽高比例）
+#   showObject 决定它能从哪些窗口被看见；窗口只裁切，不会带着对象走
+#   0~4 s 只有 0/1 号窗能看见，2 号窗空白；4~10 s 三扇窗同时看见不同切片
+#   三扇窗保持不动，只有对象自己在屏幕上向左平移，切片随之扫过
 Target:WindowsMove
 Units:ms
 CoordUnits:percent
@@ -15,20 +15,11 @@ bindWindow(index: 0, target: self)
 bindWindow(index: 1, target: self)
 bindWindow(index: 2, target: self)
 
-# 一行横贯屏幕的长字：它比任何一扇窗都宽，单扇窗只能看到局部
-addObject(index: 0, window: 0, position: (0.02, 0.40), size: (0.96, 0.20), text: "跨窗口渲染 · 同一个对象 · 三扇窗户") <transform:(screen, screen)>
+# 一行横贯屏幕的长字，比任何一扇窗都宽；单扇窗只能裁出局部
+addObject(index: 0, window: 0, position: (0.02, 0.40), size: (0.96, 0.20), text: "跨窗口渲染 · 同一个对象 · 三扇窗户")
 
 showObject(0, 4000, object: 0, window: (0, 1))
 showObject(4000, 10000, object: 0, window: (0, 1, 2))
 
-<window=(0)>{
-  movePosition(0, 10000, 0.18, 0.50, 0.24, 0.50)
-}
-
-<window=(1)>{
-  movePosition(0, 10000, 0.50, 0.50, 0.56, 0.50)
-}
-
-<window=(2)>{
-  movePosition(0, 10000, 0.82, 0.50, 0.88, 0.50)
-}
+# 窗口全程不动；对象自己在屏幕坐标里向左走，证明它不依附任何窗口
+animateParameter(0, 10000, object: obj(0), parameter: x, value: (0.02, -0.06))

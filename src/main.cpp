@@ -960,6 +960,8 @@ int RunSelfTest() {
                 L"addWindow(index: 0, x: 0.2, y: 0.2, width: 0.4, height: 0.3, layer: 0)\n"
                 L"addObject(index: 1, window: 0, position: (0.1, 0.1), size: (0.8, 0.2), "
                 L"text: \"hello, world\")\n"
+                L"addObject(index: 2, window: 0, position: (0.1, 0.4), size: (0.8, 0.2), "
+                L"text: \"view\", space: view)\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 2000, 0.5, 0.5, 0.6, 0.5)\n";
             wmove::Chart oc;
@@ -970,11 +972,13 @@ int RunSelfTest() {
                 printf("\n");
                 ++failures;
             } else {
-                const bool okObj = oc.objects.size() == 1 && oc.objects[0].window == 0 &&
+                const bool okObj = oc.objects.size() == 2 && oc.objects[0].window == 0 &&
                                    oc.objects[0].index == 1 && oc.objects[0].percent &&
+                                   oc.objects[0].freeSpace &&
+                                   !oc.objects[1].freeSpace &&
                                    oc.objects[0].text == L"hello, world";
                 const wmove::CompiledChart cc = wmove::CompileChart(oc);
-                const bool okComp = cc.objects == 1 && cc.objectTable.size() == 1 &&
+                const bool okComp = cc.objects == 2 && cc.objectTable.size() == 2 &&
                                     cc.objectTable[0].text == L"hello, world" &&
                                     cc.objectTable[0].window == 0;
                 if (!okObj || !okComp) {
@@ -1022,8 +1026,11 @@ int RunSelfTest() {
                 const std::vector<wmove::DrawnObject> w0 = wmove::ObjectsForWindow(cc, 500.0, 0);
                 const std::vector<wmove::DrawnObject> w1 = wmove::ObjectsForWindow(cc, 500.0, 1);
                 const std::vector<wmove::DrawnObject> late = wmove::ObjectsForWindow(cc, 1500.0, 1);
+                const RECT vs = wmove::VirtualScreenBounds();
+                const double screenW = static_cast<double>(vs.right - vs.left);
                 const bool okPlay = w0.size() == 1 && w1.empty() && late.size() == 1 &&
-                                    std::fabs(w0[0].x - 0.2) < 0.02;
+                                    w0[0].space == 1 &&
+                                    std::fabs(w0[0].x - 0.2 * screenW) < 2.0;
                 if (!okShows || !okCompiled || !okPlay) {
                     printf("[FAIL] showObject: parsed=%d compiled=%d play=%d x=%.4f\n",
                            okShows ? 1 : 0, okCompiled ? 1 : 0, okPlay ? 1 : 0,

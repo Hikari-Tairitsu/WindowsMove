@@ -262,29 +262,31 @@ struct WindowBinding {
 
 // addObject(index: N [, window: W], x: …, y: …, width: …, height: …, text: "…")
 // An object of the score, like a shape on a PowerPoint slide. It has no window
-// of its own: coordinates are relative to whatever window is showing it, so the
-// same object can appear in several windows at once (showObject) and follow
-// each one's client area. `window` is only the default place to show it.
+// of its own: by default its geometry lives in absolute screen coordinates, and
+// the windows listed by showObject are just viewports that clip a slice of it.
+// `window` is only the default place to show it. `space: view` goes back to the
+// older behaviour where the object is laid out in the client area of whichever
+// window is showing it (and follows that window when it moves or resizes).
 // Only self-generated stage windows can show objects — a borrowed desktop
 // window belongs to another process and cannot be painted into.
-// Coordinates and sizes follow CoordUnits: percent means a fraction of the
-// showing window's client rectangle, px means pixels from its top-left corner.
+// Coordinates and sizes follow CoordUnits: in screen space `percent` is a
+// fraction of the virtual screen; in `space: view` it is a fraction of the
+// showing window's client rectangle.
 // Objects are painted in ascending index order, so a bigger index covers a
 // smaller one.
 struct ChartObject {
     int          index = 0;     // 0..65535, unique within the whole chart
     int          window = 0;    // default window (addWindow index)
     size_t       line = 0;
-    double       x = 0.0;      // left edge (fraction of the shown window, or px)
+    double       x = 0.0;      // left edge (screen fraction/px, or view fraction/px)
     double       y = 0.0;      // top edge
     double       width = 0.0;
     double       height = 0.0;
     bool         percent = false;   // how x/y/w/h should be read
-    // Without an explicit coordinate system the object lives in the client area
-    // of whatever window shows it (the original behaviour). With one, its
-    // coordinates are offsets in that system, so the object can be pinned to the
-    // screen, to a window or to another object.
-    bool         freeSpace = false;
+    // Default true = screen absolute (world space). false = legacy view space:
+    // laid out in the client area of the window currently showing it. An explicit
+    // <transform:(screen,screen)> or (window,N)/(object,N) implies world space.
+    bool         freeSpace = true;
     CoordSystem  space{};
     std::wstring text;
 };

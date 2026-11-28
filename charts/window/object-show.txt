@@ -15,15 +15,15 @@ bindWindow(index: 1, target: self)
 bindWindow(index: 2, target: self)
 
 # 0 号：标题，没写 showObject → 全程待在默认窗口 0
-addObject(index: 0, window: 0, position: (0.06, 0.05), size: (0.88, 0.20), text: "showObject")
+addObject(index: 0, window: 0, position: (0.06, 0.05), size: (0.88, 0.20), text: "showObject", space: view)
 # 1 号：只在 0 号窗的前 3 秒露面
-addObject(index: 1, window: 0, position: (0.06, 0.30), size: (0.88, 0.14), text: "① 0~3 s：只在 0 号窗")
+addObject(index: 1, window: 0, position: (0.06, 0.30), size: (0.88, 0.14), text: "① 0~3 s：只在 0 号窗", space: view)
 # 2 号：同一段 3 秒里换了三次窗
-addObject(index: 2, window: 0, position: (0.06, 0.50), size: (0.88, 0.16), text: "② 换窗：0 → 1 → 0")
+addObject(index: 2, window: 0, position: (0.06, 0.50), size: (0.88, 0.16), text: "② 换窗：0 → 1 → 0", space: view)
 # 3 号：4~9 秒同时出现在 0 号和 2 号窗（两条 showObject 的并集）
-addObject(index: 3, window: 2, position: (0.06, 0.66), size: (0.88, 0.20), text: "③ 同时在 0 和 2")
+addObject(index: 3, window: 2, position: (0.06, 0.66), size: (0.88, 0.20), text: "③ 同时在 0 和 2", space: view)
 # 4 号：一根会走的游标，位置和宽度都由 animateParameter 驱动
-addObject(index: 4, window: 0, position: (0.10, 0.78), size: (0.16, 0.12), text: "▶")
+addObject(index: 4, window: 0, position: (0.10, 0.78), size: (0.16, 0.12), text: "▶", space: view)
 
 showObject(0, 3000, object: 1, window: 0)
 showObject(0, 3000, object: 2, window: 0)

@@ -2176,6 +2176,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         bool hasWidth = false;
         bool hasHeight = false;
         bool hasText = false;
+        bool hasSpace = false;
+        bool spaceView = false;
 
         for (const std::wstring& arg : SplitArgs(call.args)) {
             if (arg.empty()) {
@@ -2254,10 +2256,24 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     obj.text = obj.text.substr(1, obj.text.size() - 2);
                 }
                 hasText = true;
+            } else if (name == L"space" || name == L"frame" || name == L"coord") {
+                const std::wstring mode = Lower(value);
+                if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
+                    mode == L"world") {
+                    hasSpace = true;
+                    spaceView = false;
+                } else if (mode == L"view" || mode == L"client" || mode == L"showing") {
+                    hasSpace = true;
+                    spaceView = true;
+                } else {
+                    error = AtLine(call.line,
+                                   L"addObject 的 space 要写成 screen（屏幕绝对坐标）或 view（显示窗口客户区）");
+                    return false;
+                }
             } else {
                 error = AtLine(call.line, L"addObject 不支持参数 “" + name +
                                               L"”（可用 index / window / x / y / position / "
-                                              L"width / height / size / text）");
+                                              L"width / height / size / text / space）");
                 return false;
             }
         }
@@ -2293,9 +2309,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
 
-        // Coordinate system of the object itself: none (client area of the
-        // window showing it), <reference=N> (window N's centre), or
-        // <transform:(S,S)> (screen / (window,N) / (object,N)).
+        // Coordinate system of the object itself: screen absolute by default,
+        // `space: view` (client area of the showing window), <reference=N>
+        // (window N's centre), or <transform:(S,S)> (screen / (window,N) /
+        // (object,N)).
+        if (call.hasTransform && hasSpace) {
+            error = AtLine(call.line, L"addObject 的 space 和 <transform:(…)> 只能二选一");
+            return false;
+        }
+        if (hasSpace && spaceView && call.reference >= 0) {
+            error = AtLine(call.line, L"addObject 的 space:view 和 <reference=N> 只能二选一");
+            return false;
+        }
         if (call.hasTransform) {
             if (call.fromCoord.kind != call.toCoord.kind ||
                 call.fromCoord.index != call.toCoord.index) {
@@ -2308,6 +2333,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             obj.freeSpace = true;
             obj.space.kind = CoordKind::Window;
             obj.space.index = call.reference;
+        } else if (hasSpace && spaceView) {
+            obj.freeSpace = false;
+        } else {
+            obj.freeSpace = true;   // screen absolute is the default
+            obj.space = CoordSystem{};
         }
         if (obj.freeSpace) {
             if (obj.space.kind == CoordKind::Window && obj.space.index != 0 &&

@@ -11,13 +11,13 @@ bindWindow(index: 0, target: self)
 bindWindow(index: 1, target: self)
 
 # 大窗口：标题 / 副标题 / 说明
-addObject(index: 0, window: 0, position: (0.06, 0.07), size: (0.88, 0.26), text: "WindowsMove")
-addObject(index: 1, window: 0, position: (0.06, 0.38), size: (0.88, 0.16), text: "addObject · 第一版")
-addObject(index: 2, window: 0, position: (0.06, 0.58), size: (0.88, 0.30), text: "文字 / 坐标 / 尺寸")
+addObject(index: 0, window: 0, position: (0.06, 0.07), size: (0.88, 0.26), text: "WindowsMove", space: view)
+addObject(index: 1, window: 0, position: (0.06, 0.38), size: (0.88, 0.16), text: "addObject · 第一版", space: view)
+addObject(index: 2, window: 0, position: (0.06, 0.58), size: (0.88, 0.30), text: "文字 / 坐标 / 尺寸", space: view)
 
 # 小窗口：编号 + 一句问候（中文会走字体回退）
-addObject(index: 3, window: 1, position: (0.06, 0.06), size: (0.88, 0.42), text: "01")
-addObject(index: 4, window: 1, position: (0.06, 0.56), size: (0.88, 0.34), text: "你好，窗口")
+addObject(index: 3, window: 1, position: (0.06, 0.06), size: (0.88, 0.42), text: "01", space: view)
+addObject(index: 4, window: 1, position: (0.06, 0.56), size: (0.88, 0.34), text: "你好，窗口", space: view)
 
 <window=(0)>{
   movePosition(0, 2000, 0.37, 0.37, 0.44, 0.27)
