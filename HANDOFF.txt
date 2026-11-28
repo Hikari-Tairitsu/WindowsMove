@@ -7,8 +7,13 @@ WindowsMove 交接文档  (HANDOFF)
 WindowsMove 是一个 C++ / Win32 小工具：把任意一个真实窗口当成"动画模型"，
 用 txt 谱面按时间轴编排它的位置和尺寸，然后播放出来（不是播放视频，是搬真窗口）。
 
-代码位置：D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove
-项目不是 git 仓库，没有版本历史可回滚 —— 改源码前请自己备份一份。
+代码位置：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove
+git 仓库：同一个目录（已 git init，remote 未配置），改完记得 commit。
+
+【维护约定（重要）】
+每次对话结束后都必须回来同步更新这个 HANDOFF.txt：新增的语法、改过的
+文件、新的坑、当前自测状态，都写进来。这份文档的唯一目的，是让"对话丢了、
+换新会话接着干"时能立刻对齐。宁可多写两行，不要跳过。
 
 
 --------------------------------------------------------
@@ -19,6 +24,8 @@ WindowsMove 是一个 C++ / Win32 小工具：把任意一个真实窗口当成"
 * 自测：--selftest 全部 [PASS]（0 failure），共 31 条检查
 * 谱面校验：--check charts\group-demo.txt、charts\easing-demo.txt 均通过
 * 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（8 页 A4，浏览器打印生成）
+* 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
+  首次提交 7137ffc；迁移后在新目录重新编译 + --selftest 全部通过
 * 本轮之前的一个坑：main.cpp 曾被 PowerShell 的 Get-Content/Set-Content
   整文件重写，中文字符串全部变成"UTF-8 字节被 GBK 误解码"的乱码，
   已用 python 反向还原（逐行 encode('gbk').decode('utf-8')）+ 手补 11 行，
@@ -29,13 +36,13 @@ WindowsMove 是一个 C++ / Win32 小工具：把任意一个真实窗口当成"
 二、编译与运行
 --------------------------------------------------------
 Debug（最快，日常用这个）：
-  cd /d "D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove"
+  cd /d "D:\Sort - Disk D\Works\Projects\Mine\WindowsMove"
   build.bat
 
 注意：在 PowerShell 里直接 call build.bat 常常失败，因为子进程 PATH 被裁剪，
 编译器/链接器找不到。用下面这条最稳：
 
-  & "$env:ComSpec" /c "set PATH=C:\Windows\system32;C:\Windows;%PATH% && call `"D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove\build.bat`""
+  & "$env:ComSpec" /c "set PATH=C:\Windows\system32;C:\Windows;%PATH% && call `"D:\Sort - Disk D\Works\Projects\Mine\WindowsMove\build.bat`""
 
 Release（MSBuild，常超过前台等待时间，用 run_in_background + TaskOutput）：
   $env:PATH="C:\Windows\System32\Wbem;" + $env:PATH
@@ -203,6 +210,7 @@ WindowsMove\
   SYNTAX.md                    语法参考（markdown）
   SYNTAX.pdf                   语法参考（A4 8 页，浏览器打印）
   HANDOFF.txt                  本文件
+  .gitignore                   忽略 bin/ obj/ .vs/ *.obj .idea/ *.error.txt
   src\                         源码（见第三节）
   bin\WindowsMove.exe          Debug 产物
   bin\Release\WindowsMove.exe  Release 产物
@@ -239,4 +247,26 @@ WindowsMove\
      --print-to-pdf="D:\...\SYNTAX.pdf" "<输出.html>"
 3) 校验：pypdf 查页数，pymupdf 渲 PNG 逐页目检。
    （这台机没有 pdftoppm / mutool / gs / magick，只能用 pymupdf。）
+
+
+--------------------------------------------------------
+十一、git 工作流
+--------------------------------------------------------
+仓库就在项目目录里，remote 还没配。日常：
+
+  cd /d "D:\Sort - Disk D\Works\Projects\Mine\WindowsMove"
+  git status
+  git add -A
+  git commit -m "..."        # 中英文都行，说明改了什么语法/修了什么
+
+约定：
+* 提交前先编译 + --selftest，别把编译不过的状态提交上去
+* 二进制不进库（.gitignore 已忽略 bin/ obj/ .vs/ *.obj）
+* 语法行为变了，同一次提交里把 SYNTAX.md / README.md / HANDOFF.txt 一起更新
+* remote 需要时自己加：git remote add origin <url>；首次推送 git push -u origin master
+* 历史：d191406 空仓库 Initial commit → 7137ffc 导入本项目
+
+迁移说明：2026-11-28 从 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove
+复制到这个仓库目录，旧目录当时保留未删（如需清理请自行确认后再删）。
+复制时排除了 .vs、obj、bin\Debug、*.obj 等构建中间产物。
 ========================================================
