@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -111,6 +111,7 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
     out.sizes = static_cast<int>(chart.SizeCount());
     out.clocks = static_cast<int>(chart.clocks.size());
     out.params = static_cast<int>(chart.ParamAnimCount());
+    out.objects = static_cast<int>(chart.ObjectCount());
     out.targetTitle = chart.targetTitle;
 
     const std::vector<int> needed = chart.NeededWindows();
@@ -132,6 +133,24 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
             w.bindingExact = b->exact;
             w.bindingSelf = b->self;
         }
+        for (const ChartObject& o : chart.objects) {
+            if (o.window != idx) {
+                continue;
+            }
+            CompiledObject co;
+            co.index = o.index;
+            co.x = o.x;
+            co.y = o.y;
+            co.width = o.width;
+            co.height = o.height;
+            co.percent = o.percent;
+            co.text = o.text;
+            w.objects.push_back(std::move(co));
+        }
+        std::sort(w.objects.begin(), w.objects.end(),
+                  [](const CompiledObject& a, const CompiledObject& b) {
+                      return a.index < b.index;
+                  });
         out.windows.push_back(w);
     }
 
@@ -227,6 +246,16 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
             PutI32(out, s.y);
             PutI32(out, s.w);
             PutI32(out, s.h);
+        }
+        PutU32(out, static_cast<uint32_t>(w.objects.size()));
+        for (const CompiledObject& o : w.objects) {
+            PutI32(out, o.index);
+            PutI32(out, o.percent ? 1 : 0);
+            PutF64(out, o.x);
+            PutF64(out, o.y);
+            PutF64(out, o.width);
+            PutF64(out, o.height);
+            PutWString(out, o.text);
         }
     }
 
@@ -342,6 +371,27 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 return false;
             }
         }
+        if (version >= 3) {
+            uint32_t objs = 0;
+            if (!Reader(in, pos, objs) || objs > 4096) {
+                error = L"编译文件的对象表损坏";
+                return false;
+            }
+            for (uint32_t k = 0; k < objs; ++k) {
+                CompiledObject o;
+                int32_t percent = 0;
+                if (!ReaderI32(in, pos, o.index) || !ReaderI32(in, pos, percent) ||
+                    !ReaderF64(in, pos, o.x) || !ReaderF64(in, pos, o.y) ||
+                    !ReaderF64(in, pos, o.width) || !ReaderF64(in, pos, o.height) ||
+                    !ReaderWString(in, pos, o.text)) {
+                    error = L"编译文件的对象表损坏";
+                    return false;
+                }
+                o.percent = percent != 0;
+                w.objects.push_back(std::move(o));
+            }
+        }
+        c.objects += static_cast<int>(w.objects.size());
         c.windows.push_back(std::move(w));
         c.samples.push_back(std::move(row));
     }

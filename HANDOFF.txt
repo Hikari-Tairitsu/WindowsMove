@@ -826,3 +826,39 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   （self-demo 三窗：0 青、1 粉、2 琥珀，角标/描边/超大编号都在）。
 * 文档：SYNTAX.md 5.2 补舞台窗外观说明（配色、字号缩放规则）；
   SYNTAX.pdf 重出，仍 19 页。
+
+========================================================
+
+[2026-11-28] 显示对象第一版：addObject（往窗口里写文字）
+* 语法：addObject(index: N, window: W, x: / y: 或 position: (x, y),
+  width: / height: 或 size: (w, h), text: "…")
+  - index 必填，同一宿主窗口里唯一，按编号升序画（大的盖上面）；
+  - window 默认 0，宿主必须先 addWindow 声明，index 0..255；
+  - 坐标/尺寸基准是**宿主窗口的客户区**：CoordUnits:percent 时是客户区
+    宽高比例，px 时是从客户区左上角的像素；窗口被移动/缩放时文字跟着动、
+    字号按对象框高度重算（框高 72%，太宽先缩字号再省略号）；
+  - 只有自建舞台窗能画：绑定来的真窗口是别人的进程，对象被安静忽略。
+* 数据流：ChartObject（chart.h/.cpp，存原始 double + percent 标记）→
+  CompileChart 按窗口分组成 CompiledWindow::objects（按 index 排序）→
+  WMB 版本 2 → 3（每个窗口的轨迹行后面追加 objects 表：index/percent/
+  5 个 double/text），LoadCompiled 只在 version>=3 读，旧 v1/v2 照常兼容。
+* 播放器（player.cpp）：舞台窗的 GWLP_USERDATA 从「int index」换成
+  StageContent*（index + objects），WM_CREATE 存指针、WM_NCDESTROY delete；
+  Begin 里 objectsFor() 从 CompiledChart 或 Chart 取该窗口的对象，
+  新建舞台窗时连同对象一起传进去。有对象时不再画占位大编号，改画文字；
+  没有对象时还是编号 + 角标那套。
+* 解析器顺手改了两处：StripComment / SplitArgs 认识双引号，所以 text 里
+  的 # // 逗号不会被切断（bindWindow 标题一起受益）。
+* 坑（重要）：`<window=(0)>` 和一个单独的 `{` 行会让解析器报
+  「指令（Key:Value）只能写在顶层，不能挂在 <clock=N> 上」而且行号指向
+  `{`；把花括号挂在标记行上写成 `<window=(0)>{` 就正常。写谱时一律
+  按这个写法。
+* 示例：charts\window\object-demo.txt（8 s，两个自建窗，5 个对象：
+  标题 / 副标题 / 说明 / 编号 01 / 中文问候）。--check 显示
+  objects: 5；面板信息区新增「显示对象：N 个（画在自建窗口里）」。
+* 验收：selftest [PASS] 0 失败（87 条 OK，新增 addObject 解析+编译用例）；
+  18 个 txt 递归 --check 0 失败；递归 --diff 0 失败；object-demo 编译成
+  wmb v3 后 --check 正常（objects 5）；Release 构建 0 警告 0 错误；
+  真机截图 E:\DoubaoScratch\shots\object_demo.png。
+* 文档：SYNTAX.md 新增 5.4「显示对象：addObject」；README 文档行、
+  charts\README.md window 表同步；SYNTAX.pdf 重出（仍 19 页）。

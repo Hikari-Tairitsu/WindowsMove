@@ -219,8 +219,8 @@ int RunApp(HINSTANCE instance, const std::wstring& chartFile) {
 }
 
 void PrintChartSummary(const wmove::Chart& chart) {
-    printf("params  : %zu   moves: %zu   sizes: %zu   clocks: %zu\n", chart.ParamAnimCount(),
-           chart.MoveCount(), chart.SizeCount(),
+    printf("params  : %zu   moves: %zu   sizes: %zu   objects: %zu   clocks: %zu\n",
+           chart.ParamAnimCount(), chart.MoveCount(), chart.SizeCount(), chart.ObjectCount(),
            chart.clocks.size());
     if (!chart.groups.empty()) {
         printf("groups  :");
@@ -351,8 +351,8 @@ int RunCheckCompiled(const std::wstring& file) {
     printf("\n");
     printf("duration: %.2f s   step: %.2f ms   loop: %s   windows: %zu\n", c.durationMs / 1000.0,
            c.stepMs, c.loop ? "on" : "off", c.windows.size());
-    printf("segments: moves %d   sizes %d   clocks %d   params %d\n", c.moves, c.sizes, c.clocks,
-           c.params);
+    printf("segments: moves %d   sizes %d   clocks %d   params %d   objects %d\n", c.moves,
+           c.sizes, c.clocks, c.params, c.objects);
     for (const wmove::CompiledWindow& w : c.windows) {
         printf("  #%d layer %.2f", w.index, w.layer);
         if (w.hasRect) {
@@ -923,6 +923,41 @@ int RunSelfTest() {
                     ++failures;
                 } else {
                     printf("[OK] bindWindow self: player-generated window flag parsed\n");
+                }
+            }
+        }
+
+        // 13c) addObject — a text object hosted by a chart window.
+        {
+            const wchar_t* objChart =
+                L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.2, y: 0.2, width: 0.4, height: 0.3, layer: 0)\n"
+                L"addObject(index: 1, window: 0, position: (0.1, 0.1), size: (0.8, 0.2), "
+                L"text: \"hello, world\")\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"movePosition(0, 2000, 0.5, 0.5, 0.6, 0.5)\n";
+            wmove::Chart oc;
+            std::wstring err;
+            if (!wmove::ParseChartText(objChart, oc, err)) {
+                printf("[FAIL] addObject: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const bool okObj = oc.objects.size() == 1 && oc.objects[0].window == 0 &&
+                                   oc.objects[0].index == 1 && oc.objects[0].percent &&
+                                   oc.objects[0].text == L"hello, world";
+                const wmove::CompiledChart cc = wmove::CompileChart(oc);
+                const wmove::CompiledWindow* cw = cc.FindWindow(0);
+                const bool okComp = cw && cw->objects.size() == 1 && cc.objects == 1 &&
+                                    cw->objects[0].text == L"hello, world";
+                if (!okObj || !okComp) {
+                    printf("[FAIL] addObject: parsed=%d compiled=%d\n", okObj ? 1 : 0,
+                           okComp ? 1 : 0);
+                    ++failures;
+                } else {
+                    printf("[OK] addObject: position/size/text parsed and compiled (%zu object)\n",
+                           oc.objects.size());
                 }
             }
         }

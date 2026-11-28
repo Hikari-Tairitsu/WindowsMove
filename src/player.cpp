@@ -19,6 +19,13 @@ constexpr double kMinSpeed = 0.1;
 constexpr double kMaxSpeed = 10.0;
 constexpr wchar_t kStageClass[] = L"WindowsMoveStage";
 
+// What a stage window paints: its chart index plus whatever addObject put on it.
+// Owned by the window itself (created in WM_CREATE, freed in WM_NCDESTROY).
+struct StageContent {
+    int index = 0;
+    std::vector<CompiledObject> objects;
+};
+
 // The self-hosted windows are stages: no title bar, no chrome. Flat grey
 // rectangles with a number looked too dead in a four-window chart, so each
 // stage now gets a vertical gradient, a per-index accent colour, corner
@@ -60,6 +67,55 @@ void FillVGradient(HDC dc, const RECT& rc, COLORREF top, COLORREF bottom) {
     }
 }
 
+void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
+    const int w = rc.right - rc.left;
+    const int hgt = rc.bottom - rc.top;
+    SetBkMode(dc, TRANSPARENT);
+    for (const CompiledObject& o : content.objects) {
+        const auto axis = [&](double v, int span) {
+            return static_cast<int>(std::lround(o.percent ? v * span : v));
+        };
+        const int left = rc.left + axis(o.x, w);
+        const int top = rc.top + axis(o.y, hgt);
+        int bw = axis(o.width, w);
+        int bh = axis(o.height, hgt);
+        if (bw <= 1 || bh <= 2) {
+            continue;
+        }
+        RECT box{left, top, left + bw, top + bh};
+
+        int size = std::clamp(static_cast<int>(bh * 0.72), 8, 400);
+        const int ppi = GetDeviceCaps(dc, LOGPIXELSY);
+        HFONT font = CreateFontW(-MulDiv(size, ppi, 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
+                                 FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                                 L"Segoe UI");
+        HGDIOBJ oldFont = SelectObject(dc, font);
+
+        // Keep the label inside its box: shrink when the run is too wide.
+        SIZE glyph{};
+        GetTextExtentPoint32W(dc, o.text.c_str(), static_cast<int>(o.text.size()), &glyph);
+        if (glyph.cx > bw && glyph.cx > 0) {
+            const int smaller = std::max(6, static_cast<int>(size * 0.95 * bw / glyph.cx));
+            SelectObject(dc, oldFont);
+            DeleteObject(font);
+            size = smaller;
+            font = CreateFontW(-MulDiv(size, ppi, 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
+                               FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                               CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                               L"Segoe UI");
+            SelectObject(dc, font);
+        }
+
+        SetTextColor(dc, RGB(232, 235, 246));
+        DrawTextW(dc, o.text.c_str(), -1, &box,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+
+        SelectObject(dc, oldFont);
+        DeleteObject(font);
+    }
+}
+
 void PaintStage(HWND hwnd, HDC target) {
     RECT rc{};
     GetClientRect(hwnd, &rc);
@@ -69,7 +125,8 @@ void PaintStage(HWND hwnd, HDC target) {
         return;
     }
 
-    const int index = static_cast<int>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    StageContent* content = reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    const int index = content ? content->index : 0;
     const COLORREF accent = AccentFor(index);
 
     // Off-screen buffer: stages are moved every frame, so painting straight to
@@ -109,8 +166,12 @@ void PaintStage(HWND hwnd, HDC target) {
     }
     DeleteObject(bk);
 
-    // Oversized index number; it is the only real content, so it gets the space.
-    const int size = std::clamp((w < hgt ? w : hgt) * 2 / 5, 22, 160);
+    if (content && !content->objects.empty()) {
+        // The chart supplied its own content: the placeholder number goes away.
+        DrawStageObjects(dc, *content, rc);
+    } else {
+        // Oversized index number; it is the only real content, so it gets the space.
+        const int size = std::clamp((w < hgt ? w : hgt) * 2 / 5, 22, 160);
     HFONT font = CreateFontW(-MulDiv(size, GetDeviceCaps(dc, LOGPIXELSY), 72), 0, 0, 0,
                              FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -146,6 +207,7 @@ void PaintStage(HWND hwnd, HDC target) {
 
     SelectObject(dc, oldFont);
     DeleteObject(font);
+    }
 
     BitBlt(target, 0, 0, w, hgt, dc, 0, 0, SRCCOPY);
     SelectObject(dc, oldBmp);
@@ -155,6 +217,19 @@ void PaintStage(HWND hwnd, HDC target) {
 
 LRESULT CALLBACK StageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_CREATE: {
+        auto* cs = static_cast<CREATESTRUCTW*>(reinterpret_cast<void*>(lp));
+        StageContent* content = cs ? static_cast<StageContent*>(cs->lpCreateParams) : nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(content));
+        return 0;
+    }
+    case WM_NCDESTROY: {
+        StageContent* content =
+            reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        delete content;
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -411,6 +486,38 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
     wins_.clear();
     owned_.clear();
     EnsureStageClass();
+
+    // Objects that belong to one window, taken from whichever form is playing.
+    auto objectsFor = [&](int index) {
+        std::vector<CompiledObject> list;
+        if (compiled_) {
+            const CompiledWindow* w = compiled_->FindWindow(index);
+            if (w) {
+                list = w->objects;
+            }
+        } else if (chart_) {
+            for (const ChartObject& o : chart_->objects) {
+                if (o.window != index) {
+                    continue;
+                }
+                CompiledObject co;
+                co.index = o.index;
+                co.x = o.x;
+                co.y = o.y;
+                co.width = o.width;
+                co.height = o.height;
+                co.percent = o.percent;
+                co.text = o.text;
+                list.push_back(std::move(co));
+            }
+            std::sort(list.begin(), list.end(),
+                      [](const CompiledObject& a, const CompiledObject& b) {
+                          return a.index < b.index;
+                      });
+        }
+        return list;
+    };
+
     for (const WindowTarget& t : targets) {
         HWND hwnd = t.hwnd;
         if (t.selfHosted) {
@@ -428,15 +535,18 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
             }
             wchar_t title[64] = {0};
             swprintf_s(title, L"WindowsMove #%d", t.index);
+            StageContent* content = new StageContent();
+            content->index = t.index;
+            content->objects = objectsFor(t.index);
             hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStageClass, title,
                 WS_POPUP | WS_CLIPCHILDREN, want.left, want.top,
                 static_cast<int>(want.right - want.left), static_cast<int>(want.bottom - want.top),
-                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                nullptr, nullptr, GetModuleHandleW(nullptr), content);
             if (!hwnd) {
+                delete content;
                 continue;
             }
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, static_cast<LONG_PTR>(t.index));
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             owned_.push_back(hwnd);
         } else if (!hwnd || !IsWindow(hwnd)) {

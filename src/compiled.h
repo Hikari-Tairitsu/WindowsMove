@@ -34,6 +34,20 @@ struct CompiledSample {
     int32_t h = 0;
 };
 
+// A text object owned by one compiled window (see ChartObject). Coordinates are
+// host-relative: percent means a fraction of the window's client rect, px means
+// pixels from its top-left corner. Kept as doubles because the host window is
+// resized every frame and the text has to follow it.
+struct CompiledObject {
+    int          index = 0;
+    double       x = 0.0;
+    double       y = 0.0;
+    double       width = 0.0;
+    double       height = 0.0;
+    bool         percent = false;
+    std::wstring text;
+};
+
 struct CompiledWindow {
     int index = 0;
     double layer = 0.0;
@@ -42,6 +56,7 @@ struct CompiledWindow {
     std::wstring bindingTitle;   // bindWindow target (empty = none)
     bool bindingExact = false;
     bool bindingSelf = false;    // bindWindow asked the player to spawn this window
+    std::vector<CompiledObject> objects;   // addObject, ascending index
 };
 
 struct CompiledChart {
@@ -54,6 +69,7 @@ struct CompiledChart {
     int sizes = 0;
     int clocks = 0;
     int params = 0;
+    int objects = 0;
     std::wstring targetTitle;
     std::vector<CompiledWindow> windows;
     std::vector<std::vector<CompiledSample>> samples;   // one row per window

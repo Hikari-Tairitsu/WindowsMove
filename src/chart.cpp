@@ -110,35 +110,45 @@ std::wstring Lower(const std::wstring& s) {
     return r;
 }
 
-// Cuts a trailing "# ..." or "// ..." comment.
+// Cuts a trailing "# ..." or "// ..." comment. Text inside "..." is left alone,
+// so an addObject label may contain # or //.
 void StripComment(std::wstring& s) {
-    size_t hash = s.find(L'#');
-    size_t slash = s.find(L"//");
+    bool inQuote = false;
     size_t cut = std::wstring::npos;
-    if (hash != std::wstring::npos) {
-        cut = hash;
-    }
-    if (slash != std::wstring::npos && (cut == std::wstring::npos || slash < cut)) {
-        cut = slash;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const wchar_t ch = s[i];
+        if (ch == L'"') {
+            inQuote = !inQuote;
+        } else if (!inQuote && ch == L'#') {
+            cut = i;
+            break;
+        } else if (!inQuote && ch == L'/' && i + 1 < s.size() && s[i + 1] == L'/') {
+            cut = i;
+            break;
+        }
     }
     if (cut != std::wstring::npos) {
         s = s.substr(0, cut);
     }
 }
 
-// Splits on commas that are not nested inside parentheses.
+// Splits on commas that are neither nested inside parentheses nor inside "...".
 std::vector<std::wstring> SplitArgs(const std::wstring& s) {
     std::vector<std::wstring> parts;
     std::wstring cur;
     int depth = 0;
+    bool inQuote = false;
     for (wchar_t ch : s) {
-        if (ch == L'(') {
+        if (ch == L'"') {
+            inQuote = !inQuote;
+        }
+        if (!inQuote && ch == L'(') {
             ++depth;
-        } else if (ch == L')') {
+        } else if (!inQuote && ch == L')') {
             if (depth > 0) {
                 --depth;
             }
-        } else if (ch == L',' && depth == 0) {
+        } else if (!inQuote && ch == L',' && depth == 0) {
             Trim(cur);
             parts.push_back(cur);
             cur.clear();
@@ -900,12 +910,29 @@ const wchar_t* CoordUnitsName(CoordUnits units) {
 }
 
 bool Chart::Empty() const {
+    if (!objects.empty()) {
+        return false;
+    }
     for (const Clock& c : clocks) {
         if (!c.moves.empty() || !c.sizes.empty() || !c.winParams.empty()) {
             return false;
         }
     }
     return true;
+}
+
+size_t Chart::ObjectCount() const {
+    return objects.size();
+}
+
+size_t Chart::ObjectsOf(int windowIndex) const {
+    size_t n = 0;
+    for (const ChartObject& o : objects) {
+        if (o.window == windowIndex) {
+            ++n;
+        }
+    }
+    return n;
 }
 
 size_t Chart::MoveCount() const {
@@ -992,6 +1019,9 @@ std::vector<int> Chart::NeededWindows() const {
     }
     for (const WindowBinding& b : bindings) {
         indexes.push_back(b.index);
+    }
+    for (const ChartObject& o : objects) {
+        indexes.push_back(o.window);
     }
     for (const Clock& c : clocks) {
         for (const MoveSegment& m : c.moves) {
@@ -1584,6 +1614,157 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.windows.push_back(win);
     }
 
+    // addObject: a text object drawn inside one chart window's client area.
+    // Only the declaration is stored for now; the player paints it on the stage.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addobject" && fn != L"add_object" && fn != L"object") {
+            continue;
+        }
+        if (call.clockNumber != 0 || !call.windows.empty()) {
+            error = AtLine(call.line, L"addObject 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
+            return false;
+        }
+        if (call.group != 0) {
+            error = AtLine(call.line, L"组标记只能加在动作上，addObject 不能打组");
+            return false;
+        }
+
+        ChartObject obj{};
+        obj.line = call.line;
+        obj.percent = (chart.coords == CoordUnits::Percent);
+        bool hasIndex = false;
+        bool hasX = false;
+        bool hasY = false;
+        bool hasWidth = false;
+        bool hasHeight = false;
+        bool hasText = false;
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addObject 的参数要写成 name: value，例如 "
+                                              L"addObject(index: 0, window: 0, x: 0.1, y: 0.1, "
+                                              L"width: 0.8, height: 0.2, text: \"标题\")");
+                return false;
+            }
+            if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, obj.index) || obj.index < 0 || obj.index > 65535) {
+                    error = AtLine(call.line, L"addObject 的 index 要是 0 到 65535 的整数");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"window" || name == L"win" || name == L"host" || name == L"w") {
+                if (!ParseInteger(value, obj.window) || obj.window < 0 || obj.window > 255) {
+                    error = AtLine(call.line, L"addObject 的 window 要是 0 到 255 的整数（0 是默认窗口）");
+                    return false;
+                }
+            } else if (name == L"x" || name == L"left") {
+                if (!ParseNumber(value, obj.x)) {
+                    error = AtLine(call.line, L"addObject 的 x 不是数字");
+                    return false;
+                }
+                hasX = true;
+            } else if (name == L"y" || name == L"top") {
+                if (!ParseNumber(value, obj.y)) {
+                    error = AtLine(call.line, L"addObject 的 y 不是数字");
+                    return false;
+                }
+                hasY = true;
+            } else if (name == L"position" || name == L"pos" || name == L"at" || name == L"xy") {
+                double px = 0.0;
+                double py = 0.0;
+                if (!ParsePair(value, px, py)) {
+                    error = AtLine(call.line, L"addObject 的 position 要写成 (x, y)");
+                    return false;
+                }
+                obj.x = px;
+                obj.y = py;
+                hasX = true;
+                hasY = true;
+            } else if (name == L"width" || name == L"size_w") {
+                if (!ParseNumber(value, obj.width)) {
+                    error = AtLine(call.line, L"addObject 的 width 不是数字");
+                    return false;
+                }
+                hasWidth = true;
+            } else if (name == L"height" || name == L"h" || name == L"size_h") {
+                if (!ParseNumber(value, obj.height)) {
+                    error = AtLine(call.line, L"addObject 的 height 不是数字");
+                    return false;
+                }
+                hasHeight = true;
+            } else if (name == L"size" || name == L"wh") {
+                double pw = 0.0;
+                double ph = 0.0;
+                if (!ParsePair(value, pw, ph)) {
+                    error = AtLine(call.line, L"addObject 的 size 要写成 (width, height)");
+                    return false;
+                }
+                obj.width = pw;
+                obj.height = ph;
+                hasWidth = true;
+                hasHeight = true;
+            } else if (name == L"text" || name == L"content" || name == L"label" || name == L"string") {
+                obj.text = value;
+                if (obj.text.size() >= 2 &&
+                    ((obj.text.front() == L'"' && obj.text.back() == L'"') ||
+                     (obj.text.front() == L'\'' && obj.text.back() == L'\''))) {
+                    obj.text = obj.text.substr(1, obj.text.size() - 2);
+                }
+                hasText = true;
+            } else {
+                error = AtLine(call.line, L"addObject 不支持参数 “" + name +
+                                              L"”（可用 index / window / x / y / position / "
+                                              L"width / height / size / text）");
+                return false;
+            }
+        }
+
+        if (!hasIndex) {
+            error = AtLine(call.line, L"addObject 必须指定 index");
+            return false;
+        }
+        if (!hasX || !hasY) {
+            error = AtLine(call.line, L"addObject 必须指定位置（x / y 或 position: (x, y)）");
+            return false;
+        }
+        if (!hasWidth || !hasHeight) {
+            error = AtLine(call.line, L"addObject 必须指定尺寸（width / height 或 size: (w, h)）");
+            return false;
+        }
+        if (!hasText || obj.text.empty()) {
+            error = AtLine(call.line, L"addObject 必须指定 text");
+            return false;
+        }
+        if (obj.width <= 0.0 || obj.height <= 0.0 ||
+            std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
+            error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
+            return false;
+        }
+        if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
+            error = AtLine(call.line, L"addObject 的坐标超出允许范围");
+            return false;
+        }
+        if (!chart.FindWindow(obj.window)) {
+            error = AtLine(call.line, L"addObject 的 window " + std::to_wstring(obj.window) +
+                                          L" 还没有用 addWindow 声明");
+            return false;
+        }
+        for (const ChartObject& prev : chart.objects) {
+            if (prev.window == obj.window && prev.index == obj.index) {
+                error = AtLine(call.line, L"addObject 在同一个窗口里重复了 index " +
+                                              std::to_wstring(obj.index));
+                return false;
+            }
+        }
+        chart.objects.push_back(std::move(obj));
+    }
+
     // bindWindow: ties a declared window to a real top-level window by its title.
     // A window with no binding stays empty, and its motion is simply not played.
     for (const Call& call : calls) {
@@ -1792,10 +1973,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (fn == L"bindwindow" || fn == L"bind_window") {
             continue;   // bindings were collected above, they carry no timeline
         }
+        if (fn == L"addobject" || fn == L"add_object" || fn == L"object") {
+            continue;   // objects were collected above, they carry no timeline yet
+        }
         if (call.reference >= 0 &&
             (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
              fn == L"adjustclock" || fn == L"adjust" || fn == L"addwindow" ||
-             fn == L"add_window" || fn == L"bindwindow" || fn == L"bind_window")) {
+             fn == L"add_window" || fn == L"bindwindow" || fn == L"bind_window" ||
+             fn == L"addobject" || fn == L"add_object" || fn == L"object")) {
             error = AtLine(call.line, L"<reference=N> 只能给排动作的语句用（movePosition / "
                                       L"controlSize / controlState / animateParameter）");
             return false;
@@ -2723,7 +2908,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     }
 
     if (chart.Empty()) {
-        error = L"谱面里没有任何 movePosition / controlSize / animateParameter";
+        error = L"谱面里没有任何 movePosition / controlSize / animateParameter / addObject";
         return false;
     }
     for (const Tangent& t : tangents) {

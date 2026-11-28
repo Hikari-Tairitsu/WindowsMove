@@ -321,6 +321,14 @@ void RefreshInfo(bool force) {
                    g_chart.loop ? L"开" : L"关");
         info += buf;
         info += L"绑定：" + BindingSummary(CollectTargets()) + L"\n";
+        {
+            const size_t objs = g_compiledActive ? static_cast<size_t>(g_compiled.objects)
+                                                 : g_chart.ObjectCount();
+            if (objs > 0) {
+                swprintf_s(buf, L"显示对象：%zu 个（画在自建窗口里）\n", objs);
+                info += buf;
+            }
+        }
 
         const double total = g_compiledActive ? g_compiled.durationMs : g_chart.durationMs;
         const double pos = g_player.Active() ? g_player.PositionMs() : 0.0;

@@ -165,6 +165,25 @@ struct WindowBinding {
     bool         self = false;    // player-generated window, title ignored
 };
 
+// addObject(index: N, window: W, x: …, y: …, width: …, height: …, text: "…")
+// A text object drawn inside a chart window's client area (only self-generated
+// stage windows can show it — a borrowed desktop window belongs to another
+// process and cannot be painted into). Coordinates and sizes follow CoordUnits:
+// percent means a fraction of the host window's client rectangle, px means
+// pixels from its top-left corner. Several objects in one window are painted in
+// ascending index order.
+struct ChartObject {
+    int          index = 0;
+    int          window = 0;   // host chart window (addWindow index)
+    size_t       line = 0;
+    double       x = 0.0;      // left edge (fraction of the host, or px)
+    double       y = 0.0;      // top edge
+    double       width = 0.0;
+    double       height = 0.0;
+    bool         percent = false;   // how x/y/w/h should be read
+    std::wstring text;
+};
+
 struct Chart {
     std::wstring sourcePath;
     std::wstring targetTitle;
@@ -177,11 +196,14 @@ struct Chart {
     std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
     std::vector<Group> groups;       // operation groups mentioned by =<group:N>
     std::vector<ChartWindow> windows;   // addWindow declarations, in file order
+    std::vector<ChartObject> objects;   // addObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
 
     bool   Empty() const;
     size_t MoveCount() const;
     size_t SizeCount() const;
+    size_t ObjectCount() const;
+    size_t ObjectsOf(int windowIndex) const;   // objects hosted by one window
     size_t GroupMemberCount(int group) const;   // statements tagged with this group
     size_t ParamAnimCount() const;
     const Group* FindGroup(int number) const;   // nullptr when the group is unused
