@@ -800,3 +800,29 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   递归 --diff 全 0 失败。
 * 文档：SYNTAX.md 10.4 补「进度/倍速输入框」表与规则；README.md 文档区
   加一行面板说明；SYNTAX.pdf 重出（仍 19 页）。
+
+========================================================
+
+[2026-11-28] 自建舞台窗不再是一块灰方块
+* 起因：四窗谱里“深色底 + 居中一个数字”看着太单调，编号在
+  大幅缩放时也只是 28 px 固定字。
+* 新画法（src/player.cpp 的 PaintStage，全 GDI）：
+  - 竖向渐变底：顶 RGB(16,17,24) 混 10% 主题色 → 底 RGB(34,36,50)
+    混 4% 主题色；
+  - 顶部 3 px 主题色辉光（浓度 42%/30%/18%），四周 1 px 描边混 35%；
+  - 四个内嵌角标（长边 = 短边/9，限 10-44 px）；
+  - 居中超大编号：字号 = 短边 2/5，限 22-160 px，先用深色偏移 2 px
+    画一遍当阴影，再画 RGB(238,240,250)；
+  - 编号下方一条主题色短横线（宽度 = 字宽 + 字号/2）。
+* 主题色按 index 取模 8 循环：青 / 粉 / 琥珀 / 薄荷 / 紫 / 珊瑚 / 蓝 / 黄绿。
+* 性能/闪烁：整窗先画到 CreateCompatibleDC 的内存位图再 BitBlt
+  （舞台窗每帧都在动，直接往窗口画会闪）；WM_ERASEBKGND 仍返回 1。
+* 坑：短横线一开始用 hgt/2 + size/2 定位，DT_VCENTER 居中用的是
+  tmHeight 不是字形墨迹，结果横线正好穿过数字。改用 GetTextMetricsW
+  的 tmHeight/2 + descent 之后的位置，并在 rc.bottom-inset-8 处夹住。
+  另 std::min(int, LONG) 在 /W4 /WX 下不匹配，要显式 static_cast<int>。
+* 验收：selftest [PASS] 0 失败（86 条 OK）；17 个 txt 递归 --check 0 失败；
+  递归 --diff 0 失败；真机截图 E:\DoubaoScratch\shots\stage_style.png
+  （self-demo 三窗：0 青、1 粉、2 琥珀，角标/描边/超大编号都在）。
+* 文档：SYNTAX.md 5.2 补舞台窗外观说明（配色、字号缩放规则）；
+  SYNTAX.pdf 重出，仍 19 页。

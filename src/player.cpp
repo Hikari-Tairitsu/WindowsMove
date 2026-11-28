@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <utility>
 
 namespace wmove {
@@ -18,8 +19,140 @@ constexpr double kMinSpeed = 0.1;
 constexpr double kMaxSpeed = 10.0;
 constexpr wchar_t kStageClass[] = L"WindowsMoveStage";
 
-// The self-hosted windows are plain dark stages: no title bar, no chrome, just
-// a number so it is obvious which chart window a rectangle belongs to.
+// The self-hosted windows are stages: no title bar, no chrome. Flat grey
+// rectangles with a number looked too dead in a four-window chart, so each
+// stage now gets a vertical gradient, a per-index accent colour, corner
+// brackets and an oversized index number with a soft shadow underneath.
+COLORREF Mix(COLORREF a, COLORREF b, double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    const auto ch = [&](int x, int y) {
+        return static_cast<int>(std::lround(x + (y - x) * t));
+    };
+    return RGB(ch(GetRValue(a), GetRValue(b)), ch(GetGValue(a), GetGValue(b)),
+               ch(GetBValue(a), GetBValue(b)));
+}
+
+// One accent per chart index so #0 #1 #2 stay recognisable at a glance.
+COLORREF AccentFor(int index) {
+    static const COLORREF palette[] = {
+        RGB(0, 214, 255),   // cyan
+        RGB(255, 92, 158),  // pink
+        RGB(255, 176, 64),  // amber
+        RGB(96, 220, 148),  // mint
+        RGB(158, 132, 255), // violet
+        RGB(255, 110, 96),  // coral
+        RGB(96, 168, 255),  // azure
+        RGB(214, 224, 110), // lime
+    };
+    const int n = static_cast<int>(std::size(palette));
+    const int i = ((index % n) + n) % n;
+    return palette[i];
+}
+
+void FillVGradient(HDC dc, const RECT& rc, COLORREF top, COLORREF bottom) {
+    const int h = rc.bottom - rc.top;
+    for (int y = 0; y < h; ++y) {
+        COLORREF c = Mix(top, bottom, h > 1 ? static_cast<double>(y) / (h - 1) : 0.0);
+        HBRUSH brush = CreateSolidBrush(c);
+        RECT line{rc.left, rc.top + y, rc.right, rc.top + y + 1};
+        FillRect(dc, &line, brush);
+        DeleteObject(brush);
+    }
+}
+
+void PaintStage(HWND hwnd, HDC target) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int w = rc.right - rc.left;
+    const int hgt = rc.bottom - rc.top;
+    if (w <= 0 || hgt <= 0) {
+        return;
+    }
+
+    const int index = static_cast<int>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    const COLORREF accent = AccentFor(index);
+
+    // Off-screen buffer: stages are moved every frame, so painting straight to
+    // the window would flicker.
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bmp = CreateCompatibleBitmap(target, w, hgt);
+    HGDIOBJ oldBmp = SelectObject(dc, bmp);
+
+    FillVGradient(dc, rc, Mix(RGB(16, 17, 24), accent, 0.10),
+                  Mix(RGB(34, 36, 50), accent, 0.04));
+
+    // Top edge glow + 1 px accent border, kept subtle.
+    for (int y = 0; y < 3; ++y) {
+        HBRUSH b = CreateSolidBrush(Mix(RGB(16, 17, 24), accent, 0.42 - 0.12 * y));
+        RECT line{0, y, w, y + 1};
+        FillRect(dc, &line, b);
+        DeleteObject(b);
+    }
+    HBRUSH border = CreateSolidBrush(Mix(RGB(60, 62, 80), accent, 0.35));
+    FrameRect(dc, &rc, border);
+    DeleteObject(border);
+
+    // Corner brackets, inset a little, length scales with the stage.
+    const int inset = 6;
+    const int len = std::clamp((w < hgt ? w : hgt) / 9, 10, 44);
+    HBRUSH bk = CreateSolidBrush(Mix(RGB(16, 17, 24), accent, 0.72));
+    struct Seg { int x, y, cx, cy; };
+    const Seg segs[] = {
+        {inset, inset, len, 2}, {inset, inset, 2, len},
+        {w - inset - len, inset, len, 2}, {w - inset - 2, inset, 2, len},
+        {inset, hgt - inset - 2, len, 2}, {inset, hgt - inset - len, 2, len},
+        {w - inset - len, hgt - inset - 2, len, 2}, {w - inset - 2, hgt - inset - len, 2, len},
+    };
+    for (const Seg& s : segs) {
+        RECT r{s.x, s.y, s.x + s.cx, s.y + s.cy};
+        FillRect(dc, &r, bk);
+    }
+    DeleteObject(bk);
+
+    // Oversized index number; it is the only real content, so it gets the space.
+    const int size = std::clamp((w < hgt ? w : hgt) * 2 / 5, 22, 160);
+    HFONT font = CreateFontW(-MulDiv(size, GetDeviceCaps(dc, LOGPIXELSY), 72), 0, 0, 0,
+                             FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH, L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    wchar_t text[32] = {0};
+    swprintf_s(text, L"%d", index);
+
+    RECT textRc = rc;
+    SetTextColor(dc, Mix(RGB(16, 17, 24), accent, 0.30));
+    OffsetRect(&textRc, std::max(2, size / 40), std::max(2, size / 40));
+    DrawTextW(dc, text, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    textRc = rc;
+    SetTextColor(dc, RGB(238, 240, 250));
+    DrawTextW(dc, text, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    // Short accent rule under the number, width follows the glyph run.
+    // Put it below the glyph box: DT_VCENTER centres the font's line height,
+    // not the ink, so anchoring on size/2 used to strike through the digit.
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SIZE glyph{};
+    GetTextExtentPoint32W(dc, text, static_cast<int>(wcslen(text)), &glyph);
+    const int ruleW = std::clamp(static_cast<int>(glyph.cx) + size / 2, 24, w - 32);
+    int ruleY = rc.top + hgt / 2 + tm.tmHeight / 2 + std::max(4, size / 14);
+    ruleY = std::min(ruleY, static_cast<int>(rc.bottom) - inset - 8);
+    HBRUSH rule = CreateSolidBrush(Mix(RGB(16, 17, 24), accent, 0.85));
+    RECT rr{(w - ruleW) / 2, ruleY, (w + ruleW) / 2, ruleY + 2};
+    FillRect(dc, &rr, rule);
+    DeleteObject(rule);
+
+    SelectObject(dc, oldFont);
+    DeleteObject(font);
+
+    BitBlt(target, 0, 0, w, hgt, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+}
+
 LRESULT CALLBACK StageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_ERASEBKGND:
@@ -27,30 +160,7 @@ LRESULT CALLBACK StageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        HBRUSH bg = CreateSolidBrush(RGB(28, 28, 34));
-        FillRect(dc, &rc, bg);
-        DeleteObject(bg);
-
-        HBRUSH edge = CreateSolidBrush(RGB(96, 96, 112));
-        FrameRect(dc, &rc, edge);
-        DeleteObject(edge);
-
-        const int index = static_cast<int>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        wchar_t text[32] = {0};
-        swprintf_s(text, L"%d", index);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(220, 220, 235));
-        HFONT font = CreateFontW(-MulDiv(28, GetDeviceCaps(dc, LOGPIXELSY), 72), 0, 0, 0,
-                                 FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                 DEFAULT_PITCH, L"Segoe UI");
-        HGDIOBJ old = SelectObject(dc, font);
-        DrawTextW(dc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, old);
-        DeleteObject(font);
-
+        PaintStage(hwnd, dc);
         EndPaint(hwnd, &ps);
         return 0;
     }
