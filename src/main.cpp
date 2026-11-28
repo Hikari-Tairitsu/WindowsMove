@@ -16,6 +16,7 @@
 #include "chart.h"
 #include "move_window.h"
 #include "player.h"
+#include "compiled.h"
 #include "ui.h"
 
 #pragma comment(lib, "winmm.lib")
@@ -267,7 +268,167 @@ void PrintChartSummary(const wmove::Chart& chart) {
     printf("\n");
 }
 
+bool IsCompiledFile(const std::wstring& path) {
+    const size_t n = path.size();
+    return n > 4 && _wcsicmp(path.c_str() + n - 4, L".wmb") == 0;
+}
+
+std::wstring WithExtension(const std::wstring& path, const wchar_t* ext) {
+    const size_t dot = path.find_last_of(L'.');
+    const size_t slash = path.find_last_of(L"\\/");
+    if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash)) {
+        return path.substr(0, dot) + ext;
+    }
+    return path + ext;
+}
+
+// --compile: text score -> compiled table, the step between authoring and
+// playback. The .wmb file is for the player, not for people.
+int RunCompile(const std::wstring& file, const std::wstring& outPath) {
+    wmove::Chart chart;
+    std::wstring error;
+    if (!wmove::LoadChartFile(file, chart, error)) {
+        printf("[FAIL] ");
+        PrintW(error);
+        printf("\n");
+        return 1;
+    }
+
+    const double step = 4.0;
+    const wmove::CompiledChart compiled = wmove::CompileChart(chart, step);
+
+    const std::wstring out = outPath.empty() ? WithExtension(file, L".wmb") : outPath;
+    if (!wmove::SaveCompiled(compiled, out, error)) {
+        printf("[FAIL] ");
+        PrintW(error);
+        printf("\n");
+        return 1;
+    }
+
+    size_t rows = 0;
+    for (const auto& row : compiled.samples) {
+        rows += row.size();
+    }
+    auto fileSize = [](const std::wstring& path) -> double {
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+            return 0.0;
+        }
+        return static_cast<double>(fa.nFileSizeLow) / 1024.0;
+    };
+    printf("[OK] compiled ");
+    PrintW(file);
+    printf(" -> ");
+    PrintW(out);
+    printf("\n");
+    printf("windows : %zu   rows: %zu x %.0f ms   window samples: %zu\n",
+           compiled.windows.size(), rows, step, compiled.windows.size() + rows);
+    printf("duration: %.2f s   loop: %s\n", compiled.durationMs / 1000.0,
+           compiled.loop ? "on" : "off");
+    const double textKb = fileSize(file);
+    const double wmbKb = fileSize(out);
+    printf("file    : %.1f KB compiled from %.1f KB of text (%zu rows x %.0f ms)\n", wmbKb,
+           textKb, rows, step);
+    return 0;
+}
+
+int RunCheckCompiled(const std::wstring& file) {
+    wmove::CompiledChart c;
+    std::wstring error;
+    if (!wmove::LoadCompiled(file, c, error)) {
+        printf("[FAIL] ");
+        PrintW(error);
+        printf("\n");
+        return 1;
+    }
+    printf("[OK] compiled ");
+    PrintW(file);
+    printf("\n");
+    printf("duration: %.2f s   step: %.2f ms   loop: %s   windows: %zu\n", c.durationMs / 1000.0,
+           c.stepMs, c.loop ? "on" : "off", c.windows.size());
+    printf("segments: moves %d   sizes %d   clocks %d   params %d\n", c.moves, c.sizes, c.clocks,
+           c.params);
+    for (const wmove::CompiledWindow& w : c.windows) {
+        printf("  #%d layer %.2f", w.index, w.layer);
+        if (w.hasRect) {
+            printf("  %ldx%ld at (%ld,%ld)", static_cast<long>(w.rect.right - w.rect.left),
+                   static_cast<long>(w.rect.bottom - w.rect.top),
+                   static_cast<long>(w.rect.left), static_cast<long>(w.rect.top));
+        }
+        if (!w.bindingTitle.empty()) {
+            printf("  -> \"");
+            PrintW(w.bindingTitle);
+            printf("\"%s", w.bindingExact ? " exact" : "");
+        }
+        const int slot = c.SlotOf(w.index);
+        if (slot >= 0) {
+            printf("   rows %zu", c.samples[static_cast<size_t>(slot)].size());
+        }
+        printf("\n");
+    }
+    return 0;
+}
+
+// --diff: compile in memory and compare the table against direct sampling, so
+// the compile step can be verified without watching windows move.
+int RunDiff(const std::wstring& file) {
+    wmove::Chart chart;
+    std::wstring error;
+    if (!wmove::LoadChartFile(file, chart, error)) {
+        printf("[FAIL] ");
+        PrintW(error);
+        printf("\n");
+        return 1;
+    }
+    const double step = 4.0;
+    const wmove::CompiledChart compiled = wmove::CompileChart(chart, step);
+
+    double worstPos = 0.0;
+    double worstSize = 0.0;
+    double worstAt = 0.0;
+    int worstIndex = -1;
+    size_t checked = 0;
+    for (double t = 0.0; t <= chart.durationMs; t += step) {
+        for (int idx : chart.NeededWindows()) {
+            wmove::ChartSample direct = wmove::SampleChart(chart, t, idx);
+            wmove::ChartSample table = wmove::SampleCompiled(compiled, t, idx);
+            ++checked;
+            if (direct.hasPosition || direct.hasX || direct.hasY) {
+                double cx = direct.hasPosition ? direct.center.x : (direct.hasX ? direct.x : 0.0);
+                double cy = direct.hasPosition ? direct.center.y : (direct.hasY ? direct.y : 0.0);
+                double tx = table.hasPosition ? table.center.x : (table.hasX ? table.x : 0.0);
+                double ty = table.hasPosition ? table.center.y : (table.hasY ? table.y : 0.0);
+                const double d = std::fmax(std::fabs(cx - tx), std::fabs(cy - ty));
+                if (d > worstPos) {
+                    worstPos = d;
+                    worstAt = t;
+                    worstIndex = idx;
+                }
+            }
+            if (direct.hasSize && table.hasSize) {
+                const double d = std::fmax(std::fabs(double(direct.size.cx - table.size.cx)),
+                                          std::fabs(double(direct.size.cy - table.size.cy)));
+                worstSize = std::fmax(worstSize, d);
+            }
+        }
+    }
+    printf("[OK] diff ");
+    PrintW(file);
+    printf("\n");
+    printf("checked : %zu samples over %zu windows at %.0f ms\n", checked,
+           chart.NeededWindows().size(), step);
+    printf("position: max deviation %.2f px", worstPos);
+    if (worstIndex >= 0) {
+        printf(" (window %d at %.0f ms)", worstIndex, worstAt);
+    }
+    printf("\nsize    : max deviation %.2f px\n", worstSize);
+    return (worstPos <= 1.0 && worstSize <= 1.0) ? 0 : 2;
+}
+
 int RunCheck(const std::wstring& file) {
+    if (IsCompiledFile(file)) {
+        return RunCheckCompiled(file);
+    }
     wmove::Chart chart;
     std::wstring error;
     if (!wmove::LoadChartFile(file, chart, error)) {
@@ -1698,6 +1859,9 @@ int main(int argc, char** argv) {
 
     std::wstring chartFile;
     std::wstring checkFile;
+    std::wstring diffFile;
+    std::wstring compileFile;
+    std::wstring compileOut;
     bool wantInfo = false;
     bool wantSelfTest = false;
     bool wantBench = false;
@@ -1716,6 +1880,15 @@ int main(int argc, char** argv) {
                 checkFile = argw[++i];
             } else if (a.rfind(L"--check=", 0) == 0) {
                 checkFile = a.substr(8);
+            } else if (a == L"--compile" && i + 1 < argcw) {
+                compileFile = argw[++i];
+                if (i + 1 < argcw && argw[i + 1][0] != L'-') {
+                    compileOut = argw[++i];
+                }
+            } else if (a.rfind(L"--compile=", 0) == 0) {
+                compileFile = a.substr(10);
+            } else if (a == L"--diff" && i + 1 < argcw) {
+                diffFile = argw[++i];
             } else if (a == L"--info") {
                 wantInfo = true;
             } else if (a == L"--selftest") {
@@ -1739,6 +1912,20 @@ int main(int argc, char** argv) {
     }
     if (wantBench) {
         result = RunBench(200);
+        anyConsoleTask = true;
+    }
+    if (!compileFile.empty()) {
+        const int rc = RunCompile(compileFile, compileOut);
+        if (rc != 0) {
+            result = rc;
+        }
+        anyConsoleTask = true;
+    }
+    if (!diffFile.empty()) {
+        const int rc = RunDiff(diffFile);
+        if (rc != 0) {
+            result = rc;
+        }
         anyConsoleTask = true;
     }
     if (!checkFile.empty()) {

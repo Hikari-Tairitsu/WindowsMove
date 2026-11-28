@@ -575,11 +575,77 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 
 ---
 
-## 10. 校验与调试
+## 10. 编译中间文件：`.txt` → `.wmb`
+
+谱面文本是给人写的，播放器要的是“某一毫秒，某个窗口在哪、多大”。这两件事不该在同一层做：
+
+* 文本播放时每一帧都要重新解析、求缓动、找参考窗口，复杂谱面（比如三层公转那种 190 多段、每段都带 `<reference=N>`）会在帧里反复算，帧率撑不住；
+* 编译阶段把所有需要算的东西**一次算完**，播放变成查表 + 线性插值。
+
+所以现在的流水线是：**解析 txt → 编译成轨迹表 → 播放表**。中间文件后缀 `.wmb`，不是给人看的，只求播放器取得最快。
+
+### 10.1 编译时被“烘平”的东西
+
+| 文本里 | 编译后 |
+| --- | --- |
+| `1.2s`、`8 拍` | 绝对毫秒 |
+| `CoordUnits:percent` 的 `0.5` | 屏幕像素 |
+| `<clock=N>` 的本地时间 | 主时间轴上的绝对毫秒 |
+| `=<group:N>` + `tangent` | 已缓动好的采样点 |
+| `<reference=N>` | 参考窗口同一毫秒的中心，已解算 |
+| `animateParameter` | 已叠加到目标参数的采样值 |
+| 段/计时器/组结构 | 丢弃，只留结果 |
+
+一句话：**播放器读表时不再认识“段”“组”“缓动”“参考”，只认识“这一毫秒的矩形”**。
+
+### 10.2 表格长什么样
+
+* 每个窗口一条独立的采样行表，行间隔 `stepMs`（目前固定 4 ms，即每秒 250 行）；
+* 每行 5 个 32 位整数：`flags` + `x` + `y` + `w` + `h`，`flags` 的位表示这一行到底有没有位置 / 尺寸（`1` 位置、`2` 尺寸、`4` 仅 x、`8` 仅 y）；
+* 采样时取“最近的一行”，并对**同一个 flag** 的两行做线性插值，所以 4 ms 的表在 60 fps 下不会顿；
+* 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题与匹配方式，再跟它的采样行表；
+* 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
+
+体积换速度：`charts\demo.txt` 1.3 KB 文本编译出约 20 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 117 KB（3 个窗口 × 2000 行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。
+
+### 10.3 命令行
 
 ```
-WindowsMove.exe --play  charts\demo.txt       # 直接播放
+WindowsMove.exe --compile charts\orbit-demo.txt            # 生成 charts\orbit-demo.wmb
+WindowsMove.exe --compile charts\orbit-demo.txt out\x.wmb  # 指定输出路径
+WindowsMove.exe --check   charts\orbit-demo.wmb            # 只读编译文件并打印结构（--check 认后缀）
+WindowsMove.exe --diff    charts\orbit-demo.txt            # 编译一遍，再逐 4 ms 对比“直接采样 vs 查表”
+WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译文件
+```
+
+`--diff` 是这轮新增的验收手段：不打开任何窗口，直接报两个采样源的最大偏差（位置、尺寸各一条）。当前所有示例谱面都是 **0.00 px**，`animate-demo.txt` 最差 0.50 px（参数动画段的插值），都在 1 px 判定线以内。
+
+`--compile` 输出会打印窗口数、行数、步长、时长、循环、以及“编译文件多大 / 原文本多大”。
+
+### 10.4 播放器与面板
+
+* `.txt` 和 `.wmb` 都能直接拖进面板或 `--play`；
+* 载入 `.txt` 时，面板仍然显示文本谱面的详情（段数、计时器、时长），但**播放走的是内存里刚编译出来的表**；
+* 载入 `.wmb` 时，面板显示编译文件信息（窗口数、步长、时长、是否循环），播放直接读表，不再碰解析器；
+* 两种情况下窗口绑定、层级、倍速、暂停/继续行为完全一致。
+
+### 10.5 什么时候要重新编译
+
+编译把 `percent` 坐标和参考窗口的绝对中心都烘成了像素，所以：
+
+* 改了谱面文本 → 重新 `--compile`；
+* 换了显示器 / 改了分辨率 / 改了缩放 → 旧 `.wmb` 的像素坐标就“过期”了，要重新编译；
+* 只想临时看效果 → 直接播放 `.txt`，面板每次载入都会现编一份新表，不存在过期问题。
+
+---
+
+## 11. 校验与调试
+
+```
+WindowsMove.exe --play  charts\demo.txt       # 直接播放（载入时就编译成表）
 WindowsMove.exe --check charts\demo.txt       # 只解析 + 采样，不动窗口
+WindowsMove.exe --compile charts\demo.txt     # 编译成 charts\demo.wmb
+WindowsMove.exe --diff  charts\demo.txt       # 对比直接采样与编译表的最大偏差
 WindowsMove.exe --bench                       # 测帧节奏
 WindowsMove.exe --info                        # 环境信息
 ```
@@ -593,11 +659,11 @@ set WINDOWS_MOVE_TRACE=D:\trace.csv
 WindowsMove.exe --play charts\demo.txt
 ```
 
-逐帧写入 `时间,index,x,y,w,h,是否带尺寸`（`index` 是谱面窗口编号），可以直接画曲线看运动是否顺滑；没绑窗口的 `index` 不会出现。
+逐帧写入 `时间,index,x,y,w,h,是否带尺寸`（`index` 是谱面窗口编号），可以直接画曲线看运动是否顺滑；没绑窗口的 `index` 不会出现。**现在每一帧都会写**（包括站住不动的保持段），所以行数能直接对上帧率。
 
 ---
 
-## 11. 完整示例
+## 12. 完整示例
 
 ```txt
 # 开场居中，然后横移 + 放大，最后弹一下收尾

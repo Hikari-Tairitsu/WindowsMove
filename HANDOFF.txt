@@ -10,6 +10,82 @@ WindowsMove 是一个 C++ / Win32 小工具：把任意一个真实窗口当成"
 代码位置：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove
 git 仓库：同一个目录（已 git init，remote 未配置），改完记得 commit。
 
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-11-28（编译中间文件一轮）
+========================================================
+
+【本轮新增：txt -> 编译表 -> 播放（两段式流水线）】
+动机：现场解析/求值在复杂谱面（orbit-demo 这种 190+ 段、每段带 <reference=N>）
+会拖帧；用户要求像 C++ 编译到机器码那样，中间加一层“只给播放器看的轨迹表”。
+
+做了什么：
+1) 新增 src/compiled.h / compiled.cpp：
+   - CompiledChart（durationMs/stepMs/loop/units/coords/moves/sizes/clocks/params/
+     targetTitle/windows/samples）、CompiledWindow（index/layer/hasRect/rect/
+     bindingTitle/bindingExact）；
+   - CompileChart(chart, stepMs)：按 stepMs=4ms 逐时间点把所有窗口采样一遍，
+     把 percent->px、beat->ms、clock 本地时间、group+tangent 缓动、<reference=N>
+     参考中心、animateParameter 结果全部烘平成表；
+   - SaveCompiled / LoadCompiled：手写小端二进制，magic "WMB1"(0x31424D57)、
+     version 1，读入校验魔数/版本/尺寸上限；
+   - SampleCompiled：二分/最近行 + 同 flag 线性插值；CompiledLayerOf 取层级。
+   文件头之后每窗口：index(i32)、layer(f64)、hasRect+rect(i32x4)、bindingExact、
+   bindingTitle(wstring)、行数，再跟每行 5 个 i32（flags,x,y,w,h）；
+   flags: 1=位置 2=尺寸 4=仅x 8=仅y。
+2) 播放器 player.h/player.cpp 改成双数据源：Start(const Chart*,...) 与
+   Start(const CompiledChart&,...) 两个重载（后者拷贝一份到 compiledStore_），
+   Begin/InitialRect/LayerOf/SampleAt 分派；层级重排对编译表同样生效。
+3) main.cpp：新增 --compile <txt> [out.wmb]、--check 认 .wmb 后缀（走
+   RunCheckCompiled 打印结构）、--diff <txt>（编译后逐 4ms 比对“直接采样 vs 查表”，
+   偏差 >1px 返回码 2）。--check 文本路径逻辑没动。
+4) ui.cpp：面板可直接载入 .wmb（合成一份最小 Chart 给信息区用，播放走表）；
+   载入 .txt 时也会先 CompileChart 到内存再播（文本仍是面板的权威显示）。
+5) build.bat 与 WindowsMove.vcxproj(.filters) 都加入了 compiled.cpp/.h（不加会链接失败）。
+
+【本轮修掉的三个真 bug（都在编译播放路径上）】
+a) player.h 的 Active() 原来只看 chart_，编译播放永远“未激活”，FrameTick 不
+   Tick、进度停在 0.00 —— 改成 chart_ || compiled_。
+b) Tick()/RealPositionMs() 开头 if(!chart_) return，编译播放同样被挡；改成
+   !chart_ && !compiled_，并抽出 AudioOffsetMs()（编译表无音频偏移，返回 0）。
+c) ui.cpp 的 StartPlay 用 g_chart.Empty() 拦截，编译表合成的 Chart 没有 moves，
+   会被判“还没有谱面” —— 改成 !g_compiledActive && g_chart.Empty()；
+   面板状态栏对 .wmb 单独显示“编译文件：N 窗口 / 步长 / 时长 / 循环”。
+
+【性能：顺手把采样快 200 倍】
+不修这个，--compile charts\orbit-demo.txt 要 26 秒（播放 8 秒的谱）。
+根因：每个带 <reference=N> 的段都会再去算一次参考窗口的完整采样，
+192 段 × 2000 时间点 × 3 窗口 → 近似 O(段数^2)。
+修法：chart.cpp 的 SampleChartDepth 加“同一瞬间备忘”（thread_local 小表，
+每次顶层查询（depth==0）清空，参考 recursion 命中缓存）。
+结果：orbit-demo 编译 0.11 s（快 240 倍），--diff 全 0.00 px；
+自测 84 条仍全过（教训：备忘若跨顶层查询复用，会在 selftest 里因临时 Chart
+对象地址复用而串味——所以必须在 depth==0 清空）。
+
+【本轮的验证记录】
+* Debug build.bat 通过；Release MSBuild 已重跑（见下）。
+* --selftest：84 条 [OK]，0 failure。
+* --check：charts 下 16 个 txt 全部 [OK] parsed。
+* --diff：16 个样例全部通过；15 个 0.00 px，animate-demo 最差 0.50 px（参数动画段插值）。
+* --compile + --check .wmb：orbit-demo 3 窗口 2002 行/窗口、117.5 KB（文本 13.8 KB）；
+  demo 1002 行、19.7 KB（文本 1.3 KB）。
+* 真机播放：.wmb 能起播、进度走、窗口跟随；trace 现在每帧都写（保持段也写），
+  行数≈帧数。txt 与 wmb 两次运行时间轴无法逐帧对齐（两次启动时刻不同），
+  所以“编译是否等价”以 --diff 的离线比对为准，不再靠 trace 对拍。
+* 面板：.wmb 载入后状态栏显示“编译文件”，.txt 载入后播放走内存表。
+
+【遗留 / 下次可以做的】
+* stepMs 目前写死 4ms（CompileChart 默认），没做成 --compile 的参数；
+  要更小体积可以加 --compile-step 或按谱面时长自适应。
+* .wmb 把 percent 与 reference 中心烘成了像素：换分辨率/缩放后旧文件过期，
+  文档已写，但程序没有记录生成时的虚拟屏幕尺寸，也没做校验。
+* 体积仍然是文本的 ~9 倍（每窗口每秒 250 行 × 20 字节）。若在意，可改成
+  “只有变化才写一行 + 时间戳 delta”的行表；播放端本来就是最近行+插值，改造成本不高。
+* 编译表 vs 文本的等价校验目前只有 --diff（位置 + 尺寸），没有覆盖层级、绑定标题；
+  层级/绑定在 --check .wmb 里能打出来，靠人工看。
+* ui 面板载入 .wmb 时信息区“移动段/尺寸段/计时器”显示 0（合成 Chart 没有段），
+  状态栏有编译文件信息，暂时够用。
+
 【维护约定（重要）】
 每次对话结束后都必须回来同步更新这个 HANDOFF.txt：新增的语法、改过的
 文件、新的坑、当前自测状态，都写进来。这份文档的唯一目的，是让"对话丢了、

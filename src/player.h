@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "chart.h"
+#include "compiled.h"
 
 namespace wmove {
 
@@ -35,9 +36,13 @@ public:
     // ceiling", and the top of the stack goes to the top of the desktop.
     bool Start(const Chart* chart, const std::vector<WindowTarget>& targets,
                double speedScale = 1.0, HWND keepAbove = nullptr);
+    // Compiled form: the chart has already been resolved into a table, so a
+    // frame is a lookup instead of curve evaluation. The player keeps a copy.
+    bool Start(const CompiledChart& chart, const std::vector<WindowTarget>& targets,
+               double speedScale = 1.0, HWND keepAbove = nullptr);
     void Stop();
 
-    bool Active() const { return chart_ != nullptr; }
+    bool Active() const { return chart_ != nullptr || compiled_ != nullptr; }
     void Tick();
 
     double PositionMs() const;
@@ -63,14 +68,21 @@ private:
         bool lastSized = false;
     };
 
+    bool   Begin(const std::vector<WindowTarget>& targets, double speedScale, HWND keepAbove);
+    bool   InitialRect(int windowIndex, RECT& out) const;
+    double LayerOf(int windowIndex) const;
+    ChartSample SampleAt(double positionMs, int windowIndex) const;
     void   Apply(double positionMs);
     void   ApplyTo(WindowState& st, double positionMs);
     // Push the real windows into the chart's stacking order. Cheap no-op while
     // the order is already in place.
     void   ApplyZOrder(bool force);
     double RealPositionMs() const;
+    double AudioOffsetMs() const;
 
     const Chart*          chart_ = nullptr;
+    const CompiledChart*  compiled_ = nullptr;
+    CompiledChart         compiledStore_;
     std::vector<WindowState> wins_;
     ULONGLONG             startTick_ = 0;
     double                speed_ = 1.0;

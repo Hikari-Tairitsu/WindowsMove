@@ -3076,10 +3076,34 @@ double LocalToScreenH(const Chart&, const LocalFrame&, double h) {
 
 } // namespace
 
+// Reference windows ask for another window's sample at the same instant, and a
+// single sample at one instant is asked for many times (every move with
+// <reference=N> resolves it again). A one-instant memo keeps that from turning
+// into O(moves^2) work; it is thrown away as soon as the instant changes.
+namespace {
+struct SampleMemo {
+    const Chart* chart;
+    double       t;
+    int          index;
+    ChartSample  sample;
+};
+thread_local std::vector<SampleMemo> g_sampleMemo;
+} // namespace
+
 ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, int depth) {
     ChartSample out{};
     if (depth > 8) {
         return out;   // reference chain guard, a chart cannot nest deeper than this
+    }
+    if (depth == 0) {
+        // A top-level query starts a fresh instant: anything cached belongs to
+        // the previous chart or the previous time and must not be reused.
+        g_sampleMemo.clear();
+    }
+    for (const SampleMemo& m : g_sampleMemo) {
+        if (m.chart == &chart && m.index == windowIndex && m.t == tMs) {
+            return m.sample;
+        }
     }
 
     // Statements speak only for the windows they target; an empty list means
@@ -3326,6 +3350,15 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
         out.center.y = static_cast<LONG>(std::llround(out.y));
     }
 
+    for (SampleMemo& m : g_sampleMemo) {
+        if (m.chart == &chart && m.t != tMs) {
+            g_sampleMemo.clear();
+            break;
+        }
+    }
+    if (g_sampleMemo.size() < 64) {
+        g_sampleMemo.push_back(SampleMemo{ &chart, tMs, windowIndex, out });
+    }
     return out;
 }
 

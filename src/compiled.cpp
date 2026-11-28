@@ -1,0 +1,439 @@
+#include "compiled.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
+namespace wmove {
+namespace {
+
+constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
+constexpr uint32_t kVersion = 1;
+
+int Round(double v) {
+    return static_cast<int>(std::lround(v));
+}
+
+void PutU32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+}
+
+void PutI32(std::vector<uint8_t>& out, int32_t v) {
+    PutU32(out, static_cast<uint32_t>(v));
+}
+
+void PutF64(std::vector<uint8_t>& out, double v) {
+    uint8_t raw[8];
+    std::memcpy(raw, &v, 8);
+    out.insert(out.end(), raw, raw + 8);
+}
+
+void PutWString(std::vector<uint8_t>& out, const std::wstring& s) {
+    PutU32(out, static_cast<uint32_t>(s.size()));
+    for (wchar_t c : s) {
+        PutU32(out, static_cast<uint32_t>(static_cast<uint16_t>(c)));
+    }
+}
+
+bool Reader(const std::vector<uint8_t>& in, size_t& pos, uint32_t& v) {
+    if (pos + 4 > in.size()) {
+        return false;
+    }
+    v = static_cast<uint32_t>(in[pos]) | (static_cast<uint32_t>(in[pos + 1]) << 8) |
+        (static_cast<uint32_t>(in[pos + 2]) << 16) | (static_cast<uint32_t>(in[pos + 3]) << 24);
+    pos += 4;
+    return true;
+}
+
+bool ReaderI32(const std::vector<uint8_t>& in, size_t& pos, int32_t& v) {
+    uint32_t raw = 0;
+    if (!Reader(in, pos, raw)) {
+        return false;
+    }
+    v = static_cast<int32_t>(raw);
+    return true;
+}
+
+bool ReaderF64(const std::vector<uint8_t>& in, size_t& pos, double& v) {
+    if (pos + 8 > in.size()) {
+        return false;
+    }
+    std::memcpy(&v, &in[pos], 8);
+    pos += 8;
+    return true;
+}
+
+bool ReaderWString(const std::vector<uint8_t>& in, size_t& pos, std::wstring& s) {
+    uint32_t n = 0;
+    if (!Reader(in, pos, n) || n > 4096) {
+        return false;
+    }
+    s.clear();
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t c = 0;
+        if (!Reader(in, pos, c)) {
+            return false;
+        }
+        s.push_back(static_cast<wchar_t>(c));
+    }
+    return true;
+}
+
+} // namespace
+
+int CompiledChart::SlotOf(int windowIndex) const {
+    for (size_t i = 0; i < windows.size(); ++i) {
+        if (windows[i].index == windowIndex) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+const CompiledWindow* CompiledChart::FindWindow(int windowIndex) const {
+    const int slot = SlotOf(windowIndex);
+    return slot < 0 ? nullptr : &windows[static_cast<size_t>(slot)];
+}
+
+CompiledChart CompileChart(const Chart& chart, double stepMs) {
+    CompiledChart out;
+    out.durationMs = chart.durationMs;
+    out.stepMs = (stepMs > 0.05) ? stepMs : 4.0;
+    out.loop = chart.loop;
+    out.units = static_cast<int>(chart.units);
+    out.coords = static_cast<int>(chart.coords);
+    out.moves = static_cast<int>(chart.MoveCount());
+    out.sizes = static_cast<int>(chart.SizeCount());
+    out.clocks = static_cast<int>(chart.clocks.size());
+    out.params = static_cast<int>(chart.ParamAnimCount());
+    out.targetTitle = chart.targetTitle;
+
+    const std::vector<int> needed = chart.NeededWindows();
+    for (int idx : needed) {
+        CompiledWindow w;
+        w.index = idx;
+        if (const ChartWindow* decl = chart.FindWindow(idx)) {
+            w.layer = decl->layer;
+            if (decl->width > 0.0 && decl->height > 0.0) {
+                w.hasRect = true;
+                w.rect.left = Round(decl->x);
+                w.rect.top = Round(decl->y);
+                w.rect.right = w.rect.left + Round(decl->width);
+                w.rect.bottom = w.rect.top + Round(decl->height);
+            }
+        }
+        if (const WindowBinding* b = chart.FindBinding(idx)) {
+            w.bindingTitle = b->title;
+            w.bindingExact = b->exact;
+        }
+        out.windows.push_back(w);
+    }
+
+    // One row per step, plus the exact end so the last frame is not rounded off.
+    const double step = out.stepMs;
+    const size_t rows = static_cast<size_t>(std::floor(out.durationMs / step)) + 1;
+    for (const CompiledWindow& w : out.windows) {
+        std::vector<CompiledSample> row;
+        row.reserve(rows + 1);
+        for (size_t k = 0; k < rows; ++k) {
+            const ChartSample s = SampleChart(chart, static_cast<double>(k) * step, w.index);
+            CompiledSample cs;
+            if (s.hasPosition) {
+                cs.flags |= kSamplePosition;
+                cs.x = Round(s.center.x);
+                cs.y = Round(s.center.y);
+            }
+            if (s.hasSize) {
+                cs.flags |= kSampleSize;
+                cs.w = Round(s.size.cx);
+                cs.h = Round(s.size.cy);
+            }
+            if (s.hasX) {
+                cs.flags |= kSampleX;
+                cs.x = Round(s.x);
+            }
+            if (s.hasY) {
+                cs.flags |= kSampleY;
+                cs.y = Round(s.y);
+            }
+            row.push_back(cs);
+        }
+        // Final exact sample at durationMs.
+        const ChartSample end = SampleChart(chart, out.durationMs, w.index);
+        CompiledSample last;
+        if (end.hasPosition) {
+            last.flags |= kSamplePosition;
+            last.x = Round(end.center.x);
+            last.y = Round(end.center.y);
+        }
+        if (end.hasSize) {
+            last.flags |= kSampleSize;
+            last.w = Round(end.size.cx);
+            last.h = Round(end.size.cy);
+        }
+        if (end.hasX) {
+            last.flags |= kSampleX;
+            last.x = Round(end.x);
+        }
+        if (end.hasY) {
+            last.flags |= kSampleY;
+            last.y = Round(end.y);
+        }
+        row.push_back(last);
+        out.samples.push_back(std::move(row));
+    }
+    return out;
+}
+
+bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wstring& error) {
+    std::vector<uint8_t> out;
+    out.reserve(64 + chart.windows.size() * 64);
+    PutU32(out, kMagic);
+    PutU32(out, kVersion);
+    PutF64(out, chart.durationMs);
+    PutF64(out, chart.stepMs);
+    PutI32(out, chart.loop ? 1 : 0);
+    PutI32(out, chart.units);
+    PutI32(out, chart.coords);
+    PutI32(out, chart.moves);
+    PutI32(out, chart.sizes);
+    PutI32(out, chart.clocks);
+    PutI32(out, chart.params);
+    PutWString(out, chart.targetTitle);
+    PutU32(out, static_cast<uint32_t>(chart.windows.size()));
+    for (size_t i = 0; i < chart.windows.size(); ++i) {
+        const CompiledWindow& w = chart.windows[i];
+        PutI32(out, w.index);
+        PutF64(out, w.layer);
+        PutI32(out, w.hasRect ? 1 : 0);
+        PutI32(out, w.rect.left);
+        PutI32(out, w.rect.top);
+        PutI32(out, w.rect.right - w.rect.left);
+        PutI32(out, w.rect.bottom - w.rect.top);
+        PutI32(out, w.bindingExact ? 1 : 0);
+        PutWString(out, w.bindingTitle);
+        const std::vector<CompiledSample>& row = chart.samples[i];
+        PutU32(out, static_cast<uint32_t>(row.size()));
+        for (const CompiledSample& s : row) {
+            PutI32(out, s.flags);
+            PutI32(out, s.x);
+            PutI32(out, s.y);
+            PutI32(out, s.w);
+            PutI32(out, s.h);
+        }
+    }
+
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, path.c_str(), L"wb") != 0 || !fp) {
+        error = L"无法写入 " + path;
+        return false;
+    }
+    const bool ok = out.empty() ||
+                    std::fwrite(out.data(), 1, out.size(), fp) == out.size();
+    std::fclose(fp);
+    if (!ok) {
+        error = L"写入中间文件失败：" + path;
+        return false;
+    }
+    return true;
+}
+
+bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& error) {
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, path.c_str(), L"rb") != 0 || !fp) {
+        error = L"无法读取 " + path;
+        return false;
+    }
+    std::vector<uint8_t> in;
+    uint8_t buf[4096];
+    size_t got = 0;
+    while ((got = std::fread(buf, 1, sizeof(buf), fp)) > 0) {
+        in.insert(in.end(), buf, buf + got);
+    }
+    std::fclose(fp);
+
+    size_t pos = 0;
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    if (!Reader(in, pos, magic) || magic != kMagic) {
+        error = L"不是 WindowsMove 编译文件（magic 不对）";
+        return false;
+    }
+    if (!Reader(in, pos, version) || version > kVersion) {
+        error = L"编译文件版本太新，请重新编译";
+        return false;
+    }
+
+    CompiledChart c;
+    if (!ReaderF64(in, pos, c.durationMs) || !ReaderF64(in, pos, c.stepMs)) {
+        error = L"编译文件头损坏";
+        return false;
+    }
+    int32_t loop = 0;
+    if (!ReaderI32(in, pos, loop) || !ReaderI32(in, pos, c.units) ||
+        !ReaderI32(in, pos, c.coords) || !ReaderI32(in, pos, c.moves) ||
+        !ReaderI32(in, pos, c.sizes) || !ReaderI32(in, pos, c.clocks) ||
+        !ReaderI32(in, pos, c.params)) {
+        error = L"编译文件头损坏";
+        return false;
+    }
+    c.loop = loop != 0;
+    if (!ReaderWString(in, pos, c.targetTitle)) {
+        error = L"编译文件头损坏";
+        return false;
+    }
+
+    uint32_t count = 0;
+    if (!Reader(in, pos, count) || count > 256) {
+        error = L"编译文件的窗口数不正常";
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        CompiledWindow w;
+        int32_t hasRect = 0;
+        int32_t exact = 0;
+        int32_t left = 0;
+        int32_t top = 0;
+        int32_t width = 0;
+        int32_t height = 0;
+        if (!ReaderI32(in, pos, w.index) || !ReaderF64(in, pos, w.layer) ||
+            !ReaderI32(in, pos, hasRect) || !ReaderI32(in, pos, left) ||
+            !ReaderI32(in, pos, top) || !ReaderI32(in, pos, width) ||
+            !ReaderI32(in, pos, height) || !ReaderI32(in, pos, exact)) {
+            error = L"编译文件的窗口表损坏";
+            return false;
+        }
+        w.hasRect = hasRect != 0;
+        w.rect.left = left;
+        w.rect.top = top;
+        w.rect.right = left + width;
+        w.rect.bottom = top + height;
+        w.bindingExact = exact != 0;
+        if (!ReaderWString(in, pos, w.bindingTitle)) {
+            error = L"编译文件的窗口表损坏";
+            return false;
+        }
+        uint32_t rows = 0;
+        if (!Reader(in, pos, rows) || rows > 4000000) {
+            error = L"编译文件的轨迹表损坏";
+            return false;
+        }
+        std::vector<CompiledSample> row;
+        row.resize(rows);
+        for (uint32_t k = 0; k < rows; ++k) {
+            CompiledSample& s = row[k];
+            if (!ReaderI32(in, pos, s.flags) || !ReaderI32(in, pos, s.x) ||
+                !ReaderI32(in, pos, s.y) || !ReaderI32(in, pos, s.w) ||
+                !ReaderI32(in, pos, s.h)) {
+                error = L"编译文件的轨迹表损坏";
+                return false;
+            }
+        }
+        c.windows.push_back(std::move(w));
+        c.samples.push_back(std::move(row));
+    }
+
+    chart = std::move(c);
+    return true;
+}
+
+ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowIndex) {
+    ChartSample out;
+    const int slot = chart.SlotOf(windowIndex);
+    if (slot < 0) {
+        return out;
+    }
+    const std::vector<CompiledSample>& row = chart.samples[static_cast<size_t>(slot)];
+    if (row.empty()) {
+        return out;
+    }
+
+    double pos = ms;
+    if (pos < 0.0) {
+        pos = 0.0;
+    }
+    const double step = chart.stepMs > 0.05 ? chart.stepMs : 4.0;
+    double index = pos / step;
+    const double last = static_cast<double>(row.size() - 1);
+    if (index > last) {
+        index = last;
+    }
+    size_t k = static_cast<size_t>(index);
+    if (k + 1 >= row.size()) {
+        k = row.size() - 1;
+    }
+    const CompiledSample& a = row[k];
+
+    double u = (k + 1 < row.size()) ? (index - static_cast<double>(k)) : 0.0;
+    if (u < 0.0) {
+        u = 0.0;
+    }
+    if (u > 1.0) {
+        u = 1.0;
+    }
+
+    bool blended = false;
+    double bx = 0.0;
+    double by = 0.0;
+    double bw = 0.0;
+    double bh = 0.0;
+    if (u > 0.0 && k + 1 < row.size()) {
+        const CompiledSample& b = row[k + 1];
+        if ((a.flags & kSamplePosition) && (b.flags & kSamplePosition) &&
+            (a.flags & kSampleSize) == (b.flags & kSampleSize)) {
+            bx = a.x + (b.x - a.x) * u;
+            by = a.y + (b.y - a.y) * u;
+            bw = a.w + (b.w - a.w) * u;
+            bh = a.h + (b.h - a.h) * u;
+            blended = true;
+        }
+    }
+
+    if (blended) {
+        out.hasPosition = true;
+        out.center.x = static_cast<LONG>(std::lround(bx));
+        out.center.y = static_cast<LONG>(std::lround(by));
+        if (a.flags & kSampleSize) {
+            out.hasSize = true;
+            out.size.cx = static_cast<LONG>(std::lround(bw));
+            out.size.cy = static_cast<LONG>(std::lround(bh));
+        }
+        out.hasX = true;
+        out.hasY = true;
+        out.x = bx;
+        out.y = by;
+        return out;
+    }
+
+    if (a.flags & kSamplePosition) {
+        out.hasPosition = true;
+        out.center.x = a.x;
+        out.center.y = a.y;
+    }
+    if (a.flags & kSampleSize) {
+        out.hasSize = true;
+        out.size.cx = a.w;
+        out.size.cy = a.h;
+    }
+    if (a.flags & kSampleX) {
+        out.hasX = true;
+        out.x = a.x;
+    }
+    if (a.flags & kSampleY) {
+        out.hasY = true;
+        out.y = a.y;
+    }
+    return out;
+}
+
+double CompiledLayerOf(const CompiledChart& chart, int windowIndex) {
+    const CompiledWindow* w = chart.FindWindow(windowIndex);
+    return w ? w->layer : 0.0;
+}
+
+} // namespace wmove

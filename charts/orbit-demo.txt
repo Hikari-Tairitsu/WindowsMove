@@ -14,9 +14,9 @@ addClock(number: 2, bpm: 360)
 // 0 号：钉子，待在屏幕正中不动
 addWindow(index: 0, x: 0.5, y: 0.5, width: 0.04, height: 0.04, layer: 0)
 // 1 号：大窗口，0.45x0.40，绕 0 号公转
-addWindow(index: 1, x: 0.5, y: 0.5, width: 0.45, height: 0.40, layer: 2)
+addWindow(index: 1, x: 0.5, y: 0.5, width: 0.45, height: 0.40, layer: 1)
 // 2 号：小窗口，0.07x0.05，绕 1 号公转
-addWindow(index: 2, x: 0.5, y: 0.5, width: 0.07, height: 0.05, layer: 1)
+addWindow(index: 2, x: 0.5, y: 0.5, width: 0.07, height: 0.05, layer: 2)
 
 // 大窗口：2 圈 = 16 拍（本地），每圈 24 段
 <clock=1, window=(1), reference=0>{

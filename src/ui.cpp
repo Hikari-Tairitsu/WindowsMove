@@ -19,6 +19,7 @@
 #include "chart.h"
 #include "move_window.h"
 #include "player.h"
+#include "compiled.h"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -55,6 +56,8 @@ HFONT g_font     = nullptr;
 
 wmove::Chart        g_chart;
 wmove::WindowPlayer g_player;
+wmove::CompiledChart g_compiled;          // set when the loaded file is a .wmb
+bool g_compiledActive = false;
 std::wstring        g_chartPath;
 HWND                g_target = nullptr;
 HWND                g_pick = nullptr;
@@ -252,7 +255,7 @@ void RefreshInfo(bool force) {
     std::wstring info;
     wchar_t buf[320] = {0};
 
-    if (g_chart.Empty()) {
+    if (!g_compiledActive && g_chart.Empty()) {
         info = L"谱面：未载入\n把 .txt 谱面拖到这个窗口，或者点「载入谱面…」。";
     } else {
         swprintf_s(buf,
@@ -305,7 +308,7 @@ bool StartPlay() {
     if (g_player.Active()) {
         return true;
     }
-    if (g_chart.Empty()) {
+    if (!g_compiledActive && g_chart.Empty()) {
         SetStatus(L"还没有谱面：点「载入谱面…」，或者把 .txt 拖进来。");
         return false;
     }
@@ -320,7 +323,10 @@ bool StartPlay() {
         SetStatus(L"没有任何窗口被绑定：在谱面里写 bindWindow，或者点「绑定窗口」手动绑一个。");
         return false;
     }
-    if (!g_player.Start(&g_chart, targets, g_speedScale, g_hwnd)) {
+    const bool started = g_compiledActive
+                             ? g_player.Start(g_compiled, targets, g_speedScale, g_hwnd)
+                             : g_player.Start(&g_chart, targets, g_speedScale, g_hwnd);
+    if (!started) {
         SetStatus(L"播放启动失败：绑定的窗口已经不在，或者谱面里没有可播的动作。");
         return false;
     }
@@ -348,9 +354,55 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
 
     wmove::Chart parsed;
     std::wstring error;
-    if (!wmove::LoadChartFile(path, parsed, error)) {
-        SetStatus(L"谱面读取失败：" + error);
-        return false;
+    const size_t n = path.size();
+    const bool isCompiled = n > 4 && _wcsicmp(path.c_str() + n - 4, L".wmb") == 0;
+    if (isCompiled) {
+        wmove::CompiledChart compiled;
+        if (!wmove::LoadCompiled(path, compiled, error)) {
+            SetStatus(L"编译文件读取失败：" + error);
+            return false;
+        }
+        g_compiled = compiled;
+        g_compiledActive = true;
+
+        // Rebuild just enough of a Chart for the panel: window list, bindings,
+        // duration and loop. Playback itself uses the table, not this.
+        wmove::Chart synth;
+        synth.durationMs = compiled.durationMs;
+        synth.loop = compiled.loop;
+        synth.targetTitle = compiled.targetTitle;
+        synth.units = static_cast<wmove::ChartUnits>(compiled.units);
+        synth.coords = static_cast<wmove::CoordUnits>(compiled.coords);
+        for (const wmove::CompiledWindow& w : compiled.windows) {
+            wmove::ChartWindow cw{};
+            cw.index = w.index;
+            cw.layer = w.layer;
+            if (w.hasRect) {
+                cw.x = w.rect.left;
+                cw.y = w.rect.top;
+                cw.width = static_cast<double>(w.rect.right - w.rect.left);
+                cw.height = static_cast<double>(w.rect.bottom - w.rect.top);
+            }
+            synth.windows.push_back(cw);
+            if (!w.bindingTitle.empty()) {
+                wmove::WindowBinding b{};
+                b.index = w.index;
+                b.title = w.bindingTitle;
+                b.exact = w.bindingExact;
+                synth.bindings.push_back(b);
+            }
+        }
+        parsed = synth;
+    } else {
+        if (!wmove::LoadChartFile(path, parsed, error)) {
+            SetStatus(L"谱面读取失败：" + error);
+            return false;
+        }
+        // Two-stage pipeline even for live .txt: parse once, resolve the whole
+        // timeline into the table, then play the table. Text stays authoritative
+        // for the panel; the player never evaluates a curve per frame.
+        g_compiled = wmove::CompileChart(parsed, 4.0);
+        g_compiledActive = true;
     }
 
     g_chart = parsed;
@@ -371,14 +423,21 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
     RefreshButtons();
 
     wchar_t buf[320] = {0};
-    swprintf_s(buf, L"已载入 %s：移动段 %zu，尺寸段 %zu，计时器 %zu，%.2f s，时间 %s，坐标 %s。",
-               FileNameOf(path).c_str(),
-               g_chart.MoveCount(),
-               g_chart.SizeCount(),
-               g_chart.clocks.size(),
-               g_chart.durationMs / 1000.0,
-               wmove::UnitsName(g_chart.units),
-               wmove::CoordUnitsName(g_chart.coords));
+    if (isCompiled) {
+        swprintf_s(buf,
+                   L"已载入 %s（编译文件）：%zu 个窗口，步长 %.0f ms，%.2f s，循环 %s，播放时不再解析文本。",
+                   FileNameOf(path).c_str(), g_compiled.windows.size(), g_compiled.stepMs,
+                   g_compiled.durationMs / 1000.0, g_compiled.loop ? L"开" : L"关");
+    } else {
+        swprintf_s(buf, L"已载入 %s：移动段 %zu，尺寸段 %zu，计时器 %zu，%.2f s，时间 %s，坐标 %s。",
+                   FileNameOf(path).c_str(),
+                   g_chart.MoveCount(),
+                   g_chart.SizeCount(),
+                   g_chart.clocks.size(),
+                   g_chart.durationMs / 1000.0,
+                   wmove::UnitsName(g_chart.units),
+                   wmove::CoordUnitsName(g_chart.coords));
+    }
     SetStatus(buf);
 
     if (playNow) {
@@ -500,7 +559,7 @@ void StartPick();
 // Binds the index picked in the panel list (or the first empty one when the
 // list has no selection).
 void StartBind() {
-    if (g_chart.Empty()) {
+    if (!g_compiledActive && g_chart.Empty()) {
         SetStatus(L"先载入一个谱面，才知道要绑几个窗口。");
         return;
     }

@@ -85,7 +85,7 @@ std::vector<int> StackOrder(const Chart& chart, const std::vector<int>& indices)
 }
 
 void WindowPlayer::ApplyZOrder(bool force) {
-    if (!chart_) {
+    if (!chart_ && !compiled_) {
         return;
     }
 
@@ -98,8 +98,25 @@ void WindowPlayer::ApplyZOrder(bool force) {
         const LONG_PTR ex = GetWindowLongPtrW(st.hwnd, GWL_EXSTYLE);
         ((ex & WS_EX_TOPMOST) != 0 ? topmost : normal).push_back(st.index);
     }
-    normal = StackOrder(*chart_, normal);
-    topmost = StackOrder(*chart_, topmost);
+    if (chart_) {
+        normal = StackOrder(*chart_, normal);
+        topmost = StackOrder(*chart_, topmost);
+    } else {
+        auto orderByLayer = [this](const std::vector<int>& in) {
+            std::vector<int> out = in;
+            std::sort(out.begin(), out.end(), [this](int a, int b) {
+                const double la = LayerOf(a);
+                const double lb = LayerOf(b);
+                if (la != lb) {
+                    return la < lb;
+                }
+                return a > b;
+            });
+            return out;
+        };
+        normal = orderByLayer(normal);
+        topmost = orderByLayer(topmost);
+    }
 
     std::vector<int> want = normal;
     want.insert(want.end(), topmost.begin(), topmost.end());
@@ -144,11 +161,76 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
         return false;
     }
 
-    speed_ = std::clamp(speedScale > 0.0 ? speedScale : 1.0, kMinSpeed, kMaxSpeed);
-    keepAbove_ = keepAbove;
+    chart_ = chart;
+    compiled_ = nullptr;
     duration_ = std::max(chart->durationMs, 0.001);
     loop_ = chart->loop;
-    chart_ = chart;
+    if (!Begin(targets, speedScale, keepAbove)) {
+        chart_ = nullptr;
+        return false;
+    }
+    return true;
+}
+
+bool WindowPlayer::Start(const CompiledChart& chart, const std::vector<WindowTarget>& targets,
+                         double speedScale, HWND keepAbove) {
+    Stop();
+
+    if (chart.Empty()) {
+        return false;
+    }
+
+    compiledStore_ = chart;
+    compiled_ = &compiledStore_;
+    chart_ = nullptr;
+    duration_ = std::max(compiledStore_.durationMs, 0.001);
+    loop_ = compiledStore_.loop;
+    if (!Begin(targets, speedScale, keepAbove)) {
+        compiled_ = nullptr;
+        return false;
+    }
+    return true;
+}
+
+ChartSample WindowPlayer::SampleAt(double positionMs, int windowIndex) const {
+    if (compiled_) {
+        return SampleCompiled(*compiled_, positionMs, windowIndex);
+    }
+    return SampleChart(*chart_, positionMs, windowIndex);
+}
+
+double WindowPlayer::LayerOf(int windowIndex) const {
+    if (compiled_) {
+        return CompiledLayerOf(*compiled_, windowIndex);
+    }
+    const ChartWindow* w = chart_ ? chart_->FindWindow(windowIndex) : nullptr;
+    return w ? w->layer : 0.0;
+}
+
+bool WindowPlayer::InitialRect(int windowIndex, RECT& out) const {
+    if (compiled_) {
+        const CompiledWindow* w = compiled_->FindWindow(windowIndex);
+        if (!w || !w->hasRect) {
+            return false;
+        }
+        out = w->rect;
+        return true;
+    }
+    const ChartWindow* w = chart_ ? chart_->FindWindow(windowIndex) : nullptr;
+    if (!w || w->width <= 0.0 || w->height <= 0.0) {
+        return false;
+    }
+    out.left = static_cast<LONG>(w->x);
+    out.top = static_cast<LONG>(w->y);
+    out.right = out.left + static_cast<LONG>(std::lround(w->width));
+    out.bottom = out.top + static_cast<LONG>(std::lround(w->height));
+    return true;
+}
+
+bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedScale,
+                         HWND keepAbove) {
+    speed_ = std::clamp(speedScale > 0.0 ? speedScale : 1.0, kMinSpeed, kMaxSpeed);
+    keepAbove_ = keepAbove;
 
     wins_.clear();
     for (const WindowTarget& t : targets) {
@@ -170,12 +252,13 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
 
         // The chart declares each window's initial state; snap to it before the
         // first frame so a chart starts from a known geometry.
-        if (const ChartWindow* w0 = chart->FindWindow(t.index)) {
-            const int w = static_cast<int>(std::lround(w0->width));
-            const int h = static_cast<int>(std::lround(w0->height));
+        RECT want{};
+        if (InitialRect(t.index, want)) {
+            const int w = static_cast<int>(want.right - want.left);
+            const int h = static_cast<int>(want.bottom - want.top);
             if (w > 0 && h > 0 &&
-                (w0->x != wr.left || w0->y != wr.top || w != st.curW || h != st.curH)) {
-                SetWindowPos(t.hwnd, nullptr, w0->x, w0->y, w, h,
+                (want.left != wr.left || want.top != wr.top || w != st.curW || h != st.curH)) {
+                SetWindowPos(t.hwnd, nullptr, want.left, want.top, w, h,
                              SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 st.curW = w;
                 st.curH = h;
@@ -185,7 +268,6 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
     }
 
     if (wins_.empty()) {
-        chart_ = nullptr;
         return false;
     }
 
@@ -207,21 +289,25 @@ void WindowPlayer::SetSpeedScale(double scale) {
         return;
     }
     const double next = std::clamp(scale, kMinSpeed, kMaxSpeed);
-    if (chart_ && next != speed_) {
+    if ((chart_ || compiled_) && next != speed_) {
         // Re-base the clock so the timeline does not jump.
         const double pos = RealPositionMs();
-        const double elapsedNeeded = (pos + chart_->audioOffsetMs) / next;
+        const double elapsedNeeded = (pos + AudioOffsetMs()) / next;
         startTick_ = PerfNow() - MsToTicks(elapsedNeeded);
     }
     speed_ = next;
 }
 
+double WindowPlayer::AudioOffsetMs() const {
+    return chart_ ? chart_->audioOffsetMs : 0.0;
+}
+
 double WindowPlayer::RealPositionMs() const {
-    if (!chart_) {
+    if (!chart_ && !compiled_) {
         return 0.0;
     }
     const double elapsed = TicksToMs(PerfNow() - startTick_);
-    double pos = elapsed * speed_ - chart_->audioOffsetMs;
+    double pos = elapsed * speed_ - AudioOffsetMs();
     if (pos < 0.0) {
         pos = 0.0;
     }
@@ -236,12 +322,12 @@ double WindowPlayer::PositionMs() const {
 }
 
 void WindowPlayer::Tick() {
-    if (!chart_) {
+    if (!chart_ && !compiled_) {
         return;
     }
 
     const double elapsed = TicksToMs(PerfNow() - startTick_);
-    double pos = elapsed * speed_ - chart_->audioOffsetMs;
+    double pos = elapsed * speed_ - AudioOffsetMs();
 
     if (pos < 0.0) {
         Apply(0.0);
@@ -280,7 +366,7 @@ void WindowPlayer::Apply(double positionMs) {
 }
 
 void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
-    const ChartSample s = SampleChart(*chart_, positionMs, st.index);
+    const ChartSample s = SampleAt(positionMs, st.index);
     if (!s.hasPosition && !s.hasSize && !s.hasX && !s.hasY) {
         return;
     }
@@ -329,6 +415,9 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
         }
     }
 
+    TraceFrame(positionMs, st.index, x, y, hasSize ? w : st.curW, hasSize ? h : st.curH,
+               hasSize);
+
     // Skip redundant moves: during holds and before the first keyframe the
     // rect does not change, and every SetWindowPos costs a cross-thread wait.
     if (st.hasApplied && x == st.lastX && y == st.lastY && hasSize == st.lastSized &&
@@ -340,9 +429,6 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
     if (!hasSize) {
         flags |= SWP_NOSIZE;
     }
-
-    TraceFrame(positionMs, st.index, x, y, hasSize ? w : st.curW, hasSize ? h : st.curH,
-               hasSize);
 
     SetWindowPos(st.hwnd, nullptr, x, y, hasSize ? w : 0, hasSize ? h : 0, flags);
 

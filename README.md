@@ -8,10 +8,16 @@
 build.bat                                     :: 生成 bin\WindowsMove.exe（VS 2026 / v145 / x64）
 bin\WindowsMove.exe                           :: 打开面板，加载谱面后播放
 bin\WindowsMove.exe --check charts\demo.txt   :: 只解析 + 采样，不动窗口
+bin\WindowsMove.exe --compile charts\demo.txt :: 编译成 charts\demo.wmb（给播放器读的轨迹表）
+bin\WindowsMove.exe --play charts\demo.wmb    :: 直接播放编译文件
 bin\WindowsMove.exe --selftest                :: 自测
 ```
 
 Release 用 `MSBuild WindowsMove.sln /p:Configuration=Release /p:Platform=x64`。
+
+## 两段式：先编译，再播放
+
+谱面是给人写的，播放器要的是「某一毫秒，某个窗口在哪、多大」。所以播放前先把 `.txt` 整份编译成轨迹表（`.wmb`，二进制、不给人看），播放阶段只做查表 + 插值，不在帧里解析文本、求缓动或解算参考窗口。`--play` 一个 `.txt` 时程序也会先现编一份表再播，所以两条路径的播放行为完全一致；用 `--diff` 可以在不动窗口的情况下量出「直接采样 vs 查表」的最大偏差。
 
 ## 一个最小谱面
 
@@ -36,6 +42,6 @@ controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
 
 ## 文档
 
-- **`SYNTAX.pdf`** —— 完整语法说明：头部指令、坐标/时间单位、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、窗口绑定 `bindWindow`、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
+- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、窗口绑定 `bindWindow`、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
 - `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单和每个文件的用途见 `charts\README.md`；想一次看全语法就从 `charts\showcase-15s.txt` 开始
 - `HANDOFF.txt` —— 交接文档：源码结构、构建陷阱、常见坑、待办。

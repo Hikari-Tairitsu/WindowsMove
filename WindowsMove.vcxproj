@@ -92,6 +92,7 @@
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\move_window.cpp" />
     <ClCompile Include="src\chart.cpp" />
+    <ClCompile Include="src\compiled.cpp" />
     <ClCompile Include="src\player.cpp" />
     <ClCompile Include="src\ui.cpp" />
   </ItemGroup>
@@ -99,6 +100,7 @@
   <ItemGroup>
     <ClInclude Include="src\move_window.h" />
     <ClInclude Include="src\chart.h" />
+    <ClInclude Include="src\compiled.h" />
     <ClInclude Include="src\player.h" />
     <ClInclude Include="src\ui.h" />
   </ItemGroup>
