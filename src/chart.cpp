@@ -1399,16 +1399,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
     }
 
-    double declaredDuration = -1.0;
-    if (hDuration.seen) {
-        double v = 0.0;
-        if (!ParseNumber(hDuration.value, v) || v < 0.0) {
-            error = AtLine(hDuration.line, L"Duration 需要非负数字");
-            return false;
-        }
-        declaredDuration = v;
-    }
-
     if (chart.units == ChartUnits::Beats && chart.bpm <= 0.0) {
         error = L"Units 是 beat 时必须同时给出 BPM:xxx";
         return false;
@@ -1417,6 +1407,17 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     const double timeScale = (chart.units == ChartUnits::Beats)
                                  ? kMsPerMinute / chart.bpm
                                  : 1.0;
+
+    // Duration is written in the chart's own unit, so beat charts scale it too.
+    double declaredDuration = -1.0;
+    if (hDuration.seen) {
+        double v = 0.0;
+        if (!ParseNumber(hDuration.value, v) || v < 0.0) {
+            error = AtLine(hDuration.line, L"Duration 需要非负数字");
+            return false;
+        }
+        declaredDuration = v * timeScale;
+    }
 
     // Group ranges were collected as written; now that the unit is known, put
     // them on the master timeline.

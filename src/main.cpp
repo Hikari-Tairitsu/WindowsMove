@@ -565,6 +565,20 @@ int RunSelfTest() {
                 printf("[OK] beats: 4 beats at 120 BPM = %.0f ms\n", c.durationMs);
             }
         }
+        // Duration is written in beats too, so it has to be scaled as well.
+        const wchar_t* beatDuration =
+            L"Units:beat\nBPM:120\nDuration:8\nmovePosition(0, 2, 100, 100, 200, 100)\n";
+        wmove::Chart d;
+        if (!wmove::ParseChartText(beatDuration, d, error)) {
+            printf("[FAIL] beat Duration: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else if (std::fabs(d.durationMs - 4000.0) > 0.5) {
+            fail("Duration 8 beats at 120 BPM should be 4000 ms");
+        } else {
+            printf("[OK] beat Duration: 8 beats at 120 BPM = %.0f ms\n", d.durationMs);
+        }
     }
 
     // 7) Broken charts are rejected with reasons.

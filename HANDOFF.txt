@@ -204,6 +204,19 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
   = 2×0.20×1920 ✓；小窗口相对大窗口中心的偏移模长恒为 1（470/232 的椭圆）✓
   注意：谱面里是逐段 movePosition 拼圆（每段一条语句），不是一条多控制点贝塞尔
   ——多控制点会变成高阶贝塞尔，画不出圆。
+* 转速交给计时器（2026-11-28，第七轮）：
+  · 修 bug：beat 谱面的 Duration: 之前没按 BPM 换算，被当成毫秒 → 8 拍谱面
+    duration 只有 8ms，播放器每帧都判定"跑完"然后 loop 重来，窗口几乎不动
+    （chart.cpp 里 declaredDuration 现在 *= timeScale；selftest 加一条
+     "Duration 8 beats at 120 BPM = 4000 ms"）
+  · 概念定稿：周期性运动按拍写（一圈 = N 拍），真实速度 = clock.bpm / 基准 bpm，
+    段数只决定圆滑程度、不决定转速；adjustClock 可现场变速
+  · charts\orbit-demo.txt 重写为 beat 版：BPM 120、Duration 16、Loop on；
+    大窗 2 圈/16 拍（clock 1 bpm 120），小窗 6 圈/48 拍（clock 2 bpm 360，
+    本地时间快 3 倍 → 全局同样 16 拍）；第 4~12 拍 adjustClock(120→240) 让转速
+    翻倍。真机 trace：大窗 cx 摆幅 615..1383（半径 384 = 0.20 屏宽 ✓），
+    x 峰值间隔从 ~4000ms 缩到 2365ms（变速生效）
+  · SYNTAX.md 新增 6.4「转速交给计时器」；SYNTAX.pdf 重出（15 页）
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
