@@ -1,0 +1,242 @@
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-11-28
+========================================================
+
+【一句话】
+WindowsMove 是一个 C++ / Win32 小工具：把任意一个真实窗口当成"动画模型"，
+用 txt 谱面按时间轴编排它的位置和尺寸，然后播放出来（不是播放视频，是搬真窗口）。
+
+代码位置：D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove
+项目不是 git 仓库，没有版本历史可回滚 —— 改源码前请自己备份一份。
+
+
+--------------------------------------------------------
+一、当前状态（2026-11-28）
+--------------------------------------------------------
+* Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
+* Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
+* 自测：--selftest 全部 [PASS]（0 failure），共 31 条检查
+* 谱面校验：--check charts\group-demo.txt、charts\easing-demo.txt 均通过
+* 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（8 页 A4，浏览器打印生成）
+* 本轮之前的一个坑：main.cpp 曾被 PowerShell 的 Get-Content/Set-Content
+  整文件重写，中文字符串全部变成"UTF-8 字节被 GBK 误解码"的乱码，
+  已用 python 反向还原（逐行 encode('gbk').decode('utf-8')）+ 手补 11 行，
+  现在文件是干净的 UTF-8（带 BOM）。详见"七、踩过的坑"。
+
+
+--------------------------------------------------------
+二、编译与运行
+--------------------------------------------------------
+Debug（最快，日常用这个）：
+  cd /d "D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove"
+  build.bat
+
+注意：在 PowerShell 里直接 call build.bat 常常失败，因为子进程 PATH 被裁剪，
+编译器/链接器找不到。用下面这条最稳：
+
+  & "$env:ComSpec" /c "set PATH=C:\Windows\system32;C:\Windows;%PATH% && call `"D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove\build.bat`""
+
+Release（MSBuild，常超过前台等待时间，用 run_in_background + TaskOutput）：
+  $env:PATH="C:\Windows\System32\Wbem;" + $env:PATH
+  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" `
+    WindowsMove.sln /p:Configuration=Release /p:Platform=x64 /v:minimal
+
+工具链：VS 2026 Community 18.12.1、v145 工具集、Windows SDK 10.0.26100.0
+编译开关：/EHsc /std:c++20 /utf-8 /W4 /WX
+  警告即错误：哪怕只是 C4456（局部变量重名）也会让构建失败。
+  遇到 C4456 就改个变量名（本轮就因为在自测里又用一个叫 c 的 Chart 中招）。
+
+重跑之前先杀进程（程序有单实例互斥）：
+  Get-Process WindowsMove,target_test -ErrorAction SilentlyContinue | Stop-Process -Force
+
+命令行：
+  WindowsMove.exe                      # 打开界面
+  WindowsMove.exe --play  charts\x.txt # 直接播放
+  WindowsMove.exe --check charts\x.txt # 只解析 + 采样 + 打印摘要，不动窗口
+  WindowsMove.exe --selftest           # 自测（会临时开一个隐藏探针窗口）
+  WindowsMove.exe --bench              # 测帧节奏（曾实测 median 16.65 ms ≈ 60 fps）
+  WindowsMove.exe --info
+
+调试播放轨迹：
+  set WINDOWS_MOVE_TRACE=D:\trace.csv
+  WindowsMove.exe --play charts\x.txt
+  # 逐帧一行：时间,x,y,w,h,是否带尺寸
+
+
+--------------------------------------------------------
+三、源码结构（src\）
+--------------------------------------------------------
+main.cpp        入口 / RunApp / RunCheck / RunSelfTest / RunBench / PrintChartSummary
+chart.h         数据结构：Chart / Clock / MoveSegment / SizeSegment / Group / GroupMod
+chart.cpp       解析、缓动、采样、计时器换算、组逻辑（绝大部分"知识"都在这里）
+player.cpp      按帧采样并驱动窗口（DwmFlush + QPC 逐帧）
+ui.cpp          控制面板（加载/重载/播放/停止/选窗口/倍速 + 热键）
+move_window.cpp 找到目标窗口、改位置尺寸、坐标换算（px / percent）
+legacy\         旧实现，不参与编译
+
+关键数据结构要点：
+* Chart.durationMs、Chart.clocks（clocks[0] 是主计时器）、Chart.groups
+* Clock{ number, line, startMs, endMs, lifeMs, bpm, params, moves, sizes }
+* Group{ number, line, mod, hasRange, startMs, endMs }   // startMs/endMs 在主时间轴上
+* MoveSegment / SizeSegment{ line, startMs, endMs,          // 本地（属于某个计时器）
+                             masterStartMs, masterEndMs,   // 换算到主时间轴
+                             group }
+* Chart::FindGroup(int) 返回 const Group*（采样时按组号查切线）
+* GroupMod 枚举：None + 10 家族 × (In/Out/InOut)，GroupModName() 给语法名
+
+
+--------------------------------------------------------
+四、谱面语法速查（完整版看 SYNTAX.md / SYNTAX.pdf）
+--------------------------------------------------------
+-- 头部指令（Key:Value，一行一条）--
+Target:   目标窗口标题
+Units:    ms | beat          （默认 ms）
+CoordUnits: px | percent     （默认 px）
+BPM:      每分钟拍数（beat 谱面用）
+AudioOffset: 毫秒偏移
+Loop:     on | off
+Duration: 总时长
+
+-- 动作 --
+movePosition(t1, t2, x0, y0, x1, y1 [, cx, cy ...])   通用贝塞尔，点数>=2，多点可贴曲线
+controlSize(t1, t2, w0, h0, w1, h1)                  尺寸，起点/终点各一组，宽高必须成对
+
+-- 计时器 --
+addClock(number: N [, start: ms] [, duration: ms] [, bpm: B])   N=1..64，0 是主计时器
+<clock=N>  单条语句     —— 只对下一条语句生效
+<clock=N>{ ... } 语句块 —— 不嵌套
+adjustClock(t1, t2, number: N, bpm: (from, to))    只允许改 bpm；
+                                                      主计时器不能改；start/duration 不能改
+
+-- 操作组 --
+movePosition(...)=<group:1>                单条语句打组
+<clock=1>{ ... }=<group:2, 0, 900>         整块打组，尖括号里的后两个数 = 组的时间区间
+=<group:N, t1, t2>   t1/t2 是主时间轴（和 Duration 同单位）
+   · 写了区间 → 组内所有成员共用一条时间轴，tangent 缓动的是"组进度"
+   · 不写区间 → 自动取全体成员在主时间轴上的并集
+   · 同一个组两处写不同区间 → 报错并指出前一次行号
+   · 组区间比成员长 → 成员走完就停在端点，不外推
+   · 组区间恰好等于某段区间 → 该段允许 back/elastic 过冲到 0..1 之外
+   · t2 <= t1 → 报错
+
+-- 切线 --
+tangent(group: 1, mod: sine)       只能写在顶层，同一组只能调一次
+可选 mod（10 家族 × 3 方向，裸名 = inout）：
+  sine / quad / cubic / quart / quint / expo / circ / back / elastic / bounce
+  每个都能加 -in 或 -out；linear / none 等于匀速
+  别名：sin、ease / ease-in / ease-out / ease-in-out、quadratic、quartic、
+        quintic、exponential、circle
+  back / elastic 故意允许输出跑出 0..1 实现过冲；尺寸插值不再 clamp
+
+-- 报错 --
+解析失败会写 <谱名>.error.txt，并在 --check / 界面里显示"第 N 行：原因"。
+
+
+--------------------------------------------------------
+五、--check 摘要格式（写谱面时最有用）
+--------------------------------------------------------
+[OK] parsed charts\group-demo.txt
+moves   : 3   sizes: 2   clocks: 2
+groups  : 1(2,sine, 0-1600 ms) 2(2, 0-900 ms) 3(1, 2400-4000 ms)
+duration: 4.00 s
+time    : ms   coords: percent   loop: off
+offset  : 0 ms
+...
+后面是按计时器分的段表（每段标 group=N）和 9 个时间点的采样值。
+
+groups 一行：组号(成员数,切线名, 组区间)。
+
+
+--------------------------------------------------------
+六、自测覆盖（--selftest，31 条）
+--------------------------------------------------------
+线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
+超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
+切线 sine 数值；cubic-out=331 / back-in=74 / elastic-out=465 / bounce-out=289
+（同一段 100→500 在 250 ms 处的 x）；显式组区间 0-2000 ms 在 500 ms 处
+x=217 / w=418（容差 0.5 ms，因为 ClockMasterAt 二分给 999.999...）；
+隐藏探针窗口真跑一遍（终点 (400,900)、600×400）。
+
+
+--------------------------------------------------------
+七、踩过的坑（务必传承）
+--------------------------------------------------------
+1) 编码：绝对不要用 PowerShell 的 Get-Content -Raw + Set-Content 改源码。
+   这台机上的 PowerShell 会按 ANSI/GBK 读无 BOM 的 UTF-8 文件，回写后
+   所有中文字符串变成乱码，还会吃掉个别引号。
+   → 批量改写请用 Edit/Write 工具，或 python 显式 encoding='utf-8'。
+   → 已被这样毁过一次，还原办法：逐行 s.encode('gbk').decode('utf-8')，
+     跑不通的行（GBK 里没映射的字节）手工补，通常是测试用的错误提示串。
+
+2) 相邻字符串字面量会自动拼接：写测试用例时，"多行谱面文本"后面紧跟
+   needle 时，如果前一行没写逗号，needle 会被拼进文本，引发 C2440
+   "无法从 const char[N] 转换为 const wchar_t*"。加逗号即可。
+
+3) 匿名命名空间：chart.cpp 开头是 namespace wmove { namespace { ... } }
+   一直到很后面才关。任何要在 main.cpp 用到的函数都不能定义在里面
+   （会 LNK2019）。现在的做法是内部实现叫 GroupModNameText，
+   匿名 ns 关掉后再写一个外部转发 GroupModName。
+
+4) /WX + /W4：变量重名（C4456）也会挂。自测里别复用 c 这种通用名。
+
+5) 单实例互斥：重跑前先 Stop-Process WindowsMove / target_test。
+
+6) PowerShell 子进程 PATH 被裁剪：call build.bat 必须显式 set PATH；
+   MSBuild 还要补 C:\Windows\System32\Wbem。
+
+7) 组区间的时间单位：<group:N, t1, t2> 写的是**主时间轴**，如果谱面是
+   beat 单位，内部会乘 timeScale 换成 ms。组收集发生在头部解析之前，
+   所以 scaling 是在头部解析完之后统一做的，别在收集阶段就乘。
+
+8) 过冲与组区间的冲突：组比成员长时不能放 u 跑出 0..1（会外推出荒唐值），
+   现在的判定是"该段在主时间轴上恰好等于组区间（容差 0.5 ms）"才放行。
+
+
+--------------------------------------------------------
+八、目录清单
+--------------------------------------------------------
+WindowsMove\
+  build.bat                    Debug 构建脚本
+  WindowsMove.sln / .vcxproj   MSBuild 工程
+  README.md                    面向使用者的说明（含切线家族表、自测清单）
+  SYNTAX.md                    语法参考（markdown）
+  SYNTAX.pdf                   语法参考（A4 8 页，浏览器打印）
+  HANDOFF.txt                  本文件
+  src\                         源码（见第三节）
+  bin\WindowsMove.exe          Debug 产物
+  bin\Release\WindowsMove.exe  Release 产物
+  charts\
+    demo.txt                   基础示例
+    beat-demo.txt              beat 单位示例
+    percent-demo.txt           百分比坐标示例
+    clock-demo.txt             计时器示例
+    group-demo.txt             操作组示例（含 tangent）
+    easing-demo.txt            四段同距离不同手感：sine-out / back-out /
+                               bounce-out / elastic-out
+
+
+--------------------------------------------------------
+九、还没做的 / 可以考虑的
+--------------------------------------------------------
+* 组的语义目前只做到"共用一条时间轴 + 统一缓动"，还没有 hold()/pose()
+  这类"状态"概念（把窗口摆到某处停住，而不是当成一段动画）。
+* 多计时器同时生效仍是"后声明覆盖先声明"，比较隐式；子计时器寿命结束时
+  会瞬间交还给别的计时器，可能出现跳变。可以考虑显式优先级或冲突报错。
+* beat 谱面里的 adjustClock 改 bpm，语义上更像"变速"，考虑加个别名 speed。
+* 贝塞尔只能"贴形状"，不能"过点"，也没有空间切线概念。
+* 整数像素取整会有轻微台阶感（真机 60 fps 时看不出来）。
+
+
+--------------------------------------------------------
+十、重新生成 PDF 的方法
+--------------------------------------------------------
+1) 用工作区脚本把 markdown 转成带打印样式的 HTML（A4、雅黑、代码等宽）：
+   python md2html.py SYNTAX.md <输出.html>
+2) 用 Chrome 无头打印：
+   "C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new
+     --disable-gpu --no-pdf-header-footer
+     --print-to-pdf="D:\...\SYNTAX.pdf" "<输出.html>"
+3) 校验：pypdf 查页数，pymupdf 渲 PNG 逐页目检。
+   （这台机没有 pdftoppm / mutool / gs / magick，只能用 pymupdf。）
+========================================================

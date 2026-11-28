@@ -1,0 +1,16 @@
+# 用节拍写谱：Units 换成 beat，配 BPM，时间就是“第几拍”。
+# 120 BPM 时，1 拍 = 500 ms。
+# 坐标和宽高用 CoordUnits:percent —— 写 0..1 的屏幕比例，
+# 换分辨率、换缩放都不用改数字，也不影响“按拍子计时”。
+
+Units:beat
+BPM:120
+CoordUnits:percent
+Loop:1
+Target:MoveTarget
+
+# 8 拍（4000 ms）绕一圈：从左上 → 右上 → 右下 → 左下，四个点 = 三次贝塞尔
+movePosition(0, 8, 0.10, 0.15, 0.75, 0.15, 0.75, 0.80, 0.10, 0.85)
+
+# 第 2 拍到第 4 拍之间放大到 40% 屏，之后保持
+controlSize(2, 4, 0.20, 0.25, 0.40, 0.40)

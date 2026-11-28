@@ -1,0 +1,31 @@
+@echo off
+setlocal
+
+rem Build WindowsMove.exe with the VS 2026 C++ toolchain (x64).
+set "VCVARS=C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+if not exist "%VCVARS%" (
+  echo [ERROR] vcvars64.bat not found at "%VCVARS%"
+  exit /b 1
+)
+
+call "%VCVARS%" >nul
+if errorlevel 1 (
+  echo [ERROR] failed to initialize the MSVC environment
+  exit /b 1
+)
+
+if not exist "%~dp0bin" mkdir "%~dp0bin"
+
+cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX ^
+   /Fo:"%~dp0bin\\" /Fe:"%~dp0bin\\WindowsMove.exe" ^
+   "%~dp0src\\main.cpp" "%~dp0src\\move_window.cpp" ^
+   "%~dp0src\\chart.cpp" "%~dp0src\\player.cpp" "%~dp0src\\ui.cpp" ^
+   /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib comctl32.lib comdlg32.lib shell32.lib winmm.lib dwmapi.lib
+
+if errorlevel 1 (
+  echo [ERROR] build failed
+  exit /b 1
+)
+
+echo [OK] built %~dp0bin\WindowsMove.exe
+exit /b 0

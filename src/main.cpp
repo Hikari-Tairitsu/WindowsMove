@@ -1,0 +1,1088 @@
+﻿#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+
+#include <windows.h>
+#include <dwmapi.h>
+#include <mmsystem.h>
+#include <shellapi.h>
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "chart.h"
+#include "move_window.h"
+#include "player.h"
+#include "ui.h"
+
+#pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dwmapi.lib")
+
+namespace {
+
+constexpr UINT kModifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+constexpr const char* kChord = "Ctrl+Alt+Shift";
+
+struct Binding {
+    int         id;
+    UINT        vk;
+    const char* key;
+    const char* desc;
+};
+
+const Binding kBindings[] = {
+    { app::kSnapLeft,    VK_LEFT,  "Left ", "snap window to the left half" },
+    { app::kSnapRight,   VK_RIGHT, "Right", "snap window to the right half" },
+    { app::kMaximize,    VK_UP,    "Up   ", "maximize / restore" },
+    { app::kCenter,      VK_DOWN,  "Down ", "center on the current monitor" },
+    { app::kNextMonitor, 'M',      "M    ", "send window to next monitor" },
+    { app::kReload,      'R',      "R    ", "reload the chart and play it" },
+    { app::kPlayToggle,  'P',      "P    ", "play / pause the chart" },
+    { app::kStopAll,     'S',      "S    ", "stop playback" },
+    { app::kQuit,        'Q',      "Q    ", "quit WindowsMove" },
+};
+
+void EnableDpiAwareness() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+}
+
+bool CompositionEnabled() {
+    static bool checked = false;
+    static bool enabled = false;
+    if (!checked) {
+        BOOL value = FALSE;
+        enabled = SUCCEEDED(DwmIsCompositionEnabled(&value)) && value == TRUE;
+        checked = true;
+    }
+    return enabled;
+}
+
+// Waits for the next display refresh so that every frame lands right after a
+// vblank. Without a compositor there is nothing to wait for, so fall back to a
+// short sleep that still yields a smooth, time-driven motion.
+void WaitForDisplay() {
+    if (!CompositionEnabled()) {
+        Sleep(8);
+        return;
+    }
+
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+
+    LARGE_INTEGER before{};
+    LARGE_INTEGER after{};
+    QueryPerformanceCounter(&before);
+    const HRESULT hr = DwmFlush();
+    QueryPerformanceCounter(&after);
+
+    const double waitedMs =
+        static_cast<double>(after.QuadPart - before.QuadPart) * 1000.0 /
+        static_cast<double>(freq.QuadPart);
+    if (FAILED(hr) || waitedMs < 1.0) {
+        // DwmFlush returned at once (compositor gone or no pending frame):
+        // do not spin, just pace the loop.
+        Sleep(8);
+    }
+}
+
+// Console code pages cannot print wide strings directly, so convert first.
+void PrintW(const std::wstring& text) {
+    if (text.empty()) {
+        return;
+    }
+    UINT cp = GetConsoleOutputCP();
+    if (cp == 0) {
+        cp = CP_ACP;
+    }
+    const int need = WideCharToMultiByte(cp, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (need <= 0) {
+        return;
+    }
+    std::vector<char> buf(static_cast<size_t>(need));
+    WideCharToMultiByte(cp, 0, text.c_str(), -1, buf.data(), need, nullptr, nullptr);
+    printf("%s", buf.data());
+}
+
+void PrintMonitors() {
+    auto monitors = wmove::EnumMonitorsSorted();
+    printf("Detected %zu monitor(s):\n", monitors.size());
+    for (size_t i = 0; i < monitors.size(); ++i) {
+        const auto& m = monitors[i];
+        printf("  [%zu]%s %ldx%ld at (%ld,%ld)  work area %ldx%ld\n",
+               i + 1,
+               m.primary ? " *primary" : "",
+               m.rect.right - m.rect.left,
+               m.rect.bottom - m.rect.top,
+               m.rect.left, m.rect.top,
+               m.work.right - m.work.left,
+               m.work.bottom - m.work.top);
+    }
+}
+
+void RegisterAllHotkeys() {
+    for (const auto& b : kBindings) {
+        if (!RegisterHotKey(nullptr, b.id, kModifiers, b.vk)) {
+            printf("[FAILED] %s+%s : %s\n", kChord, b.key, b.desc);
+        }
+    }
+    for (int n = 1; n <= 9; ++n) {
+        RegisterHotKey(nullptr, app::kMonitorBase + n - 1, kModifiers,
+                       static_cast<UINT>('0' + n));
+    }
+}
+
+void UnregisterAllHotkeys() {
+    for (const auto& b : kBindings) {
+        UnregisterHotKey(nullptr, b.id);
+    }
+    for (int n = 0; n < 9; ++n) {
+        UnregisterHotKey(nullptr, app::kMonitorBase + n);
+    }
+}
+
+int RunApp(HINSTANCE instance, const std::wstring& chartFile) {
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"WindowsMove.SingleInstance");
+    if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        printf("WindowsMove is already running.\n");
+        CloseHandle(mutex);
+        return 0;
+    }
+
+    if (!app::Init(instance)) {
+        printf("Failed to create the main window.\n");
+        return 1;
+    }
+
+    HWND console = GetConsoleWindow();
+    if (console) {
+        ShowWindow(console, SW_HIDE);
+    }
+
+    RegisterAllHotkeys();
+
+    if (!chartFile.empty()) {
+        app::LoadChart(chartFile, true);
+    }
+
+    MSG msg{};
+    bool running = true;
+    while (running) {
+        if (app::Playing()) {
+            // Drain everything that is pending, then advance exactly one frame
+            // and wait for the next display refresh.
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    running = false;
+                    break;
+                }
+                if (msg.message == WM_HOTKEY) {
+                    app::OnHotkey(static_cast<int>(msg.wParam));
+                    continue;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (!running) {
+                break;
+            }
+            if (!app::Playing()) {
+                continue;
+            }
+            app::FrameTick();
+            WaitForDisplay();
+            continue;
+        }
+
+        if (!GetMessageW(&msg, nullptr, 0, 0)) {
+            break;
+        }
+        if (msg.message == WM_HOTKEY) {
+            app::OnHotkey(static_cast<int>(msg.wParam));
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    UnregisterAllHotkeys();
+    app::Shutdown();
+
+    if (mutex) {
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+    }
+    return 0;
+}
+
+void PrintChartSummary(const wmove::Chart& chart) {
+    printf("moves   : %zu   sizes: %zu   clocks: %zu\n", chart.MoveCount(), chart.SizeCount(),
+           chart.clocks.size());
+    if (!chart.groups.empty()) {
+        printf("groups  :");
+        for (const wmove::Group& g : chart.groups) {
+            const char* mod = wmove::GroupModName(g.mod);
+            const char* sep = (mod[0] != '\0') ? "," : "";
+            const char* tail = (mod[0] != '\0') ? mod : "";
+            printf(" %d(%zu%s%s, %.0f-%.0f ms)", g.number, chart.GroupMemberCount(g.number),
+                   sep, tail, g.startMs, g.endMs);
+        }
+        printf("\n");
+    }
+    printf("duration: %.2f s\n", chart.durationMs / 1000.0);
+    printf("time    : %ls   coords: %ls   loop: %s\n",
+           wmove::UnitsName(chart.units), wmove::CoordUnitsName(chart.coords),
+           chart.loop ? "on" : "off");
+    printf("offset  : %.0f ms\n", chart.audioOffsetMs);
+    printf("target  : ");
+    PrintW(chart.targetTitle.empty() ? std::wstring(L"(not set)") : chart.targetTitle);
+    printf("\n");
+}
+
+int RunCheck(const std::wstring& file) {
+    wmove::Chart chart;
+    std::wstring error;
+    if (!wmove::LoadChartFile(file, chart, error)) {
+        printf("[FAIL] ");
+        PrintW(error);
+        printf("\n");
+        return 1;
+    }
+
+    printf("[OK] parsed ");
+    PrintW(file);
+    printf("\n");
+    PrintChartSummary(chart);
+
+    for (size_t ci = 0; ci < chart.clocks.size(); ++ci) {
+        const wmove::Clock& c = chart.clocks[ci];
+        if (c.number == 0) {
+            printf("\n  clock=0 (master, %.0f ms)\n", c.endMs);
+        } else {
+            printf("\n  clock=%d (%.0f - %.0f ms, bpm %.0f)", c.number, c.startMs, c.endMs,
+                   c.bpm);
+            for (const wmove::ParamSegment& p : c.params) {
+                printf("\n    bpm ramp %.0f - %.0f ms: %.0f -> %.0f", p.startMs, p.endMs,
+                       p.from, p.to);
+            }
+            printf("\n");
+        }
+
+        for (size_t i = 0; i < c.moves.size(); ++i) {
+            const wmove::MoveSegment& m = c.moves[i];
+            printf("  movePosition  #%zu  %7.1f - %7.1f ms  %zu pts  (%ld,%ld)", i, m.startMs,
+                   m.endMs, m.points.size(), static_cast<long>(m.points.front().x),
+                   static_cast<long>(m.points.front().y));
+            if (m.points.size() > 2) {
+                printf("  ..  (%ld,%ld)", static_cast<long>(m.points.back().x),
+                       static_cast<long>(m.points.back().y));
+            }
+            if (m.group != 0) {
+                printf("  group=%d", m.group);
+            }
+            printf("\n");
+        }
+
+        for (size_t i = 0; i < c.sizes.size(); ++i) {
+            const wmove::SizeSegment& s = c.sizes[i];
+            printf("  controlSize   #%zu  %7.1f - %7.1f ms  %ldx%ld -> %ldx%ld", i, s.startMs,
+                   s.endMs, static_cast<long>(s.from.cx), static_cast<long>(s.from.cy),
+                   static_cast<long>(s.to.cx), static_cast<long>(s.to.cy));
+            if (s.group != 0) {
+                printf("  group=%d", s.group);
+            }
+            printf("\n");
+        }
+    }
+
+    printf("\n  time(ms)   centre(x,y)      w x h\n");
+    const double step = chart.durationMs / 8.0;
+    for (int i = 0; i <= 8; ++i) {
+        const double t = step * i;
+        const wmove::ChartSample s = wmove::SampleChart(chart, t);
+        if (!s.hasPosition) {
+            printf("  %8.0f   %-14s   -\n", t, "(hold)");
+            continue;
+        }
+        if (s.hasSize) {
+            printf("  %8.0f   (%6ld,%6ld)   %ld x %ld\n", t, static_cast<long>(s.center.x),
+                   static_cast<long>(s.center.y), static_cast<long>(s.size.cx),
+                   static_cast<long>(s.size.cy));
+        } else {
+            printf("  %8.0f   (%6ld,%6ld)   -\n", t, static_cast<long>(s.center.x),
+                   static_cast<long>(s.center.y));
+        }
+    }
+    return 0;
+}
+
+int RunSelfTest() {
+    int failures = 0;
+    std::wstring error;
+
+    auto fail = [&](const char* what) {
+        printf("[FAIL] %s\n", what);
+        ++failures;
+    };
+
+// 1) movePosition with two points is a straight line, uniform in parameter space.
+    const wchar_t* lineChart =
+        L"Units:ms\n"
+        L"movePosition(0, 1000, 100, 100, 500, 100)\n";
+    wmove::Chart lineChartObj;
+    if (!wmove::ParseChartText(lineChart, lineChartObj, error)) {
+        printf("[FAIL] line chart: ");
+        PrintW(error);
+        printf("\n");
+        return 1;
+    }
+    printf("[OK] movePosition parsed: %zu segment(s), %.0f ms\n", lineChartObj.MoveCount(),
+           lineChartObj.durationMs);
+
+    {
+        const wmove::ChartSample s0 = wmove::SampleChart(lineChartObj, 0.0);
+        const wmove::ChartSample sm = wmove::SampleChart(lineChartObj, 500.0);
+        const wmove::ChartSample s1 = wmove::SampleChart(lineChartObj, 1000.0);
+        const wmove::ChartSample s2 = wmove::SampleChart(lineChartObj, 1400.0);
+        if (!s0.hasPosition || s0.center.x != 100 || s0.center.y != 100) {
+            fail("line start");
+        } else if (!sm.hasPosition || sm.center.x != 300 || sm.center.y != 100) {
+            fail("line midpoint should be (300,100)");
+        } else if (!s1.hasPosition || s1.center.x != 500 || s1.center.y != 100) {
+            fail("line end");
+        } else if (!s2.hasPosition || s2.center.x != 500 || s2.center.y != 100) {
+            fail("line should hold after the end");
+        } else {
+            printf("[OK] straight line: (100,100) -> (300,100) -> (500,100), holds after\n");
+        }
+    }
+
+    // 2) cubic Bezier: with symmetric control points B(0.5) = (150,225).
+    const wchar_t* cubicChart =
+        L"Units:ms\n"
+        L"movePosition(0, 1000, 0, 0, 0, 300, 300, 300, 300, 0)\n";
+    {
+        wmove::Chart c;
+        if (!wmove::ParseChartText(cubicChart, c, error)) {
+            printf("[FAIL] cubic chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSample sm = wmove::SampleChart(c, 500.0);
+            if (!sm.hasPosition || sm.center.x != 150 || sm.center.y != 225) {
+                printf("[FAIL] cubic midpoint: (%ld,%ld), expected (150,225)\n",
+                       static_cast<long>(sm.center.x), static_cast<long>(sm.center.y));
+                ++failures;
+            } else {
+                printf("[OK] cubic Bezier midpoint at 500 ms -> (%ld,%ld)\n",
+                       static_cast<long>(sm.center.x), static_cast<long>(sm.center.y));
+            }
+        }
+    }
+
+    // 3) Nothing happens before the first segment starts.
+    {
+        const wchar_t* lateChart = L"Units:ms\nmovePosition(500, 1000, 10, 20, 30, 40)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(lateChart, c, error)) {
+            printf("[FAIL] late chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSample before = wmove::SampleChart(c, 200.0);
+            const wmove::ChartSample at = wmove::SampleChart(c, 500.0);
+            if (before.hasPosition) {
+                fail("position must not exist before 500 ms");
+            } else if (!at.hasPosition || at.center.x != 10 || at.center.y != 20) {
+                fail("first control point not hit at 500 ms");
+            } else {
+                printf("[OK] before the first movePosition nothing is reported\n");
+            }
+        }
+    }
+
+    // 4) controlSize: linear between the two declared sizes, then held.
+    {
+        const wchar_t* sizeChart = L"Units:ms\ncontrolSize(0, 1000, 400, 300, 800, 600)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(sizeChart, c, error)) {
+            printf("[FAIL] size chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSample mid = wmove::SampleChart(c, 500.0);
+            const wmove::ChartSample end = wmove::SampleChart(c, 1000.0);
+            const wmove::ChartSample after = wmove::SampleChart(c, 1500.0);
+            if (!mid.hasSize || mid.size.cx != 600 || mid.size.cy != 450) {
+                printf("[FAIL] size midpoint: %ld x %ld, expected 600 x 450\n",
+                       static_cast<long>(mid.size.cx), static_cast<long>(mid.size.cy));
+                ++failures;
+            } else if (!end.hasSize || end.size.cx != 800 || end.size.cy != 600) {
+                fail("size end should be 800 x 600");
+            } else if (!after.hasSize || after.size.cx != 800 || after.size.cy != 600) {
+                fail("size should hold after the end");
+            } else {
+                printf("[OK] controlSize: 400x300 -> 600x450 -> 800x600, holds after\n");
+            }
+            if (mid.hasPosition) {
+                fail("size-only chart must not report a position");
+            }
+        }
+    }
+
+    // 5) CoordUnits:percent scales positions and sizes by the virtual desktop.
+    {
+        const wchar_t* pctChart =
+            L"Units:ms\n"
+            L"CoordUnits:percent\n"
+            L"movePosition(0, 1000, 0.25, 0.25, 0.75, 0.75)\n"
+            L"controlSize(0, 1000, 0.25, 0.25, 0.5, 0.5)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(pctChart, c, error)) {
+            printf("[FAIL] percent chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const RECT vs = wmove::VirtualScreenBounds();
+            const long vw = vs.right - vs.left;
+            const long vh = vs.bottom - vs.top;
+            const wmove::ChartSample sm = wmove::SampleChart(c, 1000.0);
+            const long ex = static_cast<long>(std::llround(vs.left + 0.75 * vw));
+            const long ey = static_cast<long>(std::llround(vs.top + 0.75 * vh));
+            if (!sm.hasPosition || sm.center.x != ex || sm.center.y != ey ||
+                !sm.hasSize || std::abs(static_cast<long>(sm.size.cx) - vw / 2) > 1 ||
+                std::abs(static_cast<long>(sm.size.cy) - vh / 2) > 1) {
+                printf("[FAIL] percent end: (%ld,%ld) %ldx%ld, expected (%ld,%ld) %ldx%ld\n",
+                       static_cast<long>(sm.center.x), static_cast<long>(sm.center.y),
+                       static_cast<long>(sm.size.cx), static_cast<long>(sm.size.cy), ex, ey,
+                       vw / 2, vh / 2);
+                ++failures;
+            } else {
+                printf("[OK] percent chart: (%ld,%ld) %ldx%ld on a %ldx%ld desktop\n", ex, ey,
+                       vw / 2, vh / 2, vw, vh);
+            }
+        }
+    }
+
+    // 6) Beats only change how time is written.
+    {
+        const wchar_t* beatChart =
+            L"Units:beat\nBPM:120\nmovePosition(0, 4, 100, 100, 900, 100)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(beatChart, c, error)) {
+            printf("[FAIL] beat chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSample end = wmove::SampleChart(c, 2000.0);
+            if (std::fabs(c.durationMs - 2000.0) > 0.5 || !end.hasPosition ||
+                end.center.x != 900) {
+                fail("4 beats at 120 BPM should be 2000 ms and reach x=900");
+            } else {
+                printf("[OK] beats: 4 beats at 120 BPM = %.0f ms\n", c.durationMs);
+            }
+        }
+    }
+
+    // 7) Broken charts are rejected with reasons.
+    {
+        struct Bad { const wchar_t* text; const char* what; };
+        const Bad bad[] = {
+            { L"Units:ms\nmovePosition(0, 1000, 10, 10, 20, 20)\nmovePosition(500, 1500, 30, 30, 40, 40)\n",
+              "overlapping movePosition" },
+            { L"Units:ms\ncontrolSize(0, 1000, 400, 300)\n", "controlSize arity" },
+            { L"Units:ms\nmovePosition(0, 1000, 10, 10, 20, 20\n", "unclosed parenthesis" },
+            { L"Units:ms\nmovePosition(1000, 0, 10, 10, 20, 20)\n", "end before start" },
+            { L"Units:ms\nflyTo(0, 1000)\n", "unknown function" },
+            { L"Units:ms\n12,34\n", "garbage line" },
+        };
+        for (const Bad& b : bad) {
+            wmove::Chart c;
+            std::wstring err;
+            if (wmove::ParseChartText(b.text, c, err)) {
+                printf("[FAIL] accepted bad chart: %s\n", b.what);
+                ++failures;
+            } else {
+                printf("[OK] rejected (%s): ", b.what);
+                PrintW(err);
+                printf("\n");
+            }
+        }
+    }
+
+    // 7b) addClock + the <clock=N> marker: a sub clock only contributes while it
+    //     exists, and statements without a marker belong to the master (clock 0).
+    {
+        const wchar_t* clockChart =
+            L"Units:ms\n"
+            L"Duration:3000\n"
+            L"movePosition(0, 3000, 100, 500, 900, 500)\n"
+            L"addClock(number: 2, start: 1000, duration: 1000)\n"
+            L"<clock=2>\n"
+            L"controlSize(0, 1000, 300, 200, 600, 400)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(clockChart, c, error)) {
+            printf("[FAIL] clock chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSample before = wmove::SampleChart(c, 500.0);
+            const wmove::ChartSample during = wmove::SampleChart(c, 1500.0);
+            const wmove::ChartSample after = wmove::SampleChart(c, 2500.0);
+            if (c.clocks.size() != 2 || c.clocks[0].number != 0 || c.clocks[1].startMs != 1000.0 ||
+                before.hasSize || after.hasSize || !during.hasSize ||
+                during.size.cx != 450 || during.size.cy != 300 || during.center.x != 500) {
+                fail("sub clock should only contribute inside its window");
+            } else {
+                printf("[OK] addClock + <clock=2>: size only inside 1000-2000 ms, "
+                       "midpoint 450x300\n");
+            }
+        }
+    }
+
+    // 7c) A sub clock with its own bpm runs its own timeline faster.
+    {
+        const wchar_t* fastClock =
+            L"Units:beat\nBPM:120\nDuration:4000\n"
+            L"addClock(number: 2, start: 0, bpm: 240)\n"
+            L"<clock=2>\n"
+            L"movePosition(0, 4, 100, 500, 900, 500)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(fastClock, c, error)) {
+            printf("[FAIL] bpm clock: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            // 4 beats at 240 bpm on a 120 bpm master = 1000 master ms.
+            const wmove::ChartSample half = wmove::SampleChart(c, 500.0);
+            const wmove::ChartSample done = wmove::SampleChart(c, 1000.0);
+            if (!half.hasPosition || half.center.x >= 900 || done.center.x != 900) {
+                fail("a 240 bpm clock should finish its 4 beats in 1000 master ms");
+            } else {
+                printf("[OK] clock bpm 240 on a 120 bpm master: 4 beats done at 1000 ms\n");
+            }
+        }
+    }
+
+    // 7d) Master parameters are the baseline: adjusting clock 0 or its identity
+    //     parameters is rejected. Statements longer than their clock are cut, not
+    //     rejected.
+    {
+        struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
+        const Bad bad[] = {
+            { L"Units:ms\nDuration:2000\nmovePosition(0, 2000, 100, 500, 900, 500)\n"
+              L"adjustClock(0, 500, number: 0, bpm: (200, 100))\n",
+              L"主计时器", "adjusting the master clock" },
+            { L"Units:ms\nDuration:3000\nmovePosition(0, 3000, 100, 500, 900, 500)\n"
+              L"addClock(number: 2, start: 0)\n"
+              L"adjustClock(500, 1000, number: 2, start: (100, 200))\n",
+              L"不该随时间变", "changing a clock's identity" },
+            { L"Units:ms\nDuration:2000\nmovePosition(0, 2000, 100, 500, 900, 500)\n"
+              L"addClock(number: 2, start: 500)\n"
+              L"adjustClock(0, 100, number: 7, bpm: (200, 100))\n",
+              L"找不到", "adjusting an undefined clock" },
+        };
+        for (const Bad& b : bad) {
+            wmove::Chart c;
+            std::wstring err;
+            if (wmove::ParseChartText(b.text, c, err)) {
+                printf("[FAIL] accepted: %s\n", b.what);
+                ++failures;
+            } else if (err.find(b.needle) == std::wstring::npos) {
+                printf("[FAIL] wrong error for %s: ", b.what);
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                printf("[OK] rejected: %s\n", b.what);
+            }
+        }
+
+        const wchar_t* clipped =
+            L"Units:ms\nDuration:2000\nmovePosition(0, 2000, 100, 500, 900, 500)\n"
+            L"addClock(number: 2, start: 100, duration: 500)\n"
+            L"<clock=2>\n"
+            L"movePosition(0, 1000, 100, 200, 500, 200)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(clipped, c, error)) {
+            printf("[FAIL] clipped chart rejected: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSample inside = wmove::SampleChart(c, 300.0);   // local 200
+            const wmove::ChartSample after = wmove::SampleChart(c, 700.0);    // clock gone
+            if (!inside.hasPosition || inside.center.y != 200 || !after.hasPosition ||
+                after.center.y != 500) {
+                fail("a statement past the clock's life should be cut, not rejected");
+            } else {
+                printf("[OK] statement longer than its clock is cut where the clock ends\n");
+            }
+        }
+    }
+
+    // 7e) Operation groups: a statement-level tag and a block-level tag both stick.
+    {
+        const wchar_t* groupChart =
+            L"Units:ms\n"
+            L"Duration:3000\n"
+            L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+            L"controlSize(0, 1000, 400, 300, 500, 350)=<group:1>\n"
+            L"addClock(number: 1)\n"
+            L"<clock=1>{\n"
+            L"movePosition(0, 800, 500, 500, 800, 500)\n"
+            L"}=<group:2>\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(groupChart, c, error)) {
+            printf("[FAIL] group chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else if (c.groups.size() != 2 || c.groups[0].number != 1 ||
+                   c.groups[1].number != 2 ||
+                   c.GroupMemberCount(1) != 2 || c.GroupMemberCount(2) != 1 ||
+                   c.clocks[1].moves.at(0).group != 2) {
+            fail("groups should collect 2 statements and the tagged block");
+        } else {
+            printf("[OK] groups: 1 has 2 statements, block tagged =<group:2>\n");
+        }
+
+        struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
+        const Bad bad[] = {
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:0>\n",
+              L"1 到 64", "group number 0" },
+            { L"Units:ms\nDuration:1000\naddClock(number: 1)=<group:1>\n"
+              L"movePosition(0, 1000, 100, 500, 500, 500)\n",
+              L"只能加在", "tag on addClock" },
+            { L"Units:ms\nDuration:1000\n<clock=1>{=<group:1>\n}\n"
+              L"addClock(number: 1)\n",
+              L"组标记要写在块的", "tag on the opening brace" },
+        };
+        for (const Bad& b : bad) {
+            wmove::Chart bc;
+            std::wstring err;
+            if (wmove::ParseChartText(b.text, bc, err)) {
+                printf("[FAIL] accepted: %s\n", b.what);
+                ++failures;
+            } else if (err.find(b.needle) == std::wstring::npos) {
+                printf("[FAIL] wrong error for %s: ", b.what);
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                printf("[OK] rejected: %s\n", b.what);
+            }
+        }
+    }
+
+
+    // 7f) tangent(group: N, mod: sine) eases the whole group. Sine at u=0.25 is
+    //     0.5 - 0.5*cos(45 deg) = 0.1464, so a 100->500 line lands on 159, not 200.
+    {
+        const wchar_t* sineChart =
+            L"Units:ms\nDuration:2000\n"
+            L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+            L"movePosition(1000, 2000, 100, 700, 500, 700)\n"
+            L"tangent(group: 1, mod: sine)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(sineChart, c, error)) {
+            printf("[FAIL] sine chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else if (c.groups.empty() || c.groups[0].mod != wmove::GroupMod::SineInOut ||
+                   c.groups[0].startMs > 0.5 ||
+                   (c.groups[0].endMs < 999.5 || c.groups[0].endMs > 1000.5)) {
+            fail("tangent should set the group's easing and the group keep its span");
+        } else {
+            const wmove::ChartSample quarter = wmove::SampleChart(c, 250.0);
+            const wmove::ChartSample half = wmove::SampleChart(c, 500.0);
+            const wmove::ChartSample plain = wmove::SampleChart(c, 1250.0);
+            if (quarter.center.x != 159 || half.center.x != 300 || plain.center.x != 200) {
+                printf("[FAIL] sine easing at 250 ms gave x=%ld (want 159)\n",
+                       static_cast<long>(quarter.center.x));
+                ++failures;
+            } else {
+                printf("[OK] tangent sine: 250 ms -> x=159, midpoint 300, untagged track stays linear\n");
+            }
+        }
+
+        // More curves on the same 100 -> 500 line, sampled at 250 ms (u = 0.25):
+        //   cubic-out   = 1-0.75^3 = 0.578 -> x=331
+        //   back-in     = 2.70*0.0156-1.70*0.0625 = -0.064 -> x=74 (before the start)
+        //   elastic-out = 2^-2.5 * sin(-30deg) + 1 = 0.912 -> x=465
+        //   bounce-out  = 7.5625*0.25^2 = 0.473 -> x=289
+        const struct { const wchar_t* mod; long wantX; const char* what; } curves[] = {
+            { L"cubic-out",   331, "cubic-out" },
+            { L"back-in",      74, "back-in overshoots backwards" },
+            { L"elastic-out", 465, "elastic-out" },
+            { L"bounce-out",  289, "bounce-out" },
+        };
+        for (const auto& cur : curves) {
+            std::wstring text =
+                L"Units:ms\nDuration:1000\n"
+                L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+                L"tangent(group: 1, mod: " +
+                std::wstring(cur.mod) + L")\n";
+            wmove::Chart cc;
+            std::wstring err;
+            if (!wmove::ParseChartText(text, cc, err)) {
+                printf("[FAIL] %s: ", cur.what);
+                PrintW(err);
+                printf("\n");
+                ++failures;
+                continue;
+            }
+            const wmove::ChartSample s = wmove::SampleChart(cc, 250.0);
+            if (s.center.x != cur.wantX) {
+                printf("[FAIL] %s at 250 ms gave x=%ld (want %ld)\n", cur.what,
+                       static_cast<long>(s.center.x), cur.wantX);
+                ++failures;
+            } else {
+                printf("[OK] easing %s: 250 ms -> x=%ld\n", cur.what, cur.wantX);
+            }
+        }
+
+        // 7g) A group can declare its own span: =<group:1, 0, 2000>. Easing is
+        //     applied once over that span, so a 1000 ms move and a 1600 ms resize
+        //     still move together, and both hold their endpoint when the group
+        //     runs on past them.
+        {
+            const wchar_t* spanChart =
+                L"Units:ms\nDuration:2000\n"
+                L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1, 0, 2000>\n"
+                L"controlSize(0, 1600, 400, 300, 500, 350)=<group:1, 0, 2000>\n"
+                L"tangent(group: 1, mod: sine)\n";
+            wmove::Chart rangeChart;
+            wmove::ChartSample s0{}, s500{}, s2000{};
+            if (!wmove::ParseChartText(spanChart, rangeChart, error)) {
+                printf("[FAIL] group range chart: ");
+                PrintW(error);
+                printf("\n");
+                ++failures;
+            } else if (rangeChart.groups.empty() || !rangeChart.groups[0].hasRange ||
+                       std::fabs(rangeChart.groups[0].endMs - 2000.0) > 0.5) {
+                fail("group range should be taken from the tag");
+            } else {
+                s0 = wmove::SampleChart(rangeChart, 0.0);
+                s500 = wmove::SampleChart(rangeChart, 500.0);
+                s2000 = wmove::SampleChart(rangeChart, 2000.0);
+                // sine at group progress 0.25 -> 0.1464 -> master 292.8 ms:
+                //   move  u = 0.2928 -> x = 100 + 400*0.2928 = 217
+                //   size  u = 0.1830 -> w = 400 + 100*0.1830 = 418
+                if (s0.center.x != 100 || s0.size.cx != 400 || s500.center.x != 217 ||
+                    s500.size.cx != 418 || s2000.center.x != 500 || s2000.size.cx != 500) {
+                    printf("[FAIL] group range: 500 ms gave x=%ld w=%ld (want 217 / 418)\n",
+                           static_cast<long>(s500.center.x), static_cast<long>(s500.size.cx));
+                    ++failures;
+                } else {
+                    printf("[OK] group range 0-2000: members share one eased timeline, "
+                           "500 ms -> x=217 w=418, end holds 500/500\n");
+                }
+            }
+        }
+
+        struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
+        const Bad bad[] = {
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+              L"tangent(group: 1, mod: wobble)\n",
+              L"不认识的缓动", "unsupported mod" },
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)\n"
+              L"tangent(group: 4, mod: sine)\n",
+              L"找不到", "group that does not exist" },
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+              L"tangent(group: 1, mod: sine)\n"
+              L"tangent(group: 1, mod: sine)\n",
+              L"已经调整过", "duplicate tangent" },
+        };
+        for (const Bad& b : bad) {
+            wmove::Chart bc;
+            std::wstring err;
+            if (wmove::ParseChartText(b.text, bc, err)) {
+                printf("[FAIL] accepted: %s\n", b.what);
+                ++failures;
+            } else if (err.find(b.needle) == std::wstring::npos) {
+                printf("[FAIL] wrong error for %s: ", b.what);
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                printf("[OK] rejected: %s\n", b.what);
+            }
+        }
+    }
+
+    // 8) Drive a real (hidden) window through the chart and check the end state.
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"WindowsMoveSelfTest";
+    if (!RegisterClassExW(&wc)) {
+        printf("[FAIL] RegisterClassExW: %lu\n", GetLastError());
+        return 1;
+    }
+
+    HWND probe = CreateWindowExW(0, wc.lpszClassName, L"probe", WS_OVERLAPPEDWINDOW,
+                                 200, 150, 400, 300, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!probe) {
+        printf("[FAIL] CreateWindowExW: %lu\n", GetLastError());
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        return 1;
+    }
+
+    RECT r{};
+    GetWindowRect(probe, &r);
+    printf("     probe starts at (%ld,%ld) %ldx%ld\n", r.left, r.top, r.right - r.left,
+           r.bottom - r.top);
+
+    {
+        const wchar_t* moveChart =
+            L"Units:ms\n"
+            L"movePosition(0, 1000, 200, 150, 400, 900)\n"
+            L"controlSize(600, 1000, 400, 300, 600, 400)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(moveChart, c, error)) {
+            printf("[FAIL] probe chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        }
+        wmove::WindowPlayer player;
+        if (!player.Start(probe, &c, 4.0)) {
+            printf("[FAIL] player did not start\n");
+            ++failures;
+        } else {
+            while (player.Active()) {
+                player.Tick();
+                Sleep(3);
+            }
+            GetWindowRect(probe, &r);
+            const long cx = (r.left + r.right) / 2;
+            const long cy = (r.top + r.bottom) / 2;
+            const long w1 = r.right - r.left;
+            const long h1 = r.bottom - r.top;
+            printf("     after playback: (%ld,%ld) %ldx%ld  centre (%ld,%ld)\n", r.left, r.top,
+                   w1, h1, cx, cy);
+            if (cx < 380 || cx > 420 || cy < 880 || cy > 920) {
+                fail("end centre should be near (400,900)");
+            } else if (w1 < 580 || w1 > 620 || h1 < 380 || h1 > 420) {
+                fail("end size should be near 600 x 400");
+            } else {
+                printf("[OK] window ended on the last control point at the last size\n");
+            }
+        }
+    }
+
+    // 9) A chart without controlSize must never touch the window size.
+    {
+        const wchar_t* posOnly = L"Units:ms\nmovePosition(0, 1000, 900, 700, 300, 250)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(posOnly, c, error)) {
+            printf("[FAIL] position-only chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        }
+        wmove::WindowPlayer player;
+        if (!player.Start(probe, &c, 8.0)) {
+            printf("[FAIL] player did not start on the position-only chart\n");
+            ++failures;
+        } else {
+            GetWindowRect(probe, &r);
+            const long w0 = r.right - r.left;
+            const long h0 = r.bottom - r.top;
+            while (player.Active()) {
+                player.Tick();
+                Sleep(3);
+            }
+            GetWindowRect(probe, &r);
+            const long w1 = r.right - r.left;
+            const long h1 = r.bottom - r.top;
+            if (w0 != w1 || h0 != h1) {
+                printf("[FAIL] size changed on a position-only chart: %ldx%ld -> %ldx%ld\n",
+                       w0, h0, w1, h1);
+                ++failures;
+            } else {
+                printf("[OK] position-only playback kept the window at %ldx%ld\n", w1, h1);
+            }
+        }
+    }
+
+    // 10) A size-only chart must not move the window's corner.
+    {
+        const wchar_t* sizeOnly = L"Units:ms\ncontrolSize(0, 1000, 600, 400, 500, 350)\n";
+        wmove::Chart c;
+        if (!wmove::ParseChartText(sizeOnly, c, error)) {
+            printf("[FAIL] size-only chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        }
+        wmove::WindowPlayer player;
+        if (!player.Start(probe, &c, 8.0)) {
+            printf("[FAIL] player did not start on the size-only chart\n");
+            ++failures;
+        } else {
+            RECT before{};
+            GetWindowRect(probe, &before);
+            while (player.Active()) {
+                player.Tick();
+                Sleep(3);
+            }
+            GetWindowRect(probe, &r);
+            if (r.left != before.left || r.top != before.top) {
+                printf("[FAIL] size-only chart moved the window: (%ld,%ld) -> (%ld,%ld)\n",
+                       before.left, before.top, r.left, r.top);
+                ++failures;
+            } else if (r.right - r.left < 480 || r.right - r.left > 520) {
+                fail("size-only chart did not reach 500 px width");
+            } else {
+                printf("[OK] size-only chart resized in place to %ldx%ld\n", r.right - r.left,
+                       r.bottom - r.top);
+            }
+        }
+    }
+
+    DestroyWindow(probe);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+
+    printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
+    return failures == 0 ? 0 : 1;
+}
+
+int RunBench(int frames) {
+    if (frames < 30) {
+        frames = 120;
+    }
+
+    printf("composition: %s\n", CompositionEnabled() ? "on, frames wait for vblank"
+                                                    : "off, frames pace with a sleep");
+
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+
+    std::vector<double> gaps;
+    gaps.reserve(static_cast<size_t>(frames));
+
+    LARGE_INTEGER prev{};
+    QueryPerformanceCounter(&prev);
+    for (int i = 0; i < frames; ++i) {
+        WaitForDisplay();
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        gaps.push_back(static_cast<double>(now.QuadPart - prev.QuadPart) * 1000.0 /
+                       static_cast<double>(freq.QuadPart));
+        prev = now;
+    }
+
+    // Drop the first few frames: the first vblank wait after a cold start is
+    // always long and would skew the statistics.
+    const size_t skip = gaps.size() > 20 ? 5 : 0;
+    std::vector<double> sorted(gaps.begin() + static_cast<ptrdiff_t>(skip), gaps.end());
+    std::sort(sorted.begin(), sorted.end());
+
+    const double median = sorted[sorted.size() / 2];
+    double sum = 0.0;
+    int longFrames = 0;
+    for (double g : sorted) {
+        sum += g;
+        if (g > median * 1.5) {
+            ++longFrames;
+        }
+    }
+    const double avg = sum / static_cast<double>(sorted.size());
+
+    printf("frames: %zu   median %.2f ms (%.1f fps)   avg %.2f ms\n",
+           sorted.size(), median, median > 0.0 ? 1000.0 / median : 0.0, avg);
+    printf("min %.2f   max %.2f   p95 %.2f ms   gaps >1.5x median: %d\n",
+           sorted.front(), sorted.back(),
+           sorted[static_cast<size_t>(sorted.size() * 95 / 100)], longFrames);
+    return 0;
+}
+
+} // namespace
+
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+
+    EnableDpiAwareness();
+    timeBeginPeriod(1);
+
+    std::wstring chartFile;
+    std::wstring checkFile;
+    bool wantInfo = false;
+    bool wantSelfTest = false;
+    bool wantBench = false;
+
+    int argcw = 0;
+    LPWSTR* argw = CommandLineToArgvW(GetCommandLineW(), &argcw);
+
+    if (argw) {
+        for (int i = 1; i < argcw; ++i) {
+            const std::wstring a = argw[i];
+            if (a == L"--play" && i + 1 < argcw) {
+                chartFile = argw[++i];
+            } else if (a.rfind(L"--play=", 0) == 0) {
+                chartFile = a.substr(7);
+            } else if (a == L"--check" && i + 1 < argcw) {
+                checkFile = argw[++i];
+            } else if (a.rfind(L"--check=", 0) == 0) {
+                checkFile = a.substr(8);
+            } else if (a == L"--info") {
+                wantInfo = true;
+            } else if (a == L"--selftest") {
+                wantSelfTest = true;
+            } else if (a == L"--bench") {
+                wantBench = true;
+            }
+        }
+    }
+
+    int result = 0;
+    bool anyConsoleTask = false;
+
+    if (wantInfo) {
+        PrintMonitors();
+        anyConsoleTask = true;
+    }
+    if (wantSelfTest) {
+        result = RunSelfTest();
+        anyConsoleTask = true;
+    }
+    if (wantBench) {
+        result = RunBench(200);
+        anyConsoleTask = true;
+    }
+    if (!checkFile.empty()) {
+        const int rc = RunCheck(checkFile);
+        if (rc != 0) {
+            result = rc;
+        }
+        anyConsoleTask = true;
+    }
+
+    if (argw) {
+        LocalFree(argw);
+    }
+
+    if (!anyConsoleTask) {
+        result = RunApp(GetModuleHandleW(nullptr), chartFile);
+    }
+
+    timeEndPeriod(1);
+    return result;
+}
+
+

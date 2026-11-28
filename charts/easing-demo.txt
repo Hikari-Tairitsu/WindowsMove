@@ -1,0 +1,23 @@
+# 缓动演示：同一段位移，四种切线走出来的四种手感
+# 每段 1200 ms，从桌面左侧 0.2 走到右侧 0.8，只用 movePosition 保持尺寸不变。
+
+Target:  MoveTarget
+Units:   ms
+CoordUnits: percent
+Duration: 4800
+
+# 1) sine-out：起步慢，末段收得也稳
+movePosition(0, 1200, 0.20, 0.30, 0.80, 0.30)=<group:1>
+tangent(group: 1, mod: sine-out)
+
+# 2) back-out：快到终点时冲过头，再被拽回来（能看到回弹）
+movePosition(1200, 2400, 0.20, 0.45, 0.80, 0.45)=<group:2>
+tangent(group: 2, mod: back-out)
+
+# 3) bounce-out：像球落地，撞到终点后弹几下才停
+movePosition(2400, 3600, 0.20, 0.60, 0.80, 0.60)=<group:3>
+tangent(group: 3, mod: bounce-out)
+
+# 4) elastic-out：弹簧，抖动幅度更大，更晚才安定
+movePosition(3600, 4800, 0.20, 0.78, 0.80, 0.78)=<group:4>
+tangent(group: 4, mod: elastic-out)

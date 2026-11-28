@@ -1,0 +1,648 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+
+#include "ui.h"
+
+#include <windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <windowsx.h>
+#include <cwctype>
+#include <string>
+
+#include "chart.h"
+#include "move_window.h"
+#include "player.h"
+
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "shell32.lib")
+
+namespace app {
+namespace {
+
+const wchar_t kPanelClass[] = L"WindowsMovePanel";
+const wchar_t kPickClass[]  = L"WindowsMovePicker";
+
+constexpr int kIdLoad   = 2001;
+constexpr int kIdReload = 2002;
+constexpr int kIdPlay   = 2003;
+constexpr int kIdStop   = 2004;
+constexpr int kIdPick   = 2005;
+constexpr int kIdSpeed  = 2010;
+
+HWND g_hwnd      = nullptr;
+HWND g_btnLoad   = nullptr;
+HWND g_btnReload = nullptr;
+HWND g_btnPlay   = nullptr;
+HWND g_btnStop   = nullptr;
+HWND g_btnPick   = nullptr;
+HWND g_speedBar  = nullptr;
+HWND g_lblSpeed  = nullptr;
+HWND g_info      = nullptr;
+HWND g_status    = nullptr;
+HFONT g_font     = nullptr;
+
+wmove::Chart        g_chart;
+wmove::WindowPlayer g_player;
+std::wstring        g_chartPath;
+HWND                g_target = nullptr;
+HWND                g_pick = nullptr;
+double              g_speedScale = 1.0;
+ULONGLONG           g_lastInfo = 0;
+int                 g_frames = 0;
+double              g_fps = 0.0;
+ULONGLONG           g_fpsSince = 0;
+
+void RefreshInfo(bool force);
+
+void SetStatus(const std::wstring& text) {
+    if (g_status) {
+        SetWindowTextW(g_status, text.c_str());
+    }
+}
+
+std::wstring FileNameOf(const std::wstring& path) {
+    size_t sep = path.find_last_of(L"\\/");
+    return (sep == std::wstring::npos) ? path : path.substr(sep + 1);
+}
+
+std::wstring WindowTitleOf(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return L"(无)";
+    }
+    wchar_t buf[256] = {0};
+    GetWindowTextW(hwnd, buf, 256);
+    return (buf[0] == L'\0') ? std::wstring(L"(无标题窗口)") : std::wstring(buf);
+}
+
+struct TitleSearch {
+    const std::wstring* needle = nullptr;
+    HWND                skip = nullptr;
+    HWND                found = nullptr;
+};
+
+BOOL CALLBACK FindByTitleProc(HWND hwnd, LPARAM lp) {
+    auto* ctx = reinterpret_cast<TitleSearch*>(lp);
+    if (hwnd == ctx->skip || !IsWindowVisible(hwnd)) {
+        return TRUE;
+    }
+    if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) {
+        return TRUE;
+    }
+
+    wchar_t title[512] = {0};
+    GetWindowTextW(hwnd, title, 512);
+    if (title[0] == L'\0') {
+        return TRUE;
+    }
+
+    std::wstring hay(title);
+    for (wchar_t& c : hay) {
+        c = static_cast<wchar_t>(std::towlower(c));
+    }
+    if (hay.find(*ctx->needle) == std::wstring::npos) {
+        return TRUE;
+    }
+
+    ctx->found = hwnd;
+    return FALSE;
+}
+
+HWND FindWindowByTitle(const std::wstring& needle) {
+    if (needle.empty()) {
+        return nullptr;
+    }
+    std::wstring low = needle;
+    for (wchar_t& c : low) {
+        c = static_cast<wchar_t>(std::towlower(c));
+    }
+    TitleSearch ctx;
+    ctx.needle = &low;
+    ctx.skip = g_hwnd;
+    EnumWindows(FindByTitleProc, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+void RefreshButtons() {
+    const bool has = !g_chart.Empty();
+    if (g_btnPlay) {
+        SetWindowTextW(g_btnPlay, g_player.Active() ? L"暂停" : L"播放");
+        EnableWindow(g_btnPlay, has ? TRUE : FALSE);
+    }
+    if (g_btnStop) {
+        EnableWindow(g_btnStop, g_player.Active() ? TRUE : FALSE);
+    }
+    if (g_btnReload) {
+        EnableWindow(g_btnReload, g_chartPath.empty() ? FALSE : TRUE);
+    }
+}
+
+void RefreshInfo(bool force) {
+    if (!g_info) {
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (!force && now - g_lastInfo < 200) {
+        return;
+    }
+    g_lastInfo = now;
+
+    std::wstring info;
+    wchar_t buf[320] = {0};
+
+    if (g_chart.Empty()) {
+        info = L"谱面：未载入\n把 .txt 谱面拖到这个窗口，或者点「载入谱面…」。";
+    } else {
+        swprintf_s(buf,
+                   L"谱面：%s\n移动段：%zu　尺寸段：%zu　计时器：%zu　时长：%.2f s\n时间：%s　坐标：%s　循环：%s\n",
+                   FileNameOf(g_chartPath).c_str(),
+                   g_chart.MoveCount(),
+                   g_chart.SizeCount(),
+                   g_chart.clocks.size(),
+                   g_chart.durationMs / 1000.0,
+                   wmove::UnitsName(g_chart.units),
+                   wmove::CoordUnitsName(g_chart.coords),
+                   g_chart.loop ? L"开" : L"关");
+        info += buf;
+        info += L"目标：" + WindowTitleOf(g_target) + L"\n";
+
+        const double pos = g_player.Active() ? g_player.PositionMs() : 0.0;
+        if (g_player.Active()) {
+            swprintf_s(buf, L"进度：%.2f / %.2f s　倍速 %.2fx　帧率 %.0f",
+                       pos / 1000.0, g_chart.durationMs / 1000.0, g_speedScale, g_fps);
+        } else {
+            swprintf_s(buf, L"进度：%.2f / %.2f s　倍速 %.2fx",
+                       pos / 1000.0, g_chart.durationMs / 1000.0, g_speedScale);
+        }
+        info += buf;
+    }
+
+    SetWindowTextW(g_info, info.c_str());
+}
+
+// ---------------- playback ----------------
+
+void ResetFrameStats() {
+    g_frames = 0;
+    g_fps = 0.0;
+    g_fpsSince = GetTickCount64();
+}
+
+void StopPlay() {
+    const bool was = g_player.Active();
+    g_player.Stop();
+    g_fps = 0.0;
+    RefreshButtons();
+    RefreshInfo(true);
+    if (was) {
+        SetStatus(L"已停止。");
+    }
+}
+
+bool EnsureTarget() {
+    if (g_target && IsWindow(g_target)) {
+        return true;
+    }
+    if (!g_chart.targetTitle.empty()) {
+        HWND found = FindWindowByTitle(g_chart.targetTitle);
+        if (found) {
+            g_target = found;
+            return true;
+        }
+    }
+    // No implicit "whatever is in front" fallback: the user must say which
+    // window to move, either in the chart or with the picker.
+    return false;
+}
+
+bool StartPlay() {
+    if (g_player.Active()) {
+        return true;
+    }
+    if (g_chart.Empty()) {
+        SetStatus(L"还没有谱面：点「载入谱面…」，或者把 .txt 拖进来。");
+        return false;
+    }
+    if (!EnsureTarget()) {
+        SetStatus(g_chart.targetTitle.empty()
+                      ? std::wstring(L"没有目标窗口：点「选择目标窗口」选一个。")
+                      : std::wstring(L"谱面里写的窗口没找到，可以手动选一个目标。"));
+        return false;
+    }
+    if (!g_player.Start(g_target, &g_chart, g_speedScale)) {
+        SetStatus(L"播放启动失败，检查谱面里的关键帧。");
+        return false;
+    }
+    ResetFrameStats();
+    SetStatus(L"播放中…窗口正按谱面移动。");
+    RefreshButtons();
+    RefreshInfo(true);
+    return true;
+}
+
+void TogglePlay() {
+    if (g_player.Active()) {
+        StopPlay();
+    } else {
+        StartPlay();
+    }
+}
+
+// ---------------- chart loading ----------------
+
+bool LoadChartFromFile(const std::wstring& path, bool playNow) {
+    if (g_player.Active()) {
+        StopPlay();
+    }
+
+    wmove::Chart parsed;
+    std::wstring error;
+    if (!wmove::LoadChartFile(path, parsed, error)) {
+        SetStatus(L"谱面读取失败：" + error);
+        return false;
+    }
+
+    g_chart = parsed;
+    g_chartPath = path;
+    g_player.Stop();
+
+    if (!g_chart.targetTitle.empty()) {
+        HWND found = FindWindowByTitle(g_chart.targetTitle);
+        if (found) {
+            g_target = found;
+        }
+    }
+
+    RefreshInfo(true);
+    RefreshButtons();
+
+    wchar_t buf[320] = {0};
+    swprintf_s(buf, L"已载入 %s：移动段 %zu，尺寸段 %zu，计时器 %zu，%.2f s，时间 %s，坐标 %s。",
+               FileNameOf(path).c_str(),
+               g_chart.MoveCount(),
+               g_chart.SizeCount(),
+               g_chart.clocks.size(),
+               g_chart.durationMs / 1000.0,
+               wmove::UnitsName(g_chart.units),
+               wmove::CoordUnitsName(g_chart.coords));
+    SetStatus(buf);
+
+    if (playNow) {
+        StartPlay();
+    }
+    return true;
+}
+
+void OpenChartDialog() {
+    wchar_t file[MAX_PATH] = {0};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = L"谱面 (*.txt)\0*.txt\0所有文件\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"txt";
+    ofn.lpstrTitle = L"选择一个谱面文件";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
+
+    if (GetOpenFileNameW(&ofn) == FALSE) {
+        SetStatus(L"已取消。");
+        return;
+    }
+    LoadChartFromFile(file, false);
+}
+
+void ReloadChart() {
+    if (g_chartPath.empty()) {
+        SetStatus(L"还没有载入过谱面。");
+        return;
+    }
+    LoadChartFromFile(g_chartPath, true);
+}
+
+void HandleDroppedFiles(HDROP drop) {
+    wchar_t file[MAX_PATH] = {0};
+    if (DragQueryFileW(drop, 0, file, MAX_PATH) > 0) {
+        LoadChartFromFile(file, true);
+    }
+    DragFinish(drop);
+}
+
+void ApplySpeed(double scale) {
+    g_speedScale = scale;
+    g_player.SetSpeedScale(scale);
+    if (g_lblSpeed) {
+        wchar_t buf[64] = {0};
+        swprintf_s(buf, L"倍速：%.2fx", scale);
+        SetWindowTextW(g_lblSpeed, buf);
+    }
+    if (g_speedBar) {
+        SendMessageW(g_speedBar, TBM_SETPOS, TRUE,
+                     static_cast<LPARAM>(static_cast<int>(scale * 100.0 + 0.5)));
+    }
+    RefreshInfo(true);
+}
+
+void StopAllInternal() {
+    StopPlay();
+    SetStatus(L"已停止。");
+}
+
+// ---------------- target picker ----------------
+
+LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_LBUTTONDOWN: {
+            POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            ShowWindow(hwnd, SW_HIDE);
+
+            HWND hit = WindowFromPoint(pt);
+            HWND root = hit ? GetAncestor(hit, GA_ROOT) : nullptr;
+            if (root && root != g_hwnd && root != hwnd) {
+                g_target = root;
+                SetStatus(L"目标已选定：" + WindowTitleOf(root));
+            } else {
+                SetStatus(L"选中的是本程序窗口，已忽略。");
+            }
+            DestroyWindow(hwnd);
+            g_pick = nullptr;
+            RefreshInfo(true);
+            return 0;
+        }
+
+        case WM_RBUTTONDOWN:
+            DestroyWindow(hwnd);
+            g_pick = nullptr;
+            SetStatus(L"已取消选择。");
+            return 0;
+
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) {
+                DestroyWindow(hwnd);
+                g_pick = nullptr;
+                SetStatus(L"已取消选择。");
+            }
+            return 0;
+
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void StartPick() {
+    if (g_pick) {
+        return;
+    }
+
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = PickProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_CROSS);
+    wc.lpszClassName = kPickClass;
+    RegisterClassExW(&wc);
+
+    RECT vs = wmove::VirtualScreenBounds();
+    g_pick = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                             kPickClass, L"pick", WS_POPUP,
+                             vs.left, vs.top, vs.right - vs.left, vs.bottom - vs.top,
+                             nullptr, nullptr, inst, nullptr);
+    if (!g_pick) {
+        SetStatus(L"无法进入选择模式。");
+        return;
+    }
+    SetLayeredWindowAttributes(g_pick, 0, 120, LWA_ALPHA);
+    ShowWindow(g_pick, SW_SHOW);
+    SetForegroundWindow(g_pick);
+    SetFocus(g_pick);
+    SetStatus(L"选择模式：点任意窗口设为目标，右键或 Esc 取消。");
+}
+
+// ---------------- panel ----------------
+
+void CreateControls(HWND parent) {
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+
+    auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style,
+                    int x, int y, int w, int h, int id) {
+        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
+                                 x, y, w, h, parent,
+                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                 inst, nullptr);
+        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
+        return c;
+    };
+
+    g_btnLoad   = make(L"BUTTON", L"载入谱面…", BS_PUSHBUTTON, 16, 14, 200, 30, kIdLoad);
+    g_btnReload = make(L"BUTTON", L"重新载入并播放", BS_PUSHBUTTON, 16, 48, 200, 30, kIdReload);
+    g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 200, 30, kIdPlay);
+    g_btnStop   = make(L"BUTTON", L"停止", BS_PUSHBUTTON, 16, 130, 200, 30, kIdStop);
+    g_btnPick   = make(L"BUTTON", L"选择目标窗口", BS_PUSHBUTTON, 16, 178, 200, 30, kIdPick);
+
+    g_info = make(L"STATIC", L"", SS_LEFT, 232, 14, 272, 152, 0);
+
+    g_lblSpeed = make(L"STATIC", L"倍速：1.00x", SS_LEFT, 16, 222, 200, 20, 0);
+    g_speedBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
+                                 WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
+                                 16, 244, 488, 30, parent,
+                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSpeed)),
+                                 inst, nullptr);
+    SendMessageW(g_speedBar, TBM_SETRANGE, TRUE, MAKELPARAM(25, 400));
+    SendMessageW(g_speedBar, TBM_SETPOS, TRUE, 100);
+    SendMessageW(g_speedBar, TBM_SETTICFREQ, 25, 0);
+
+    g_status = make(L"STATIC",
+                    L"把 .txt 谱面拖进这个窗口，或点「载入谱面…」。",
+                    SS_LEFT, 16, 284, 488, 50, 0);
+}
+
+LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_CREATE:
+            CreateControls(hwnd);
+            DragAcceptFiles(hwnd, TRUE);
+            RefreshInfo(true);
+            RefreshButtons();
+            return 0;
+
+        case WM_DROPFILES:
+            HandleDroppedFiles(reinterpret_cast<HDROP>(wp));
+            return 0;
+
+        case WM_COMMAND:
+            switch (LOWORD(wp)) {
+                case kIdLoad:
+                    OpenChartDialog();
+                    return 0;
+                case kIdReload:
+                    ReloadChart();
+                    return 0;
+                case kIdPlay:
+                    TogglePlay();
+                    return 0;
+                case kIdStop:
+                    StopAllInternal();
+                    return 0;
+                case kIdPick:
+                    StartPick();
+                    return 0;
+                default:
+                    break;
+            }
+            break;
+
+        case WM_HSCROLL:
+            if (reinterpret_cast<HWND>(lp) == g_speedBar) {
+                const int pos = static_cast<int>(SendMessageW(g_speedBar, TBM_GETPOS, 0, 0));
+                ApplySpeed(static_cast<double>(pos) / 100.0);
+            }
+            return 0;
+
+        case WM_CLOSE:
+            PostQuitMessage(0);
+            return 0;
+
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+} // namespace
+
+void SetSpeedScale(double scale) { ApplySpeed(scale); }
+
+bool LoadChart(const std::wstring& path, bool playNow) {
+    return LoadChartFromFile(path, playNow);
+}
+
+void StopAll() { StopAllInternal(); }
+
+bool Init(HINSTANCE instance) {
+    INITCOMMONCONTROLSEX icc{};
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
+    InitCommonControlsEx(&icc);
+
+    g_font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = MainProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = kPanelClass;
+    RegisterClassExW(&wc);
+
+    RECT want{ 0, 0, 520, 348 };
+    AdjustWindowRectEx(&want, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                       FALSE, 0);
+
+    g_hwnd = CreateWindowExW(0, kPanelClass, L"WindowsMove",
+                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                             CW_USEDEFAULT, CW_USEDEFAULT,
+                             want.right - want.left, want.bottom - want.top,
+                             nullptr, nullptr, instance, nullptr);
+    if (!g_hwnd) {
+        return false;
+    }
+
+    ShowWindow(g_hwnd, SW_SHOW);
+    UpdateWindow(g_hwnd);
+    return true;
+}
+
+void Shutdown() {
+    g_player.Stop();
+    if (g_pick) {
+        DestroyWindow(g_pick);
+        g_pick = nullptr;
+    }
+    if (g_hwnd) {
+        DragAcceptFiles(g_hwnd, FALSE);
+        DestroyWindow(g_hwnd);
+        g_hwnd = nullptr;
+    }
+}
+
+HWND Window() { return g_hwnd; }
+
+bool Playing() { return g_player.Active(); }
+
+void FrameTick() {
+    if (!g_player.Active()) {
+        return;
+    }
+
+    g_player.Tick();
+    ++g_frames;
+
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG span = now - g_fpsSince;
+    if (span >= 1000) {
+        g_fps = static_cast<double>(g_frames) * 1000.0 / static_cast<double>(span);
+        g_frames = 0;
+        g_fpsSince = now;
+    }
+
+    if (!g_player.Active()) {
+        SetStatus(L"谱面播放完成，窗口停在最后一帧。");
+        RefreshButtons();
+    }
+    RefreshInfo(false);
+}
+
+void OnHotkey(int hotkeyId) {
+    if (hotkeyId == kQuit) {
+        PostQuitMessage(0);
+        return;
+    }
+    if (hotkeyId == kReload) {
+        ReloadChart();
+        return;
+    }
+    if (hotkeyId == kPlayToggle) {
+        TogglePlay();
+        return;
+    }
+    if (hotkeyId == kStopAll) {
+        StopAllInternal();
+        return;
+    }
+
+    HWND target = GetForegroundWindow();
+    if (!target) {
+        return;
+    }
+    switch (hotkeyId) {
+        case kSnapLeft:
+            wmove::SnapToSide(target, 0);
+            break;
+        case kSnapRight:
+            wmove::SnapToSide(target, 1);
+            break;
+        case kMaximize:
+            wmove::ToggleMaximize(target);
+            break;
+        case kCenter:
+            wmove::CenterOnMonitor(target);
+            break;
+        case kNextMonitor:
+            wmove::MoveToAdjacentMonitor(target, +1);
+            break;
+        default:
+            if (hotkeyId >= kMonitorBase && hotkeyId < kMonitorBase + 9) {
+                wmove::MoveToMonitorIndex(target, hotkeyId - kMonitorBase + 1);
+            }
+            break;
+    }
+}
+
+} // namespace app
+

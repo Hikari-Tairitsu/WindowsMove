@@ -1,0 +1,1897 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+
+#include "chart.h"
+
+#include "move_window.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cwchar>
+#include <cwctype>
+#include <string>
+#include <vector>
+
+namespace wmove {
+namespace {
+
+constexpr double kMsPerMinute = 60000.0;
+
+struct RawLine {
+    size_t       number = 0;
+    std::wstring text;
+};
+
+// ---- text helpers ---------------------------------------------------------
+
+bool ReadAllBytes(const std::wstring& path, std::vector<char>& out, std::wstring& error) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        error = L"打不开文件（错误码 " + std::to_wstring(GetLastError()) + L"）";
+        return false;
+    }
+
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 ||
+        size.QuadPart > 8 * 1024 * 1024) {
+        error = L"文件为空或超过 8 MB";
+        CloseHandle(f);
+        return false;
+    }
+
+    out.resize(static_cast<size_t>(size.QuadPart));
+    size_t got = 0;
+    while (got < out.size()) {
+        DWORD chunk = 0;
+        DWORD want = static_cast<DWORD>(out.size() - got);
+        if (!ReadFile(f, out.data() + got, want, &chunk, nullptr) || chunk == 0) {
+            break;
+        }
+        got += chunk;
+    }
+    out.resize(got);
+    CloseHandle(f);
+    return got > 0;
+}
+
+std::wstring DecodeText(const std::vector<char>& bytes) {
+    if (bytes.size() >= 2 &&
+        static_cast<unsigned char>(bytes[0]) == 0xFF &&
+        static_cast<unsigned char>(bytes[1]) == 0xFE) {
+        return std::wstring(reinterpret_cast<const wchar_t*>(bytes.data() + 2),
+                            (bytes.size() - 2) / sizeof(wchar_t));
+    }
+
+    size_t skip = 0;
+    if (bytes.size() >= 3 &&
+        static_cast<unsigned char>(bytes[0]) == 0xEF &&
+        static_cast<unsigned char>(bytes[1]) == 0xBB &&
+        static_cast<unsigned char>(bytes[2]) == 0xBF) {
+        skip = 3;
+    }
+
+    const int count = static_cast<int>(bytes.size() - skip);
+    int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                   bytes.data() + skip, count, nullptr, 0);
+    if (need <= 0) {
+        need = MultiByteToWideChar(CP_ACP, 0, bytes.data() + skip, count, nullptr, 0);
+        if (need <= 0) {
+            return std::wstring();
+        }
+        std::wstring s(static_cast<size_t>(need), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, bytes.data() + skip, count, s.data(), need);
+        return s;
+    }
+
+    std::wstring s(static_cast<size_t>(need), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, count, s.data(), need);
+    return s;
+}
+
+void Trim(std::wstring& s) {
+    size_t b = 0;
+    while (b < s.size() && std::iswspace(s[b]) != 0) {
+        ++b;
+    }
+    size_t e = s.size();
+    while (e > b && std::iswspace(s[e - 1]) != 0) {
+        --e;
+    }
+    s = s.substr(b, e - b);
+}
+
+std::wstring Lower(const std::wstring& s) {
+    std::wstring r = s;
+    for (wchar_t& c : r) {
+        c = static_cast<wchar_t>(std::towlower(c));
+    }
+    return r;
+}
+
+// Cuts a trailing "# ..." or "// ..." comment.
+void StripComment(std::wstring& s) {
+    size_t hash = s.find(L'#');
+    size_t slash = s.find(L"//");
+    size_t cut = std::wstring::npos;
+    if (hash != std::wstring::npos) {
+        cut = hash;
+    }
+    if (slash != std::wstring::npos && (cut == std::wstring::npos || slash < cut)) {
+        cut = slash;
+    }
+    if (cut != std::wstring::npos) {
+        s = s.substr(0, cut);
+    }
+}
+
+// Splits on commas that are not nested inside parentheses.
+std::vector<std::wstring> SplitArgs(const std::wstring& s) {
+    std::vector<std::wstring> parts;
+    std::wstring cur;
+    int depth = 0;
+    for (wchar_t ch : s) {
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if (ch == L',' && depth == 0) {
+            Trim(cur);
+            parts.push_back(cur);
+            cur.clear();
+            continue;
+        }
+        cur.push_back(ch);
+    }
+    Trim(cur);
+    parts.push_back(cur);
+    return parts;
+}
+
+// "number: 1" -> name "number", value "1". False when the argument is positional.
+bool SplitNamed(const std::wstring& arg, std::wstring& name, std::wstring& value) {
+    int depth = 0;
+    for (size_t i = 0; i < arg.size(); ++i) {
+        const wchar_t ch = arg[i];
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if (ch == L':' && depth == 0) {
+            name = Lower(arg.substr(0, i));
+            Trim(name);
+            value = arg.substr(i + 1);
+            Trim(value);
+            return !name.empty();
+        }
+    }
+    return false;
+}
+
+bool ParseNumber(const std::wstring& text, double& value) {
+    if (text.empty() || std::iswspace(text[0]) != 0) {
+        return false;
+    }
+    wchar_t* end = nullptr;
+    value = std::wcstod(text.c_str(), &end);
+    if (end == text.c_str()) {
+        return false;
+    }
+    while (end && *end && std::iswspace(*end) != 0) {
+        ++end;
+    }
+    if (!end || *end != L'\0') {
+        return false;
+    }
+    return std::isfinite(value);
+}
+
+bool ParseInteger(const std::wstring& text, int& value) {
+    double v = 0.0;
+    if (!ParseNumber(text, v)) {
+        return false;
+    }
+    if (v != std::floor(v) || v < -1000000.0 || v > 1000000.0) {
+        return false;
+    }
+    value = static_cast<int>(v);
+    return true;
+}
+
+// "(200,100)" -> 200 and 100.
+bool ParsePair(const std::wstring& text, double& a, double& b) {
+    std::wstring t = text;
+    Trim(t);
+    if (t.size() < 4 || t.front() != L'(' || t.back() != L')') {
+        return false;
+    }
+    std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+    return parts.size() == 2 && ParseNumber(parts[0], a) && ParseNumber(parts[1], b);
+}
+
+std::wstring AtLine(size_t line, const std::wstring& what) {
+    return L"第 " + std::to_wstring(line) + L" 行：" + what;
+}
+
+bool ParseBool(const std::wstring& value, bool& out) {
+    std::wstring v = Lower(value);
+    if (v == L"1" || v == L"true" || v == L"yes" || v == L"on") {
+        out = true;
+        return true;
+    }
+    if (v == L"0" || v == L"false" || v == L"no" || v == L"off" || v.empty()) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool ParseUnits(const std::wstring& value, ChartUnits& out) {
+    std::wstring v = Lower(value);
+    if (v == L"ms" || v == L"millisecond" || v == L"milliseconds" || v == L"time") {
+        out = ChartUnits::Milliseconds;
+        return true;
+    }
+    if (v == L"beat" || v == L"beats" || v == L"bpm") {
+        out = ChartUnits::Beats;
+        return true;
+    }
+    return false;
+}
+
+bool ParseCoordUnits(const std::wstring& value, CoordUnits& out) {
+    std::wstring v = Lower(value);
+    if (v == L"px" || v == L"pixel" || v == L"pixels" || v == L"absolute") {
+        out = CoordUnits::Pixels;
+        return true;
+    }
+    if (v == L"percent" || v == L"ratio" || v == L"relative" || v == L"normalized") {
+        out = CoordUnits::Percent;
+        return true;
+    }
+    return false;
+}
+
+void SkipSpaces(const std::wstring& s, size_t& p) {
+    while (p < s.size() && std::iswspace(s[p]) != 0) {
+        ++p;
+    }
+}
+
+bool IsClockStart(const std::wstring& text) {
+    std::wstring low = Lower(text);
+    return low.size() >= 5 && low.compare(0, 5, L"clock") == 0;
+}
+
+// "<clock=2>" -> 2
+bool ParseClockMark(const std::wstring& inside, int& number, size_t line, std::wstring& error) {
+    std::wstring t = inside;
+    Trim(t);
+    std::wstring low = Lower(t);
+    size_t p = 0;
+    SkipSpaces(low, p);
+    if (low.size() < 5 || low.compare(0, 5, L"clock") != 0) {
+        error = AtLine(line, L"尖括号里要写 <clock=N>，N 是计时器编号");
+        return false;
+    }
+    p = 5;
+    SkipSpaces(low, p);
+    if (p >= low.size() || low[p] != L'=') {
+        error = AtLine(line, L"尖括号里要写 <clock=N>，N 是计时器编号");
+        return false;
+    }
+    ++p;
+    std::wstring num = low.substr(p);
+    Trim(num);
+    if (!ParseInteger(num, number) || number < 0 || number > 64) {
+        error = AtLine(line, L"<clock=N> 的 N 要在 0 到 64 之间");
+        return false;
+    }
+    return true;
+}
+
+// Trailing "=<group:2>" tags a statement (or the "}" that closes a block), and
+// "=<group:2, 1000, 2000>" additionally declares the group's own timeline.
+struct GroupTag {
+    int    number = 0;
+    bool   hasRange = false;
+    double start = 0.0;   // as written (time units, not yet scaled)
+    double end = 0.0;
+};
+
+// Returns true when a tag was present (and strips it from `text`).
+bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstring& error) {
+    Trim(text);
+    if (text.size() < 3 || text.back() != L'>') {
+        return false;
+    }
+    const size_t open = text.rfind(L"=<");
+    if (open == std::wstring::npos) {
+        return false;
+    }
+    std::wstring inner = text.substr(open + 2, text.size() - 1 - (open + 2));
+    Trim(inner);
+
+    std::vector<std::wstring> parts = SplitArgs(inner);
+    if (parts.empty()) {
+        error = AtLine(line, L"组标记要写成 =<group:N> 或 =<group:N, t1, t2>");
+        return true;
+    }
+
+    std::wstring name;
+    std::wstring value;
+    if (!SplitNamed(parts[0], name, value)) {
+        error = AtLine(line, L"组标记要写成 =<group:N> 或 =<group:N, t1, t2>");
+        return true;
+    }
+    if (name != L"group" && name != L"g") {
+        error = AtLine(line, L"组标记只能写 =<group:N>");
+        return true;
+    }
+    if (!ParseInteger(value, tag.number) || tag.number < 1 || tag.number > 64) {
+        error = AtLine(line, L"=<group:N> 的 N 要在 1 到 64 之间");
+        return true;
+    }
+    if (parts.size() > 1) {
+        if (parts.size() != 3) {
+            error = AtLine(line, L"组的时间区间要么不写，要么写两个时间：=<group:N, t1, t2>");
+            return true;
+        }
+        if (!ParseNumber(parts[1], tag.start) || !ParseNumber(parts[2], tag.end)) {
+            error = AtLine(line, L"=<group:N, t1, t2> 里的 t1、t2 要是数字");
+            return true;
+        }
+        if (tag.end <= tag.start) {
+            error = AtLine(line, L"组的结束时间必须大于开始时间");
+            return true;
+        }
+        tag.hasRange = true;
+    }
+    text = text.substr(0, open);
+    Trim(text);
+    return true;
+}
+
+bool IsCloseBrace(const std::wstring& text) {
+    std::wstring t = text;
+    Trim(t);
+    if (t == L"}") {
+        return true;
+    }
+    if (t.size() == 2 && t[0] == L'}' && t[1] == L';') {
+        return true;
+    }
+    return false;
+}
+
+int ParenDepth(const std::wstring& text) {
+    int depth = 0;
+    for (wchar_t ch : text) {
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')' && depth > 0) {
+            --depth;
+        }
+    }
+    return depth;
+}
+
+bool WriteBytes(const std::wstring& path, const std::wstring& text) {
+    std::string utf8;
+    const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
+                                         static_cast<int>(text.size()), nullptr, 0, nullptr,
+                                         nullptr);
+    if (need > 0) {
+        utf8.resize(static_cast<size_t>(need));
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                            utf8.data(), need, nullptr, nullptr);
+    }
+    const char bom[3] = { '\xEF', '\xBB', '\xBF' };
+
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD wrote = 0;
+    const bool ok = WriteFile(f, bom, 3, &wrote, nullptr) &&
+                    WriteFile(f, utf8.data(), static_cast<DWORD>(utf8.size()), &wrote, nullptr);
+    CloseHandle(f);
+    return ok;
+}
+
+std::wstring ErrorFilePath(const std::wstring& chartPath) {
+    size_t slash = chartPath.find_last_of(L"\\/");
+    size_t dot = chartPath.find_last_of(L'.');
+    if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash)) {
+        return chartPath.substr(0, dot) + L".error.txt";
+    }
+    return chartPath + L".error.txt";
+}
+
+// Writes "<chart>.error.txt" next to the chart: the whole point of that file is
+// that a bad chart leaves a readable report behind instead of vanishing into a
+// status bar.
+void WriteErrorFile(const std::wstring& chartPath, const std::wstring& message) {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+
+    wchar_t stamp[64] = {};
+    swprintf_s(stamp, L"%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay,
+               st.wHour, st.wMinute, st.wSecond);
+
+    std::wstring body;
+    body += L"WindowsMove 谱面诊断\r\n";
+    body += L"谱面：" + chartPath + L"\r\n";
+    body += L"时间：" + std::wstring(stamp) + L"\r\n";
+    body += L"原因：" + message + L"\r\n";
+    body += L"\r\n";
+    body += L"改好谱面后重新载入，这个文件会在解析成功时自动删掉。\r\n";
+
+    WriteBytes(ErrorFilePath(chartPath), body);
+}
+
+// ---- Bezier ---------------------------------------------------------------
+
+// De Casteljau on the control polygon: works for any number of points, so a
+// movePosition() with 2 points is a straight line and 4 points is a cubic.
+void EvaluateBezier(const std::vector<POINT>& pts, double u, double& x, double& y) {
+    std::vector<double> px;
+    std::vector<double> py;
+    px.reserve(pts.size());
+    py.reserve(pts.size());
+    for (const POINT& p : pts) {
+        px.push_back(static_cast<double>(p.x));
+        py.push_back(static_cast<double>(p.y));
+    }
+
+    const size_t n = px.size();
+    for (size_t k = 1; k < n; ++k) {
+        for (size_t i = 0; i + k < n; ++i) {
+            px[i] = px[i] + (px[i + 1] - px[i]) * u;
+            py[i] = py[i] + (py[i + 1] - py[i]) * u;
+        }
+    }
+    x = px[0];
+    y = py[0];
+}
+
+// ---- clock time ------------------------------------------------------------
+
+// ---- easing ----------------------------------------------------------------
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// inout of a symmetric pair: first half is "in" played twice as fast.
+double EaseInOut(double (*in)(double), double (*out)(double), double t) {
+    if (t < 0.5) {
+        return in(2.0 * t) * 0.5;
+    }
+    return 1.0 - out(2.0 - 2.0 * t) * 0.5;
+}
+
+double SineIn(double t)  { return 1.0 - std::cos(t * kPi * 0.5); }
+double SineOut(double t) { return std::sin(t * kPi * 0.5); }
+
+double QuadIn(double t)  { return t * t; }
+double QuadOut(double t) { const double r = 1.0 - t; return 1.0 - r * r; }
+
+double CubicIn(double t)  { return t * t * t; }
+double CubicOut(double t) { const double r = 1.0 - t; return 1.0 - r * r * r; }
+
+double QuartIn(double t)  { const double s = t * t; return s * s; }
+double QuartOut(double t) { const double r = 1.0 - t; const double s = r * r; return 1.0 - s * s; }
+
+double QuintIn(double t)  { return t * t * t * t * t; }
+double QuintOut(double t) { const double r = 1.0 - t; return 1.0 - r * r * r * r * r; }
+
+double ExpoIn(double t)  { return (t <= 0.0) ? 0.0 : std::pow(2.0, 10.0 * t - 10.0); }
+double ExpoOut(double t) { return (t >= 1.0) ? 1.0 : 1.0 - std::pow(2.0, -10.0 * t); }
+
+double CircIn(double t)  { return 1.0 - std::sqrt(std::max(0.0, 1.0 - t * t)); }
+double CircOut(double t) { const double r = t - 1.0; return std::sqrt(std::max(0.0, 1.0 - r * r)); }
+
+// back: pulls slightly backwards first, then overshoots the end.
+constexpr double kBackC1 = 1.70158;
+constexpr double kBackC3 = kBackC1 + 1.0;
+
+double BackIn(double t) {
+    return kBackC3 * t * t * t - kBackC1 * t * t;
+}
+double BackOut(double t) {
+    const double r = t - 1.0;
+    return 1.0 + kBackC3 * r * r * r + kBackC1 * r * r;
+}
+double BackInOut(double t) {
+    const double c2 = kBackC1 * 1.525;
+    if (t < 0.5) {
+        const double s = 2.0 * t;
+        return (s * s * ((c2 + 1.0) * s - c2)) * 0.5;
+    }
+    const double s = 2.0 * t - 2.0;
+    return (s * s * ((c2 + 1.0) * s + c2) + 2.0) * 0.5;
+}
+
+// elastic: springy overshoot, several wobbles at the end.
+constexpr double kElasticC4 = (2.0 * kPi) / 3.0;
+constexpr double kElasticC5 = (2.0 * kPi) / 4.5;
+
+double ElasticIn(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return -std::pow(2.0, 10.0 * t - 10.0) * std::sin((10.0 * t - 10.75) * kElasticC4);
+}
+double ElasticOut(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return std::pow(2.0, -10.0 * t) * std::sin((10.0 * t - 0.75) * kElasticC4) + 1.0;
+}
+double ElasticInOut(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    if (t < 0.5) {
+        return -(std::pow(2.0, 20.0 * t - 10.0) * std::sin((20.0 * t - 11.125) * kElasticC5)) * 0.5;
+    }
+    return (std::pow(2.0, -20.0 * t + 10.0) * std::sin((20.0 * t - 11.125) * kElasticC5)) * 0.5 + 1.0;
+}
+
+// bounce: hits the floor a few times before staying down.
+double BounceOut(double t) {
+    constexpr double n1 = 7.5625;
+    constexpr double d1 = 2.75;
+    if (t < 1.0 / d1) return n1 * t * t;
+    if (t < 2.0 / d1) {
+        const double s = t - 1.5 / d1;
+        return n1 * s * s + 0.75;
+    }
+    if (t < 2.5 / d1) {
+        const double s = t - 2.25 / d1;
+        return n1 * s * s + 0.9375;
+    }
+    const double s = t - 2.625 / d1;
+    return n1 * s * s + 0.984375;
+}
+double BounceIn(double t) { return 1.0 - BounceOut(1.0 - t); }
+double BounceInOut(double t) {
+    return (t < 0.5) ? (1.0 - BounceOut(1.0 - 2.0 * t)) * 0.5
+                     : (1.0 + BounceOut(2.0 * t - 1.0)) * 0.5;
+}
+
+} // namespace
+
+// Progress curve for a group's easing: input 0..1, output may leave 0..1 on
+// purpose (back / elastic overshoot).
+double EaseProgress(GroupMod mod, double u) {    const double t = std::clamp(u, 0.0, 1.0);
+    switch (mod) {
+    case GroupMod::SineIn:    return SineIn(t);
+    case GroupMod::SineOut:   return SineOut(t);
+    case GroupMod::SineInOut: return EaseInOut(SineIn, SineOut, t);
+    case GroupMod::QuadIn:    return QuadIn(t);
+    case GroupMod::QuadOut:   return QuadOut(t);
+    case GroupMod::QuadInOut: return EaseInOut(QuadIn, QuadOut, t);
+    case GroupMod::CubicIn:    return CubicIn(t);
+    case GroupMod::CubicOut:   return CubicOut(t);
+    case GroupMod::CubicInOut: return EaseInOut(CubicIn, CubicOut, t);
+    case GroupMod::QuartIn:    return QuartIn(t);
+    case GroupMod::QuartOut:   return QuartOut(t);
+    case GroupMod::QuartInOut: return EaseInOut(QuartIn, QuartOut, t);
+    case GroupMod::QuintIn:    return QuintIn(t);
+    case GroupMod::QuintOut:   return QuintOut(t);
+    case GroupMod::QuintInOut: return EaseInOut(QuintIn, QuintOut, t);
+    case GroupMod::ExpoIn:    return ExpoIn(t);
+    case GroupMod::ExpoOut:   return ExpoOut(t);
+    case GroupMod::ExpoInOut: return EaseInOut(ExpoIn, ExpoOut, t);
+    case GroupMod::CircIn:    return CircIn(t);
+    case GroupMod::CircOut:   return CircOut(t);
+    case GroupMod::CircInOut: return EaseInOut(CircIn, CircOut, t);
+    case GroupMod::BackIn:    return BackIn(t);
+    case GroupMod::BackOut:   return BackOut(t);
+    case GroupMod::BackInOut: return BackInOut(t);
+    case GroupMod::ElasticIn:    return ElasticIn(t);
+    case GroupMod::ElasticOut:   return ElasticOut(t);
+    case GroupMod::ElasticInOut: return ElasticInOut(t);
+    case GroupMod::BounceIn:    return BounceIn(t);
+    case GroupMod::BounceOut:   return BounceOut(t);
+    case GroupMod::BounceInOut: return BounceInOut(t);
+    case GroupMod::None:
+    default:
+        return t;
+    }
+}
+
+const char* GroupModNameText(GroupMod mod) {
+    switch (mod) {
+    case GroupMod::SineIn:    return "sine-in";
+    case GroupMod::SineOut:   return "sine-out";
+    case GroupMod::SineInOut: return "sine";
+    case GroupMod::QuadIn:    return "quad-in";
+    case GroupMod::QuadOut:   return "quad-out";
+    case GroupMod::QuadInOut: return "quad";
+    case GroupMod::CubicIn:    return "cubic-in";
+    case GroupMod::CubicOut:   return "cubic-out";
+    case GroupMod::CubicInOut: return "cubic";
+    case GroupMod::QuartIn:    return "quart-in";
+    case GroupMod::QuartOut:   return "quart-out";
+    case GroupMod::QuartInOut: return "quart";
+    case GroupMod::QuintIn:    return "quint-in";
+    case GroupMod::QuintOut:   return "quint-out";
+    case GroupMod::QuintInOut: return "quint";
+    case GroupMod::ExpoIn:    return "expo-in";
+    case GroupMod::ExpoOut:   return "expo-out";
+    case GroupMod::ExpoInOut: return "expo";
+    case GroupMod::CircIn:    return "circ-in";
+    case GroupMod::CircOut:   return "circ-out";
+    case GroupMod::CircInOut: return "circ";
+    case GroupMod::BackIn:    return "back-in";
+    case GroupMod::BackOut:   return "back-out";
+    case GroupMod::BackInOut: return "back";
+    case GroupMod::ElasticIn:    return "elastic-in";
+    case GroupMod::ElasticOut:   return "elastic-out";
+    case GroupMod::ElasticInOut: return "elastic";
+    case GroupMod::BounceIn:    return "bounce-in";
+    case GroupMod::BounceOut:   return "bounce-out";
+    case GroupMod::BounceInOut: return "bounce";
+    case GroupMod::None:
+    default:
+        return "";
+    }
+}
+
+namespace {
+
+
+// "cubic-out", "CubicOut", "cubic out" all land on the same curve.
+GroupMod ParseGroupMod(const std::wstring& raw, bool* ok) {
+    std::string key;
+    for (wchar_t ch : Lower(raw)) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9')) {
+            key.push_back(static_cast<char>(ch));
+        }
+    }
+
+    struct Entry { const char* key; GroupMod mod; };
+    static const Entry table[] = {
+        { "none",          GroupMod::None },
+        { "linear",        GroupMod::None },
+        { "ease",          GroupMod::SineInOut },
+        { "easein",        GroupMod::SineIn },
+        { "easeout",       GroupMod::SineOut },
+        { "easeinout",     GroupMod::SineInOut },
+        { "sin",           GroupMod::SineInOut },
+        { "sine",          GroupMod::SineInOut },
+        { "sinein",        GroupMod::SineIn },
+        { "sineout",       GroupMod::SineOut },
+        { "sineinout",     GroupMod::SineInOut },
+        { "quad",          GroupMod::QuadInOut },
+        { "quadratic",     GroupMod::QuadInOut },
+        { "quadin",        GroupMod::QuadIn },
+        { "quadout",       GroupMod::QuadOut },
+        { "quadinout",     GroupMod::QuadInOut },
+        { "cubic",         GroupMod::CubicInOut },
+        { "cubicin",       GroupMod::CubicIn },
+        { "cubicout",      GroupMod::CubicOut },
+        { "cubicinout",    GroupMod::CubicInOut },
+        { "quart",         GroupMod::QuartInOut },
+        { "quartic",       GroupMod::QuartInOut },
+        { "quartin",       GroupMod::QuartIn },
+        { "quartout",      GroupMod::QuartOut },
+        { "quartinout",    GroupMod::QuartInOut },
+        { "quint",         GroupMod::QuintInOut },
+        { "quintic",       GroupMod::QuintInOut },
+        { "quintin",       GroupMod::QuintIn },
+        { "quintout",      GroupMod::QuintOut },
+        { "quintinout",    GroupMod::QuintInOut },
+        { "expo",          GroupMod::ExpoInOut },
+        { "exponential",   GroupMod::ExpoInOut },
+        { "expoin",        GroupMod::ExpoIn },
+        { "expoout",       GroupMod::ExpoOut },
+        { "expoinout",     GroupMod::ExpoInOut },
+        { "circ",          GroupMod::CircInOut },
+        { "circle",        GroupMod::CircInOut },
+        { "circin",        GroupMod::CircIn },
+        { "circout",       GroupMod::CircOut },
+        { "circinout",     GroupMod::CircInOut },
+        { "back",          GroupMod::BackInOut },
+        { "backin",        GroupMod::BackIn },
+        { "backout",       GroupMod::BackOut },
+        { "backinout",     GroupMod::BackInOut },
+        { "elastic",       GroupMod::ElasticInOut },
+        { "elasticin",     GroupMod::ElasticIn },
+        { "elasticout",    GroupMod::ElasticOut },
+        { "elasticinout",  GroupMod::ElasticInOut },
+        { "bounce",        GroupMod::BounceInOut },
+        { "bouncein",      GroupMod::BounceIn },
+        { "bounceout",     GroupMod::BounceOut },
+        { "bounceinout",   GroupMod::BounceInOut },
+    };
+
+    for (const Entry& e : table) {
+        if (key == e.key) {
+            *ok = true;
+            return e.mod;
+        }
+    }
+    *ok = false;
+    return GroupMod::None;
+}
+
+} // namespace
+
+// bpm of a clock at master time t, following its bpm ramps.
+double ClockBpmAt(const Clock& c, double t) {
+    double bpm = c.bpm;
+    for (const ParamSegment& p : c.params) {
+        if (t <= p.startMs) {
+            break;
+        }
+        if (t >= p.endMs) {
+            bpm = p.to;
+            continue;
+        }
+        const double u = (t - p.startMs) / (p.endMs - p.startMs);
+        bpm = p.from + (p.to - p.from) * u;
+    }
+    return bpm;
+}
+
+// Local time of a clock at master time t: the clock runs at bpm / reference bpm,
+// so a clock with a higher bpm plays its statements faster. On beat charts the
+// reference is the master bpm; on ms charts (where the master has no bpm) the
+// reference is the clock's own declared bpm, so bpm ramps still mean something.
+double ClockLocalMs(const Clock& c, double t, double masterBpm) {    if (t <= c.startMs) {
+        return 0.0;
+    }
+    const double reference = (masterBpm > 0.0) ? masterBpm : c.bpm;
+    if (reference <= 0.0) {
+        return t - c.startMs;
+    }
+
+    std::vector<double> breakpoints;
+    breakpoints.push_back(c.startMs);
+    breakpoints.push_back(t);
+    for (const ParamSegment& p : c.params) {
+        if (p.startMs > c.startMs && p.startMs < t) {
+            breakpoints.push_back(p.startMs);
+        }
+        if (p.endMs > c.startMs && p.endMs < t) {
+            breakpoints.push_back(p.endMs);
+        }
+    }
+    std::sort(breakpoints.begin(), breakpoints.end());
+
+    double local = 0.0;
+    for (size_t i = 1; i < breakpoints.size(); ++i) {
+        const double a = breakpoints[i - 1];
+        const double b = breakpoints[i];
+        if (b <= a) {
+            continue;
+        }
+        // bpm varies linearly, so the rate integral over the piece is a trapezoid.
+        local += 0.5 * (ClockBpmAt(c, a) + ClockBpmAt(c, b)) * (b - a);
+    }
+    return local / reference;
+}
+
+// Inverse of ClockLocalMs: the master time at which this clock reports `localMs`.
+// A clock's local time only grows (bpm > 0), so bisection is enough.
+double ClockMasterAt(const Clock& c, double localMs, double masterBpm) {
+    if (localMs <= 0.0) {
+        return c.startMs;
+    }
+    if (ClockLocalMs(c, c.endMs, masterBpm) <= localMs) {
+        return c.endMs;
+    }
+    double lo = c.startMs;
+    double hi = c.endMs;
+    for (int i = 0; i < 40; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        if (ClockLocalMs(c, mid, masterBpm) < localMs) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0.5 * (lo + hi);
+}
+
+} // namespace
+
+const char* GroupModName(GroupMod mod) {
+    return GroupModNameText(mod);
+}
+
+const wchar_t* UnitsName(ChartUnits units) {
+    return units == ChartUnits::Beats ? L"beat" : L"ms";
+}
+
+const wchar_t* CoordUnitsName(CoordUnits units) {
+    return units == CoordUnits::Percent ? L"percent" : L"px";
+}
+
+bool Chart::Empty() const {
+    for (const Clock& c : clocks) {
+        if (!c.moves.empty() || !c.sizes.empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+size_t Chart::MoveCount() const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        n += c.moves.size();
+    }
+    return n;
+}
+
+size_t Chart::SizeCount() const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        n += c.sizes.size();
+    }
+    return n;
+}
+
+size_t Chart::GroupMemberCount(int group) const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        for (const MoveSegment& m : c.moves) {
+            if (m.group == group) {
+                ++n;
+            }
+        }
+        for (const SizeSegment& s : c.sizes) {
+            if (s.group == group) {
+                ++n;
+            }
+        }
+    }
+    return n;
+}
+
+const Group* Chart::FindGroup(int number) const {
+    for (const Group& g : groups) {
+        if (g.number == number) {
+            return &g;
+        }
+    }
+    return nullptr;
+}
+
+namespace {
+
+struct Call {
+    size_t       line = 0;
+    int          clockNumber = 0;
+    int          group = 0;     // =<group:N>, 0 = none
+    GroupTag     tag;           // the full tag, including an optional group range
+    std::wstring name;    // as written
+    std::wstring args;
+};
+
+struct Tangent {
+    size_t   line = 0;
+    int      number = 0;
+    GroupMod mod = GroupMod::None;
+};
+
+bool FindClock(Chart& chart, int number, Clock** out) {
+    for (Clock& c : chart.clocks) {
+        if (c.number == number) {
+            *out = &c;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+// A chart is: `Key:Value` header lines, addClock(...) declarations, adjustClock(...)
+// ramps, and movePosition / controlSize calls. A call is attached to the master
+// clock unless preceded by <clock=N>, which scopes the next statement, or by
+// <clock=N>{ ... }, which scopes a group.
+bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error) {
+    chart = Chart{};
+    error.clear();
+
+    if (text.empty()) {
+        error = L"谱面是空的";
+        return false;
+    }
+
+    // Pass 1: split into lines, drop comments and blanks.
+    std::vector<RawLine> lines;
+    size_t lineNo = 0;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find(L'\n', pos);
+        std::wstring raw = text.substr(pos, (nl == std::wstring::npos)
+                                                 ? std::wstring::npos
+                                                 : nl - pos);
+        pos = (nl == std::wstring::npos) ? text.size() + 1 : nl + 1;
+        ++lineNo;
+
+        if (!raw.empty() && raw.back() == L'\r') {
+            raw.pop_back();
+        }
+        StripComment(raw);
+        Trim(raw);
+        if (raw.empty()) {
+            continue;
+        }
+        lines.push_back(RawLine{ lineNo, raw });
+    }
+
+    // Pass 2: header directives first, so time units and coordinates are known
+    // before any call is converted.
+    struct Header {
+        bool         seen = false;
+        size_t       line = 0;
+        std::wstring value;
+    };
+    Header hTarget, hOffset, hUnits, hCoords, hBpm, hLoop, hDuration;
+
+    enum class ItemKind { Statement, Marker, OpenGroup, CloseGroup };
+    struct Item {
+        ItemKind     kind = ItemKind::Statement;
+        size_t       line = 0;
+        int          clock = 0;
+        GroupTag     tag;           // =<group:N> written on this item
+        std::wstring text;
+    };
+
+    std::vector<Item> items;
+    for (const RawLine& line : lines) {
+        std::wstring t = line.text;
+        GroupTag tag;
+        const bool hasTag = TakeGroupSuffix(t, tag, line.number, error);
+        if (hasTag && !error.empty()) {
+            return false;
+        }
+
+        if (IsCloseBrace(t)) {
+            items.push_back(Item{ ItemKind::CloseGroup, line.number, 0,
+                                  hasTag ? tag : GroupTag{}, L"" });
+            continue;
+        }
+        if (t.empty()) {
+            error = AtLine(line.number, L"只有一个组标记，前面没有语句");
+            return false;
+        }
+        if (t.front() == L'<') {
+            size_t gt = t.find(L'>');
+            if (gt == std::wstring::npos) {
+                error = AtLine(line.number, L"“<”没有对应的“>”");
+                return false;
+            }
+            int number = 0;
+            if (!ParseClockMark(t.substr(1, gt - 1), number, line.number, error)) {
+                return false;
+            }
+            std::wstring rest = t.substr(gt + 1);
+            Trim(rest);
+            if (rest.empty()) {
+                items.push_back(Item{ ItemKind::Marker, line.number, number, GroupTag{}, L"" });
+            } else if (rest == L"{") {
+                if (hasTag) {
+                    error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=<group:2>");
+                    return false;
+                }
+                items.push_back(Item{ ItemKind::OpenGroup, line.number, number,
+                                      GroupTag{}, L"" });
+            } else if (IsCloseBrace(rest)) {
+                error = AtLine(line.number, L"<clock=N> 后面不要直接写“}”");
+                return false;
+            } else {
+                items.push_back(Item{ ItemKind::Marker, line.number, number, GroupTag{}, L"" });
+                items.push_back(Item{ ItemKind::Statement, line.number, 0,
+                                      hasTag ? tag : GroupTag{}, rest });
+            }
+            continue;
+        }
+        items.push_back(Item{ ItemKind::Statement, line.number, 0,
+                              hasTag ? tag : GroupTag{}, t });
+    }
+
+    std::vector<Call> calls;
+
+    struct OpenBlock {
+        int    clock = 0;
+        size_t firstCall = 0;
+    };
+    std::vector<OpenBlock> blocks;
+    int pending = -1;   // clock of the next single statement
+
+    for (size_t i = 0; i < items.size(); ++i) {
+        Item& item = items[i];
+        if (item.kind == ItemKind::Marker) {
+            pending = item.clock;
+            continue;
+        }
+        if (item.kind == ItemKind::OpenGroup) {
+            if (!blocks.empty()) {
+                error = AtLine(item.line, L"块不能嵌套，先写“}”关掉上一个");
+                return false;
+            }
+            blocks.push_back(OpenBlock{ item.clock, calls.size() });
+            continue;
+        }
+        if (item.kind == ItemKind::CloseGroup) {
+            if (blocks.empty()) {
+                error = AtLine(item.line, L"多了一个“}”，前面没有开块的语句");
+                return false;
+            }
+            if (item.tag.number != 0) {
+                // Tag the whole block: every statement inside joins that group
+                // unless it was tagged on its own line.
+                for (size_t k = blocks.back().firstCall; k < calls.size(); ++k) {
+                    if (calls[k].tag.number == 0) {
+                        calls[k].tag = item.tag;
+                        calls[k].group = item.tag.number;
+                    }
+                }
+            }
+            blocks.pop_back();
+            continue;
+        }
+
+        const int clockNumber = (pending >= 0) ? pending : (blocks.empty() ? 0 : blocks.back().clock);
+        pending = -1;
+
+        std::wstring statement = item.text;
+        const size_t firstLine = item.line;
+
+        // A call may continue on the following lines until its parenthesis closes.
+        while (ParenDepth(statement) > 0) {
+            ++i;
+            if (i >= items.size()) {
+                error = AtLine(firstLine, L"括号没有闭合的“)”");
+                return false;
+            }
+            if (items[i].kind != ItemKind::Statement) {
+                error = AtLine(firstLine, L"括号没有闭合的“)”");
+                return false;
+            }
+            statement += L" ";
+            statement += items[i].text;
+        }
+
+        size_t open = statement.find(L'(');
+        if (open == std::wstring::npos) {
+            if (clockNumber != 0) {
+                error = AtLine(firstLine, L"指令（Key:Value）只能写在顶层，不能挂在 <clock=N> 上");
+                return false;
+            }
+            size_t colon = statement.find(L':');
+            if (colon == std::wstring::npos) {
+                error = AtLine(firstLine,
+                               L"无法识别，指令要写成 Key:Value，动作要写成 movePosition(...)");
+                return false;
+            }
+            std::wstring key = Lower(statement.substr(0, colon));
+            Trim(key);
+            std::wstring value = statement.substr(colon + 1);
+            Trim(value);
+
+            Header* dest = nullptr;
+            if (key == L"target" || key == L"title" || key == L"window") {
+                dest = &hTarget;
+            } else if (key == L"audiooffset" || key == L"offset" || key == L"delay") {
+                dest = &hOffset;
+            } else if (key == L"units" || key == L"unit") {
+                dest = &hUnits;
+            } else if (key == L"coordunits" || key == L"coords" || key == L"coord" ||
+                       key == L"coordinateunits") {
+                dest = &hCoords;
+            } else if (key == L"bpm") {
+                dest = &hBpm;
+            } else if (key == L"loop") {
+                dest = &hLoop;
+            } else if (key == L"duration" || key == L"length") {
+                dest = &hDuration;
+            } else {
+                error = AtLine(firstLine, L"不认识的指令 “" + key + L"”");
+                return false;
+            }
+            dest->seen = true;
+            dest->line = firstLine;
+            dest->value = value;
+            continue;
+        }
+
+        std::wstring rawName = statement.substr(0, open);
+        Trim(rawName);
+        if (rawName.empty()) {
+            error = AtLine(firstLine, L"“(...)” 前面缺少函数名");
+            return false;
+        }
+        std::wstring args = statement.substr(open + 1);
+        if (!args.empty() && args.back() == L')') {
+            args.pop_back();
+        }
+        calls.push_back(Call{ firstLine, clockNumber, item.tag.number, item.tag, rawName, args });
+    }
+
+    if (!blocks.empty()) {
+        error = L"<clock=N>{ 的块没有闭合的“}”";
+        return false;
+    }
+
+    // Operation groups: every number mentioned, in the order the file mentions it.
+    for (const Call& call : calls) {
+        if (call.group != 0) {
+            Group* existing = nullptr;
+            for (Group& g : chart.groups) {
+                if (g.number == call.group) {
+                    existing = &g;
+                    break;
+                }
+            }
+            if (!existing) {
+                Group g{};
+                g.number = call.group;
+                g.line = call.line;
+                if (call.tag.hasRange) {
+                    g.hasRange = true;
+                    g.startMs = call.tag.start;   // scaled once Units is known
+                    g.endMs = call.tag.end;
+                }
+                chart.groups.push_back(g);
+            } else if (call.tag.hasRange) {
+                if (existing->hasRange &&
+                    (existing->startMs != call.tag.start || existing->endMs != call.tag.end)) {
+                    error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
+                                               L" 的时间区间和前面写的不一样（前一次在第 " +
+                                               std::to_wstring(existing->line) + L" 行）");
+                    return false;
+                }
+                existing->hasRange = true;
+                existing->startMs = call.tag.start;
+                existing->endMs = call.tag.end;
+            }
+        }
+    }
+
+    // Headers.
+    if (hTarget.seen) {
+        chart.targetTitle = hTarget.value;
+    }
+    if (hOffset.seen) {
+        double v = 0.0;
+        if (!ParseNumber(hOffset.value, v) || v < 0.0 || v > 600000.0) {
+            error = AtLine(hOffset.line, L"AudioOffset 需要 0 到 600000 之间的毫秒数");
+            return false;
+        }
+        chart.audioOffsetMs = v;
+    }
+    if (hUnits.seen) {
+        if (!ParseUnits(hUnits.value, chart.units)) {
+            error = AtLine(hUnits.line, L"Units 只能是 ms / beat");
+            return false;
+        }
+    }
+    if (hCoords.seen) {
+        if (!ParseCoordUnits(hCoords.value, chart.coords)) {
+            error = AtLine(hCoords.line, L"CoordUnits 只能是 px / percent");
+            return false;
+        }
+    }
+    if (hBpm.seen) {
+        double v = 0.0;
+        if (!ParseNumber(hBpm.value, v) || v <= 0.0 || v > 1000.0) {
+            error = AtLine(hBpm.line, L"BPM 需要 0 到 1000 之间的正数");
+            return false;
+        }
+        chart.bpm = v;
+    }
+    if (hLoop.seen) {
+        if (!ParseBool(hLoop.value, chart.loop)) {
+            error = AtLine(hLoop.line, L"Loop 只能是 0 或 1");
+            return false;
+        }
+    }
+
+    double declaredDuration = -1.0;
+    if (hDuration.seen) {
+        double v = 0.0;
+        if (!ParseNumber(hDuration.value, v) || v < 0.0) {
+            error = AtLine(hDuration.line, L"Duration 需要非负数字");
+            return false;
+        }
+        declaredDuration = v;
+    }
+
+    if (chart.units == ChartUnits::Beats && chart.bpm <= 0.0) {
+        error = L"Units 是 beat 时必须同时给出 BPM:xxx";
+        return false;
+    }
+
+    const double timeScale = (chart.units == ChartUnits::Beats)
+                                 ? kMsPerMinute / chart.bpm
+                                 : 1.0;
+
+    // Group ranges were collected as written; now that the unit is known, put
+    // them on the master timeline.
+    for (Group& g : chart.groups) {
+        if (g.hasRange) {
+            g.startMs *= timeScale;
+            g.endMs *= timeScale;
+        }
+    }
+    RECT vs{};
+    if (chart.coords == CoordUnits::Percent) {
+        vs = VirtualScreenBounds();
+    }
+    const double vw = static_cast<double>(vs.right - vs.left);
+    const double vh = static_cast<double>(vs.bottom - vs.top);
+
+    auto toX = [&](double v) -> double {
+        return (chart.coords == CoordUnits::Percent) ? static_cast<double>(vs.left) + v * vw : v;
+    };
+    auto toY = [&](double v) -> double {
+        return (chart.coords == CoordUnits::Percent) ? static_cast<double>(vs.top) + v * vh : v;
+    };
+    auto toW = [&](double v) -> int {
+        return static_cast<int>(std::llround((chart.coords == CoordUnits::Percent) ? v * vw : v));
+    };
+    auto toH = [&](double v) -> int {
+        return static_cast<int>(std::llround((chart.coords == CoordUnits::Percent) ? v * vh : v));
+    };
+
+    // The master clock always exists; it is clock number 0.
+    Clock master{};
+    master.number = 0;
+    master.startMs = 0.0;
+    master.bpm = chart.bpm;
+    chart.clocks.push_back(master);
+
+    // addClock first: it defines the clocks the rest of the file may use.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addclock" && fn != L"add_clock" && fn != L"add") {
+            continue;
+        }
+        if (call.clockNumber != 0) {
+            error = AtLine(call.line, L"addClock 只能写在顶层，不能挂在 <clock=N> 上");
+            return false;
+        }
+
+        int number = -1;
+        bool hasNumber = false;
+        double start = 0.0;
+        double life = -1.0;
+        double bpm = chart.bpm;
+        bool hasBpm = false;
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addClock 的参数要写成 name: value，例如 addClock(number: 1, start: 300)");
+                return false;
+            }
+            if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
+                if (!ParseInteger(value, number)) {
+                    error = AtLine(call.line, L"addClock 的 number 要是整数");
+                    return false;
+                }
+                hasNumber = true;
+            } else if (name == L"start" || name == L"begin" || name == L"from") {
+                if (!ParseNumber(value, start) || start < 0.0) {
+                    error = AtLine(call.line, L"addClock 的 start 要是不小于 0 的数字");
+                    return false;
+                }
+            } else if (name == L"duration" || name == L"life" || name == L"length") {
+                if (!ParseNumber(value, life) || life <= 0.0) {
+                    error = AtLine(call.line, L"addClock 的 duration 要是大于 0 的数字");
+                    return false;
+                }
+            } else if (name == L"bpm" || name == L"speed") {
+                if (!ParseNumber(value, bpm) || bpm <= 0.0 || bpm > 1000.0) {
+                    error = AtLine(call.line, L"addClock 的 bpm 要在 0 到 1000 之间");
+                    return false;
+                }
+                hasBpm = true;
+            } else {
+                error = AtLine(call.line, L"addClock 不认识参数 “" + name + L"”（可用 number / start / duration / bpm）");
+                return false;
+            }
+        }
+
+        if (!hasNumber) {
+            error = AtLine(call.line, L"addClock 必须给出 number: N");
+            return false;
+        }
+        if (number == 0) {
+            error = AtLine(call.line, L"0 是主计时器，不能再用 addClock 定义");
+            return false;
+        }
+        if (number < 1 || number > 64) {
+            error = AtLine(call.line, L"addClock 的 number 要在 1 到 64 之间");
+            return false;
+        }
+        for (const Clock& c : chart.clocks) {
+            if (c.number == number) {
+                error = AtLine(call.line, L"clock=" + std::to_wstring(number) + L" 已经用 addClock 定义过了");
+                return false;
+            }
+        }
+
+        Clock clock{};
+        clock.number = number;
+        clock.line = call.line;
+        clock.startMs = start * timeScale;
+        clock.lifeMs = (life < 0.0) ? -1.0 : life * timeScale;
+        clock.bpm = hasBpm ? bpm : chart.bpm;
+        chart.clocks.push_back(clock);
+    }
+
+    // Then the statements themselves.
+    std::vector<Tangent> tangents;
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn == L"addclock" || fn == L"add_clock" || fn == L"add") {
+            if (call.group != 0) {
+                error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
+                return false;
+            }
+            continue;
+        }
+
+        // tangent(group: N, mod: sine) only changes how an existing group plays,
+        // so it is collected here and applied once every group is known.
+        if (fn == L"tangent") {
+            if (call.clockNumber != 0) {
+                error = AtLine(call.line, L"tangent 只能写在顶层，它调的是整组动作");
+                return false;
+            }
+            if (call.group != 0) {
+                error = AtLine(call.line, L"tangent 自己不能再带 =<group:N>");
+                return false;
+            }
+
+            int number = -1;
+            bool hasNumber = false;
+            bool hasMod = false;
+            GroupMod mod = GroupMod::None;
+
+            for (const std::wstring& arg : SplitArgs(call.args)) {
+                if (arg.empty()) {
+                    continue;
+                }
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    error = AtLine(call.line, L"tangent 的参数要写成 group: N, mod: sine");
+                    return false;
+                }
+                if (name == L"group" || name == L"g" || name == L"number" || name == L"num") {
+                    if (!ParseInteger(value, number) || number < 1 || number > 64) {
+                        error = AtLine(call.line, L"tangent 的 group 要是 1 到 64 的整数");
+                        return false;
+                    }
+                    hasNumber = true;
+                } else if (name == L"mod" || name == L"mode" || name == L"ease") {
+                    bool known = false;
+                    GroupMod parsed = ParseGroupMod(value, &known);
+                    if (!known) {
+                        std::wstring msg = L"不认识的缓动 “";
+                        std::wstring given = value;
+                        Trim(given);
+                        msg += given;
+                        msg += L"”：可用的有 sine / quad / cubic / quart / quint / expo / circ / "
+                               L"back / elastic / bounce（各可加 -in / -out），以及 linear";
+                        error = AtLine(call.line, msg);
+                        return false;
+                    }
+                    mod = parsed;
+                    hasMod = true;
+                } else {
+                    error = AtLine(call.line, L"tangent 不支持参数 “" + name + L"”（目前只有 group / mod）");
+                    return false;
+                }
+            }
+
+            if (!hasNumber || !hasMod) {
+                error = AtLine(call.line, L"tangent 需要写成 tangent(group: N, mod: sine)");
+                return false;
+            }
+            tangents.push_back(Tangent{ call.line, number, mod });
+            continue;
+        }
+
+        Clock* clock = nullptr;
+        if (!FindClock(chart, call.clockNumber, &clock)) {
+            error = AtLine(call.line, L"<clock=" + std::to_wstring(call.clockNumber) +
+                                          L"> 指向的计时器还没用 addClock 定义");
+            return false;
+        }
+
+        std::vector<std::wstring> parts = SplitArgs(call.args);
+        if (parts.size() == 1 && parts[0].empty()) {
+            parts.clear();
+        }
+
+        if (fn == L"moveposition" || fn == L"move") {
+            std::vector<double> v;
+            for (const std::wstring& part : parts) {
+                double n = 0.0;
+                if (!ParseNumber(part, n)) {
+                    error = AtLine(call.line, L"“" + part + L"” 不是数字");
+                    return false;
+                }
+                v.push_back(n);
+            }
+            if (v.size() < 6 || (v.size() - 2) % 2 != 0) {
+                error = AtLine(call.line, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");
+                return false;
+            }
+            MoveSegment seg{};
+            seg.line = call.line;
+            seg.group = call.group;
+            seg.startMs = v[0] * timeScale;
+            seg.endMs = v[1] * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"movePosition 的结束时间必须大于开始时间");
+                return false;
+            }
+            for (size_t i = 2; i + 1 < v.size(); i += 2) {
+                POINT p{};
+                p.x = static_cast<LONG>(std::llround(toX(v[i])));
+                p.y = static_cast<LONG>(std::llround(toY(v[i + 1])));
+                if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
+                    error = AtLine(call.line, L"坐标超出允许范围");
+                    return false;
+                }
+                seg.points.push_back(p);
+            }
+            clock->moves.push_back(std::move(seg));
+        } else if (fn == L"controlsize" || fn == L"size") {
+            std::vector<double> v;
+            for (const std::wstring& part : parts) {
+                double n = 0.0;
+                if (!ParseNumber(part, n)) {
+                    error = AtLine(call.line, L"“" + part + L"” 不是数字");
+                    return false;
+                }
+                v.push_back(n);
+            }
+            if (v.size() != 6) {
+                error = AtLine(call.line, L"controlSize 需要写成 controlSize(t1, t2, w0, h0, w1, h1)，宽高固定两组");
+                return false;
+            }
+            SizeSegment seg{};
+            seg.line = call.line;
+            seg.group = call.group;
+            seg.startMs = v[0] * timeScale;
+            seg.endMs = v[1] * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"controlSize 的结束时间必须大于开始时间");
+                return false;
+            }
+            seg.from.cx = toW(v[2]);
+            seg.from.cy = toH(v[3]);
+            seg.to.cx = toW(v[4]);
+            seg.to.cy = toH(v[5]);
+            if (seg.from.cx <= 0 || seg.from.cy <= 0 || seg.to.cx <= 0 || seg.to.cy <= 0 ||
+                seg.from.cx > 20000 || seg.from.cy > 20000 || seg.to.cx > 20000 ||
+                seg.to.cy > 20000) {
+                error = AtLine(call.line, L"宽高需要大于 0 且不超过 20000");
+                return false;
+            }
+            clock->sizes.push_back(std::move(seg));
+        } else if (fn == L"adjustclock" || fn == L"adjust") {
+            if (call.group != 0) {
+                error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
+                return false;
+            }
+            if (call.clockNumber != 0) {
+                error = AtLine(call.line, L"adjustClock 只能写在顶层，它调的是别的计时器");
+                return false;
+            }
+
+            double t1 = 0.0;
+            double t2 = 0.0;
+            int number = -1;
+            bool hasNumber = false;
+            double fromBpm = 0.0;
+            double toBpm = 0.0;
+            bool hasBpm = false;
+            size_t positional = 0;
+
+            for (const std::wstring& arg : parts) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!ParseNumber(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是数字");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        t1 = n;
+                    } else if (positional == 1) {
+                        t2 = n;
+                    } else {
+                        error = AtLine(call.line, L"adjustClock 前两个参数是时间，之后要写成 name: value");
+                        return false;
+                    }
+                    ++positional;
+                    continue;
+                }
+                if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
+                    if (!ParseInteger(value, number)) {
+                        error = AtLine(call.line, L"adjustClock 的 number 要是整数");
+                        return false;
+                    }
+                    hasNumber = true;
+                } else if (name == L"bpm" || name == L"speed") {
+                    if (!ParsePair(value, fromBpm, toBpm) || fromBpm <= 0.0 || toBpm <= 0.0) {
+                        error = AtLine(call.line, L"adjustClock 的 bpm 要写成 bpm: (初值, 末值)，两个都要大于 0");
+                        return false;
+                    }
+                    hasBpm = true;
+                } else if (name == L"start" || name == L"begin" || name == L"from" ||
+                           name == L"duration" || name == L"life" || name == L"length") {
+                    error = AtLine(call.line, L"adjustClock 不能改 “" + name +
+                                                  L"”：存在时长和起始时间是计时器的身份，不该随时间变");
+                    return false;
+                } else {
+                    error = AtLine(call.line, L"adjustClock 不支持参数 “" + name + L"”（目前只有 bpm）");
+                    return false;
+                }
+            }
+
+            if (positional < 2) {
+                error = AtLine(call.line, L"adjustClock 需要写成 adjustClock(t1, t2, number: N, bpm: (初值, 末值))");
+                return false;
+            }
+            if (!hasNumber) {
+                error = AtLine(call.line, L"adjustClock 必须指明 number: N");
+                return false;
+            }
+            if (number == 0) {
+                error = AtLine(call.line, L"主计时器是基准，参数不可修改（adjustClock 不能改 clock=0）");
+                return false;
+            }
+            if (!hasBpm) {
+                error = AtLine(call.line, L"adjustClock 目前只能调整 bpm，请写 bpm: (初值, 末值)");
+                return false;
+            }
+
+            Clock* target = nullptr;
+            if (!FindClock(chart, number, &target)) {
+                error = AtLine(call.line, L"adjustClock 找不到 clock=" + std::to_wstring(number) +
+                                              L"，先用 addClock 定义它");
+                return false;
+            }
+
+            ParamSegment seg{};
+            seg.line = call.line;
+            seg.startMs = t1 * timeScale;
+            seg.endMs = t2 * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"adjustClock 的结束时间必须大于开始时间");
+                return false;
+            }
+            seg.from = fromBpm;
+            seg.to = toBpm;
+
+            for (const ParamSegment& p : target->params) {
+                if (seg.startMs < p.endMs && seg.endMs > p.startMs) {
+                    error = AtLine(call.line, L"adjustClock 对同一个计时器的时间段重叠了");
+                    return false;
+                }
+            }
+            target->params.push_back(seg);
+        } else {
+            error = AtLine(call.line, L"不认识的函数 “" + call.name + L"”");
+            return false;
+        }
+    }
+
+    if (chart.Empty()) {
+        error = L"谱面里没有任何 movePosition / controlSize";
+        return false;
+    }
+    for (const Tangent& t : tangents) {
+        Group* group = nullptr;
+        for (Group& g : chart.groups) {
+            if (g.number == t.number) {
+                group = &g;
+                break;
+            }
+        }
+        if (!group) {
+            error = AtLine(t.line, L"tangent 找不到操作组 " + std::to_wstring(t.number) +
+                                       L"，先给语句打上 =<group:" + std::to_wstring(t.number) + L">");
+            return false;
+        }
+        if (group->mod != GroupMod::None) {
+            error = AtLine(t.line, L"操作组 " + std::to_wstring(t.number) + L" 的动画效果已经调整过了");
+            return false;
+        }
+        group->mod = t.mod;
+    }
+
+    auto byStart = [](const auto& a, const auto& b) { return a.startMs < b.startMs; };
+
+    // Overall length comes from the master clock only.
+    double masterMs = 0.0;
+    for (const MoveSegment& m : chart.clocks[0].moves) {
+        masterMs = std::max(masterMs, m.endMs);
+    }
+    for (const SizeSegment& s : chart.clocks[0].sizes) {
+        masterMs = std::max(masterMs, s.endMs);
+    }
+    if (declaredDuration > masterMs) {
+        masterMs = declaredDuration;
+    }
+    if (masterMs <= 0.0) {
+        error = L"主计时器（clock=0）里没有动作，请用 Duration: 声明总时长";
+        return false;
+    }
+    chart.durationMs = masterMs;
+    chart.clocks[0].endMs = masterMs;
+
+    for (size_t ci = 1; ci < chart.clocks.size(); ++ci) {
+        Clock& c = chart.clocks[ci];
+        std::stable_sort(c.moves.begin(), c.moves.end(), byStart);
+        std::stable_sort(c.sizes.begin(), c.sizes.end(), byStart);
+        std::stable_sort(c.params.begin(), c.params.end(),
+                         [](const ParamSegment& a, const ParamSegment& b) {
+                             return a.startMs < b.startMs;
+                         });
+
+        for (size_t i = 1; i < c.moves.size(); ++i) {
+            if (c.moves[i].startMs < c.moves[i - 1].endMs) {
+                error = AtLine(c.moves[i].line, L"movePosition 的时间段和前一段重叠了");
+                return false;
+            }
+        }
+        for (size_t i = 1; i < c.sizes.size(); ++i) {
+            if (c.sizes[i].startMs < c.sizes[i - 1].endMs) {
+                error = AtLine(c.sizes[i].line, L"controlSize 的时间段和前一段重叠了");
+                return false;
+            }
+        }
+
+        c.endMs = (c.lifeMs >= 0.0) ? (c.startMs + c.lifeMs) : chart.durationMs;
+        if (c.startMs >= chart.durationMs) {
+            error = L"clock=" + std::to_wstring(c.number) + L" 的起始时间 " +
+                    std::to_wstring(static_cast<long long>(c.startMs)) +
+                    L" ms 已经超出主计时器时长 " +
+                    std::to_wstring(static_cast<long long>(chart.durationMs)) + L" ms";
+            return false;
+        }
+        if (c.endMs > chart.durationMs) {
+            c.endMs = chart.durationMs;
+        }
+        if (c.endMs <= c.startMs) {
+            error = L"clock=" + std::to_wstring(c.number) + L" 的存在时长为 0，什么也播不了";
+            return false;
+        }
+    }
+
+    // Master's tracks need sorting too, and the same overlap rule applies.
+    std::stable_sort(chart.clocks[0].moves.begin(), chart.clocks[0].moves.end(), byStart);
+    std::stable_sort(chart.clocks[0].sizes.begin(), chart.clocks[0].sizes.end(), byStart);
+    for (size_t i = 1; i < chart.clocks[0].moves.size(); ++i) {
+        if (chart.clocks[0].moves[i].startMs < chart.clocks[0].moves[i - 1].endMs) {
+            error = AtLine(chart.clocks[0].moves[i].line, L"movePosition 的时间段和前一段重叠了");
+            return false;
+        }
+    }
+    for (size_t i = 1; i < chart.clocks[0].sizes.size(); ++i) {
+        if (chart.clocks[0].sizes[i].startMs < chart.clocks[0].sizes[i - 1].endMs) {
+            error = AtLine(chart.clocks[0].sizes[i].line, L"controlSize 的时间段和前一段重叠了");
+            return false;
+        }
+    }
+
+    // Every statement also needs its span on the master timeline: that is what a
+    // group range (and the automatic group range) is measured in.
+    for (Clock& c : chart.clocks) {
+        for (MoveSegment& m : c.moves) {
+            m.masterStartMs = ClockMasterAt(c, m.startMs, chart.bpm);
+            m.masterEndMs = ClockMasterAt(c, m.endMs, chart.bpm);
+        }
+        for (SizeSegment& s : c.sizes) {
+            s.masterStartMs = ClockMasterAt(c, s.startMs, chart.bpm);
+            s.masterEndMs = ClockMasterAt(c, s.endMs, chart.bpm);
+        }
+    }
+
+    // A group without an explicit range spans the union of its members.
+    for (Group& g : chart.groups) {
+        if (g.hasRange) {
+            continue;
+        }
+        double lo = 0.0;
+        double hi = 0.0;
+        bool any = false;
+        for (const Clock& c : chart.clocks) {
+            for (const MoveSegment& m : c.moves) {
+                if (m.group != g.number) {
+                    continue;
+                }
+                lo = any ? std::min(lo, m.masterStartMs) : m.masterStartMs;
+                hi = any ? std::max(hi, m.masterEndMs) : m.masterEndMs;
+                any = true;
+            }
+            for (const SizeSegment& s : c.sizes) {
+                if (s.group != g.number) {
+                    continue;
+                }
+                lo = any ? std::min(lo, s.masterStartMs) : s.masterStartMs;
+                hi = any ? std::max(hi, s.masterEndMs) : s.masterEndMs;
+                any = true;
+            }
+        }
+        if (!any) {
+            error = AtLine(g.line, L"操作组 " + std::to_wstring(g.number) + L" 没有任何语句");
+            return false;
+        }
+        g.hasRange = true;
+        g.startMs = lo;
+        g.endMs = (hi > lo) ? hi : (lo + 1.0);
+    }
+
+    return true;
+}
+
+bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) {
+    std::vector<char> bytes;
+    if (!ReadAllBytes(path, bytes, error)) {
+        WriteErrorFile(path, error);
+        return false;
+    }
+    const std::wstring text = DecodeText(bytes);
+    if (text.empty()) {
+        error = L"文件内容无法按 UTF-8 或本地编码解码";
+        WriteErrorFile(path, error);
+        return false;
+    }
+    if (!ParseChartText(text, chart, error)) {
+        WriteErrorFile(path, error);
+        return false;
+    }
+    chart.sourcePath = path;
+    // A chart that parses again should not leave a stale report behind.
+    DeleteFileW(ErrorFilePath(path).c_str());
+    return true;
+}
+
+ChartSample SampleChart(const Chart& chart, double tMs) {
+    ChartSample out{};
+
+    for (const Clock& c : chart.clocks) {
+        double local = tMs;
+        if (c.number != 0) {
+            // A sub clock only exists inside its window. Statements that run past
+            // the window are cut there, they never play.
+            if (tMs < c.startMs || tMs >= c.endMs) {
+                continue;
+            }
+            local = ClockLocalMs(c, tMs, chart.bpm);
+        }
+
+        // A group owns a timeline of its own: eased group progress picks a master
+        // time, which is mapped back into this clock's local time. Every member
+        // is looked up there, so members of different lengths move as one gesture.
+        auto GroupLocal = [&](const Group& g) -> double {
+            const double span = g.endMs - g.startMs;
+            if (span <= 0.0) {
+                return local;
+            }
+            const double f = EaseProgress(g.mod, (tMs - g.startMs) / span);
+            const double master = g.startMs + f * span;
+            if (c.number == 0) {
+                // Master clock: master time and local time are the same axis, and
+                // easing may push it before 0 (that is the overshoot).
+                return master - c.startMs;
+            }
+            return ClockLocalMs(c, master, chart.bpm);
+        };
+
+        // Position: inside a segment follow the Bezier curve, otherwise hold the
+        // last point that was reached.
+        for (const MoveSegment& m : c.moves) {
+            const Group* g = (m.group != 0) ? chart.FindGroup(m.group) : nullptr;
+            double lt = local;
+            if (g) {
+                if (tMs < g->startMs) {
+                    continue;   // the group has not begun
+                }
+                out.hasPosition = true;
+                if (tMs >= g->endMs) {
+                    out.center = m.points.back();
+                    continue;
+                }
+                lt = GroupLocal(*g);   // may run past the segment on purpose
+            } else {
+                if (local < m.startMs) {
+                    break;
+                }
+                out.hasPosition = true;
+                if (local >= m.endMs) {
+                    out.center = m.points.back();
+                    continue;
+                }
+            }
+            const double span = m.endMs - m.startMs;
+            double u = (span > 0.0) ? (lt - m.startMs) / span : 1.0;
+            if (g) {
+                // Only a statement that fills the whole group may run past its own
+                // ends (that is the overshoot); a shorter member holds its endpoint.
+                const bool whole = std::fabs(m.masterStartMs - g->startMs) < 0.5 &&
+                                   std::fabs(m.masterEndMs - g->endMs) < 0.5;
+                if (!whole) {
+                    u = std::clamp(u, 0.0, 1.0);
+                }
+            }
+            double x = 0.0;
+            double y = 0.0;
+            EvaluateBezier(m.points, u, x, y);
+            out.center.x = static_cast<LONG>(std::llround(x));
+            out.center.y = static_cast<LONG>(std::llround(y));
+        }
+
+        // Size: linear between the two declared sizes, held afterwards.
+        for (const SizeSegment& s : c.sizes) {
+            const Group* g = (s.group != 0) ? chart.FindGroup(s.group) : nullptr;
+            double lt = local;
+            if (g) {
+                if (tMs < g->startMs) {
+                    continue;
+                }
+                out.hasSize = true;
+                if (tMs >= g->endMs) {
+                    out.size = s.to;
+                    continue;
+                }
+                lt = GroupLocal(*g);
+            } else {
+                if (local < s.startMs) {
+                    break;
+                }
+                out.hasSize = true;
+                if (local >= s.endMs) {
+                    out.size = s.to;
+                    continue;
+                }
+            }
+            const double span = s.endMs - s.startMs;
+            double u = (span > 0.0) ? (lt - s.startMs) / span : 1.0;
+            if (g) {
+                const bool whole = std::fabs(s.masterStartMs - g->startMs) < 0.5 &&
+                                   std::fabs(s.masterEndMs - g->endMs) < 0.5;
+                if (!whole) {
+                    u = std::clamp(u, 0.0, 1.0);
+                }
+            }
+            out.size.cx = static_cast<LONG>(std::llround(
+                static_cast<double>(s.from.cx) +
+                (static_cast<double>(s.to.cx) - s.from.cx) * u));
+            out.size.cy = static_cast<LONG>(std::llround(
+                static_cast<double>(s.from.cy) +
+                (static_cast<double>(s.to.cy) - s.from.cy) * u));
+        }
+    }
+    return out;
+}
+
+} // namespace wmove
+

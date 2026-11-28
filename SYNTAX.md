@@ -1,0 +1,319 @@
+# WindowsMove 谱面语法说明
+
+WindowsMove 把一个真实窗口当作动画模型：谱面（`.txt`）规定它在什么时间、出现在哪里、多大；播放器按时间轴逐帧把窗口推到位。谱面写法刻意做成"函数调用"的样子，读起来像一段脚本。
+
+本文是语法的完整参考。快速上手看 `README.md`。
+
+---
+
+## 1. 文件结构
+
+谱面是纯文本，一行一条语句，从上到下按出现顺序解析。
+
+```
+# 这是注释，整行忽略             // 也可以用双斜杠
+Target:  MoveTarget            ← 头部指令：Key: Value
+Units:   ms
+Duration: 5000
+
+movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
+```
+
+- `#` 或 `//` 之后到行尾都是注释（字符串里不会误判，因为谱面里没有字符串）
+- 空行随意
+- 编码用 UTF-8；带 BOM 也能读
+- 头部指令默认只在顶层写，写进 `<clock=N>{…}` 块里会报错
+
+---
+
+## 2. 头部指令
+
+| 指令 | 取值 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `Target:` | 窗口标题（部分匹配）或进程名 | 无 | 要控制的窗口；不写就在面板上点"选窗口" |
+| `Units:` | `ms` / `beat` | `ms` | 谱面里时间数字的单位 |
+| `CoordUnits:` | `px` / `percent` | `px` | 坐标与宽高的单位 |
+| `BPM:` | 正数 | 无 | `beat` 谱面的基准，一拍 = `60000/BPM` 毫秒 |
+| `AudioOffset:` | 毫秒 | `0` | 整体时间偏移，正数=推迟播放 |
+| `Loop:` | `0` / `1` | `0` | 播完是否从头再来 |
+| `Duration:` | 毫秒或拍（跟随 `Units`） | 谱面最后一条语句的终点 | 总时长 |
+
+`Units` 与 `CoordUnits` 是**互相独立**的两件事：时间用拍不代表坐标也用比例。比例坐标说的是"虚拟桌面上的百分比"：`x=0.5, y=0.5` 就是屏幕正中，`w=0.25` 是四分之一屏宽。
+
+---
+
+## 3. 位置：`movePosition(t1, t2, 点…)`
+
+```
+movePosition(t1, t2, x0, y0, x1, y1)            # 两个点 = 直线
+movePosition(t1, t2, x0,y0, cx,cy, x1,y1)       # 三个点 = 二次贝塞尔
+movePosition(t1, t2, x0,y0, c1x,c1y, c2x,c2y, x1,y1)   # 四个点 = 三次贝塞尔
+```
+
+- `t1`/`t2` 是这条动画的起止时间，`t2 > t1`
+- 后面的点按顺序构成一条 **贝塞尔曲线**（de Casteljau 通用算法，点数不限于 2/3/4，更多点就是更高阶）
+- 语义是"窗口**中心**沿这条曲线走"：`u` 随时间从 0 线性推进到 1，`u` 处的曲线点就是窗口中心
+- 曲线端点之外的中间控制点不经过本身，只是牵引形状
+- 区间结束之后窗口停在**最后一个点**上，直到下一条动作为止
+- 第一条 `movePosition` 开始之前窗口**完全不动**（不会被提前挪走）
+
+---
+
+## 4. 尺寸：`controlSize(t1, t2, w0, h0, w1, h1)`
+
+- 固定 6 个参数：时间区间 + 起始宽高 + 结束宽高
+- 区间内按比例从 `w0,h0` 变到 `w1,h1`，区间之后保持 `w1,h1`
+- 尺寸和位置是**两条独立轨道**：没写 `controlSize` 的谱面绝不会改窗口大小；只写 `controlSize` 的谱面窗口原地变大变小
+- 尺寸默认走线性；想要缓动就把它打包进组，用 `tangent` 调（见第 7 节）
+
+---
+
+## 5. 计时器
+
+### 5.1 主计时器与子计时器
+
+主计时器固定叫 `clock=0`：
+
+- 起点 `0`，跑满整个谱面
+- 它的参数是所有子计时器的**基准**
+- 它的参数不能改（`adjustClock` 动它会报错）
+
+子计时器用 `addClock` 引入：
+
+```
+addClock(number: 1)                                  # 从 0 开始，活到谱面结束，bpm 继承主
+addClock(number: 2, start: 1000)                     # 1000 ms 才出生
+addClock(number: 3, start: 2000, duration: 1500)     # 存在 2000~3500 ms
+addClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快一倍
+```
+
+| 参数 | 别名 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `number` | `n` / `id` / `index` | 必填 | 1~64；`0` 是主计时器，不能再定义 |
+| `start` | `begin` / `from` | `0` | 出生时间（主计时器时间轴） |
+| `duration` | `life` / `length` | 到谱面结束 | 寿命；`[start, start+duration)` 之外不贡献 |
+| `bpm` | `speed` | 继承主 | 本地时间按 `bpm / 基准 bpm` 推进 |
+
+### 5.2 把语句挂到计时器上
+
+```
+<clock=1>movePosition(0, 500, 0.1, 0.1, 0.3, 0.3)
+
+<clock=2>{
+    movePosition(0, 800, 0.3, 0.3, 0.6, 0.3)
+    controlSize(0, 800, 0.2, 0.2, 0.35, 0.35)
+}
+```
+
+- `<clock=N>` 只管**紧跟的一条语句**；后面接 `{…}` 就管整块
+- 块不能嵌套；`Key:Value` 只能写在顶层
+- 块内的时间是**相对该计时器起点**的本地时间
+- 语句超出计时器寿命的部分**只截断，不报错**（没走到的地方就停在那儿）
+- 多个计时器同时有效时，**后声明的覆盖先声明的**
+
+### 5.3 改参数：`adjustClock(t1, t2, number: N, bpm: (初值, 末值))`
+
+```
+adjustClock(2000, 4000, number: 1, bpm: (120, 60))
+```
+
+- 在 `t1~t2` 之间把计时器 N 的 bpm 从初值线性推到末值，`t1` 之前保持初值
+- 只能改 `bpm`：`start` / `duration` 是计时器的身份，不该随时间变，写了会报错
+- 改主计时器（`number: 0`）报错
+- 同一计时器的调整段不能重叠
+- `ms` 谱面里主计时器没有 bpm，此时基准取该计时器自己声明的 bpm，所以 `ms` 谱面也能用 `adjustClock` 做变速
+
+---
+
+## 6. 操作组：`=<group:N>` / `=<group:N, t1, t2>`
+
+给语句（或整块语句）打上组号，之后好整体调整：
+
+```
+movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)=<group:1>
+controlSize(0, 1600, 0.3, 0.3, 0.36, 0.36)=<group:1>
+
+<clock=1>{
+    movePosition(0, 900, 0.4, 0.5, 0.6, 0.5)
+    controlSize(0, 900, 0.36, 0.36, 0.40, 0.40)
+}=<group:2, 0, 900>
+```
+
+- 标记写在单条语句**末尾**，或写在块的收尾 `}` **后面**
+- 组号 1~64
+- 只能挂在 `movePosition` / `controlSize` 上；`addClock` / `adjustClock` 带标记会报错
+- 块标记只给块内**没打标记**的语句补上；语句自带的标记优先
+- 只有标记没有语句也报错
+
+### 6.1 组的时间区间
+
+在尖括号里再写两个数，就是这一组的时间区间（**主时间轴**，跟 `Duration` 同一套单位）：
+
+```
+movePosition(0, 1000, 0.2, 0.5, 0.5, 0.5)=<group:1, 0, 2000>
+controlSize(0, 1600, 0.3, 0.3, 0.5, 0.5)=<group:1, 0, 2000>
+tangent(group: 1, mod: sine)
+```
+
+- 区间写完，组内**所有成员共用一条时间轴**：`tangent` 缓动的是「组进度」而不是每段各自的进度，所以两段时长不同（1000 ms / 1600 ms）也会一起走、一起收尾
+- 没写区间时，组的区间自动取全体成员在主时间轴上的并集
+- 同一个组在两处写了**不同**区间会报错，并指出前一次的行号；后来只写 `=<group:N>` 的成员沿用已声明的区间
+- 组区间比成员长：成员走完就停在端点，不会按组进度外推
+- 组区间恰好等于某段自己的区间时，该段允许 `back` / `elastic` 这类过冲跑出 `0..1`
+- `t2 <= t1` 报错
+
+
+---
+
+## 7. 动画切线：`tangent(group: N, mod: …)`
+
+`tangent` 换掉整组的动画节奏——也就是"进度怎么走"。曲线/起终点都不变，变的只是快慢分布。
+
+```
+tangent(group: 1, mod: sine)        # 两头慢、中间快
+tangent(group: 2, mod: cubic-out)   # 起步慢、收尾急停
+tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
+```
+
+规则：
+
+- 只能写在顶层；不能自带 `=<group:N>`；必须在组已经存在之后引用它
+- 同一个组只能调一次
+- 不写 `tangent` 的组默认 `linear`（匀速）
+
+### 7.1 可用的 mod
+
+每个家族都有三种方向：`-in`（慢起）、`-out`（慢收）、`inout`（两头都慢）。**只写家族名 = inout**。
+
+| 家族 | 裸写（inout） | `-in` | `-out` | 手感 |
+| --- | --- | --- | --- | --- |
+| `linear` / `none` | 匀速 | — | — | 默认，机械感 |
+| `sine` | `sine` | `sine-in` | `sine-out` | 正弦，最柔和的缓入缓出 |
+| `quad` | `quad` | `quad-in` | `quad-out` | 二次，轻微 |
+| `cubic` | `cubic` | `cubic-in` | `cubic-out` | 三次，日常首选 |
+| `quart` | `quart` | `quart-in` | `quart-out` | 四次，更重 |
+| `quint` | `quint` | `quint-in` | `quint-out` | 五次，极重 |
+| `expo` | `expo` | `expo-in` | `expo-out` | 指数，起步/收尾几乎不动 |
+| `circ` | `circ` | `circ-in` | `circ-out` | 圆弧，速度变化干脆 |
+| `back` | `back` | `back-in` | `back-out` | 先往回抽一下再冲过终点，然后回落（过冲） |
+| `elastic` | `elastic` | `elastic-in` | `elastic-out` | 弹簧，终点附近抖几下（过冲，幅度最大） |
+| `bounce` | `bounce` | `bounce-in` | `bounce-out` | 皮球落地，撞终点后小弹几次 |
+
+别名：`sin` = `sine`，`ease` / `easein` / `easeout` / `easeinout` = 对应的 sine 方向，`quadratic` = `quad`，`quartic` = `quart`，`quintic` = `quint`，`exponential` = `expo`，`circle` = `circ`。大小写、空格、下划线、连字符都不影响：`Cubic Out`、`cubic_out`、`cubic-out` 完全等价。
+
+### 7.2 数学形式
+
+记 `u` 为区间内的时间进度（0→1），`u'` 为输出的动画进度：
+
+| mod | 公式 |
+| --- | --- |
+| `sine` | `u' = 0.5 − 0.5 cos(πu)` |
+| `sine-in` | `u' = 1 − cos(πu/2)` |
+| `sine-out` | `u' = sin(πu/2)` |
+| `quad-in` / `-out` | `u²` / `1 − (1−u)²` |
+| `cubic-in` / `-out` | `u³` / `1 − (1−u)³` |
+| `quart-in` / `-out` | `u⁴` / `1 − (1−u)⁴` |
+| `quint-in` / `-out` | `u⁵` / `1 − (1−u)⁵` |
+| `expo-in` / `-out` | `2^(10u−10)` / `1 − 2^(−10u)`（端点取 0/1） |
+| `circ-in` / `-out` | `1 − √(1−u²)` / `√(1−(u−1)²)` |
+| `back-in` | `2.70158 u³ − 1.70158 u²` |
+| `back-out` | `1 + 2.70158 (u−1)³ + 1.70158 (u−1)²` |
+| `elastic-out` | `2^(−10u) sin((10u − 0.75)·2π/3) + 1` |
+| `bounce-out` | 分段抛物线，落点为 `7.5625 u²` 的四段 |
+
+`-inout` 是标准做法：前半段用 `-in` 加速一倍跑完，后半段用 `-out` 反向拼回去。`back` / `elastic` / `bounce` 的 `inout` 用各自的对称形式，保证两端都停得稳。
+
+### 7.3 过冲是故意的
+
+`back-*` 和 `elastic-*` 的 `u'` 会短暂跑出 `[0,1]`：
+
+- 对 `movePosition`：`u'<0` 表示沿曲线**倒退**到起点之外，`u'>1` 表示冲过终点再回来
+- 对 `controlSize`：`u'>1` 表示窗口比目标尺寸**更大**再收回来，`u'<0` 表示比起始尺寸更小
+- 采样器只在段内推进，所以过冲是平滑的，不会跳帧
+
+想避免窗口闪得太夸张，就别在很短的区间上用 `elastic` / `back`；或者把它用在位置而不是尺寸上。
+
+---
+
+## 8. 报错规则一览
+
+解析失败时会在谱面旁边生成 `<谱名>.error.txt`（UTF-8 BOM），里面带行号和原因；解析成功会删掉旧的报错文件。面板上也会高亮显示。
+
+| 情况 | 结果 |
+| --- | --- |
+| 同一轨道（位置/尺寸）时间段重叠 | 报错，指出前一段的行号 |
+| `controlSize` 参数不是 6 个 | 报错 |
+| 括号没闭合 | 报错，指出从哪行开始 |
+| `t2 <= t1` | 报错 |
+| 不认识的函数 | 报错并给出正确写法提示 |
+| 无法解析的行 | 报错 |
+| `addClock` 的 `number` 不是 1~64 | 报错 |
+| `addClock` 用了 `number: 0` | 报错："0 是主计时器" |
+| `adjustClock` 改主计时器 | 报错："主计时器是基准" |
+| `adjustClock` 改 `start` / `duration` | 报错："存在时长和起始时间是身份" |
+| 同一计时器调整段重叠 | 报错 |
+| `<clock=N>` 指向未定义的计时器 | 报错 |
+| 块内嵌套块 / 块内有 `Key:Value` | 报错 |
+| 语句超出计时器寿命 | **不报错**，截断 |
+| `=<group:N>` 组号超范围、NULL 语句 | 报错 |
+| 组标记挂在 `addClock` / `adjustClock` 上 | 报错 |
+| 组标记写在块的 `{` 后面 | 报错："要写在 `}` 后面" |
+| `tangent` 指向不存在的组 / 同一组调两次 | 报错 |
+| `tangent` 写在 `<clock=N>` 里面 | 报错 |
+| `tangent` 的 `mod` 不认识 | 报错并列出可用家族 |
+| 组区间写成 `=<group:N, t1, t2>` 但 `t2 <= t1` | 报错 |
+| 同一个组两处写了不同区间 | 报错，指出前一次的行号 |
+
+---
+
+## 9. 校验与调试
+
+```
+WindowsMove.exe --play  charts\demo.txt       # 直接播放
+WindowsMove.exe --check charts\demo.txt       # 只解析 + 采样，不动窗口
+WindowsMove.exe --bench                       # 测帧节奏
+WindowsMove.exe --info                        # 环境信息
+```
+
+`--check` 会打印摘要（段数、计时器、组、总时长）、按计时器分组的段表（带 `group=N`）、9 个时间点的采样值——写谱面时最有用的一步。
+
+调试播放轨迹：
+
+```
+set WINDOWS_MOVE_TRACE=D:\trace.csv
+WindowsMove.exe --play charts\demo.txt
+```
+
+逐帧写入 `时间,x,y,w,h,是否带尺寸`，可以直接画曲线看运动是否顺滑。
+
+---
+
+## 10. 完整示例
+
+```txt
+# 开场居中，然后横移 + 放大，最后弹一下收尾
+Target:  MoveTarget
+Units:   ms
+CoordUnits: percent
+Duration: 6000
+Loop:    1
+
+# 主计时器上的开场：从左侧滑到中间，缓入缓出
+movePosition(0, 1200, 0.20, 0.50, 0.50, 0.50)=<group:1>
+tangent(group: 1, mod: sine)
+
+# 子计时器 1：比主慢一半（bpm 60），在 1000 ms 出生
+addClock(number: 1, start: 1000, bpm: 60)
+<clock=1>{
+    controlSize(0, 800, 0.25, 0.25, 0.35, 0.35)
+    movePosition(0, 800, 0.50, 0.50, 0.60, 0.50)
+}
+
+# 子计时器 2：从 3000 ms 起把主计时器的速度拉到 2 倍，再回到原速
+addClock(number: 2, start: 3000)
+adjustClock(0, 1000, number: 2, bpm: (120, 240))
+
+# 收尾：从右边弹回中间，bounce 落地
+movePosition(3200, 4200, 0.80, 0.50, 0.50, 0.50)=<group:3>
+tangent(group: 3, mod: bounce-out)
+```

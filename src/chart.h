@@ -1,0 +1,159 @@
+#pragma once
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+namespace wmove {
+
+// How time is counted in the chart file.
+enum class ChartUnits {
+    Milliseconds,   // t values are ms
+    Beats,          // t values are beats, needs BPM:
+};
+
+// How x/y and w/h are written.
+enum class CoordUnits {
+    Pixels,         // physical pixels
+    Percent,        // 0..1 fraction of the virtual desktop
+};
+
+const wchar_t* UnitsName(ChartUnits units);
+const wchar_t* CoordUnitsName(CoordUnits units);
+
+// Easing applied to a whole operation group (=<group:N>).
+// Every family has in / out / inout; the bare name means inout.
+enum class GroupMod {
+    None,           // linear
+    SineIn, SineOut, SineInOut,
+    QuadIn, QuadOut, QuadInOut,
+    CubicIn, CubicOut, CubicInOut,
+    QuartIn, QuartOut, QuartInOut,
+    QuintIn, QuintOut, QuintInOut,
+    ExpoIn, ExpoOut, ExpoInOut,
+    CircIn, CircOut, CircInOut,
+    BackIn, BackOut, BackInOut,
+    ElasticIn, ElasticOut, ElasticInOut,
+    BounceIn, BounceOut, BounceInOut,
+};
+
+// Chart syntax name of a mod, e.g. "sine", "cubic-out", "back". Empty for None.
+const char* GroupModName(GroupMod mod);
+
+// One operation group: statements tagged with =<group:N>. The group carries a
+// timeline of its own on the master clock: easing is applied once over
+// [startMs, endMs) and every member is looked up at the eased time, so members
+// of different lengths still move as one gesture. Without an explicit range the
+// group spans the union of its members.
+struct Group {
+    int      number = 0;
+    size_t   line = 0;
+    GroupMod mod = GroupMod::None;
+    bool     hasRange = false;   // written as =<group:N, t1, t2>
+    double   startMs = 0.0;      // master timeline
+    double   endMs = 0.0;
+};
+
+// movePosition(t1, t2, x0,y0, x1,y1, ...): over [t1, t2] the window centre
+// follows a Bezier curve whose control polygon is the given points; the
+// parameter advances uniformly with time.
+struct MoveSegment {
+    size_t            line = 0;      // where it was written, for error messages
+    double            startMs = 0.0; // local to the owning clock
+    double            endMs = 0.0;
+    double            masterStartMs = 0.0;  // same span on the master clock
+    double            masterEndMs = 0.0;
+    int               group = 0;     // =<group:N> it belongs to, 0 = none
+    std::vector<POINT> points;  // >= 2
+};
+
+// controlSize(t1, t2, w0,h0, w1,h1): over [t1, t2] the window size eases
+// linearly from the first pair to the second.
+struct SizeSegment {
+    size_t line = 0;
+    double startMs = 0.0;   // local to the owning clock
+    double endMs = 0.0;
+    double masterStartMs = 0.0;  // same span on the master clock
+    double masterEndMs = 0.0;
+    int    group = 0;       // =<group:N> it belongs to, 0 = none
+    SIZE   from{};
+    SIZE   to{};
+};
+
+// adjustClock(t1, t2, number: N, bpm: (from, to)): over [t1, t2] (master timeline)
+// the clock's bpm ramps from `from` to `to`.
+struct ParamSegment {
+    size_t line = 0;
+    double startMs = 0.0;
+    double endMs = 0.0;
+    double from = 0.0;
+    double to = 0.0;
+};
+
+// One timer. Clock 0 is the master: it starts at 0, runs the whole chart and its
+// parameters are the baseline. Sub clocks are introduced by addClock and get
+// their own start / duration / bpm.
+//
+// A clock's local time runs at `bpm / master bpm`, so a clock with a higher bpm
+// plays its own statements faster. Statements inside a clock are written in the
+// chart's units, relative to the clock's start.
+struct Clock {
+    int     number = 0;
+    size_t  line = 0;
+    double  startMs = 0.0;     // when it starts, master ms
+    double  endMs = 0.0;       // when it stops existing, master ms
+    double  lifeMs = -1.0;     // declared duration; < 0 means "until the chart ends"
+    double  bpm = 0.0;
+    std::vector<ParamSegment> params;   // bpm ramps, sorted, in master ms
+    std::vector<MoveSegment>  moves;    // stored in the clock's own time
+    std::vector<SizeSegment>  sizes;
+};
+
+struct Chart {
+    std::wstring sourcePath;
+    std::wstring targetTitle;
+    double       audioOffsetMs = 0.0;
+    double       bpm = 0.0;
+    ChartUnits   units = ChartUnits::Milliseconds;
+    CoordUnits   coords = CoordUnits::Pixels;
+    bool         loop = false;
+    double       durationMs = 0.0;   // decided by the master clock
+    std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
+    std::vector<Group> groups;       // operation groups mentioned by =<group:N>
+
+    bool   Empty() const;
+    size_t MoveCount() const;
+    size_t SizeCount() const;
+    size_t GroupMemberCount(int group) const;   // statements tagged with this group
+    const Group* FindGroup(int number) const;   // nullptr when the group is unused
+};
+
+// What the chart says about a moment in time. Fields are independent tracks:
+// a chart may move the window without ever resizing it, or vice versa.
+struct ChartSample {
+    bool  hasPosition = false;
+    POINT center{};
+    bool  hasSize = false;
+    SIZE  size{};
+};
+
+// Parses chart text. `error` receives a message that always carries the 1-based
+// line number. Returns false on any structural problem.
+bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error);
+
+// Reads a file (UTF-8 with or without BOM, or the ANSI code page), then parses it.
+// On failure a "<name>.error.txt" file is written next to the chart; on success
+// a stale one is removed.
+bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error);
+
+// Collects the statements of every clock that exists at timeline position t (ms)
+// and lets later clocks override earlier ones. Statements longer than a clock's
+// lifetime are simply cut where the clock stops existing.
+ChartSample SampleChart(const Chart& chart, double tMs);
+
+} // namespace wmove
