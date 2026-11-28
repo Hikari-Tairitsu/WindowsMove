@@ -901,6 +901,41 @@ int RunSelfTest() {
             }
         }
 
+        // 11) Nested blocks inherit the outer scope, and no window means index 0.
+        {
+            const wchar_t* nestChart =
+                L"Units:ms\nDuration:1000\n"
+                L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"addWindow(index: 2, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"<window=(1)>{\n"
+                L"movePosition(0, 300, 100, 100, 200, 100)\n"
+                L"<window=(2)>{\n"
+                L"movePosition(300, 600, 200, 100, 300, 100)\n"
+                L"controlSize(300, 600, 100, 100, 200, 200)\n"
+                L"}\n"
+                L"}\n"
+                L"movePosition(600, 900, 300, 100, 400, 100)\n";
+            wmove::Chart nc;
+            if (!wmove::ParseChartText(nestChart, nc, error)) {
+                printf("[FAIL] nested scope chart: ");
+                PrintW(error);
+                printf("\n");
+                ++failures;
+            } else if (nc.MoveCount() != 3 || nc.SizeCount() != 1 ||
+                       nc.clocks[0].moves[0].windows.size() != 1 ||
+                       nc.clocks[0].moves[0].windows[0] != 1 ||
+                       nc.clocks[0].moves[1].windows.size() != 1 ||
+                       nc.clocks[0].moves[1].windows[0] != 2 ||
+                       nc.clocks[0].sizes[0].windows.size() != 1 ||
+                       nc.clocks[0].sizes[0].windows[0] != 2 ||
+                       nc.clocks[0].moves[2].windows.size() != 1 ||
+                       nc.clocks[0].moves[2].windows[0] != 0) {
+                fail("nested blocks should inherit (1), inner <window=(2)> wins, bare lines default to 0");
+            } else {
+                printf("[OK] nested scope: outer (1), inner (2) overrides, bare statement defaults to 0\n");
+            }
+        }
+
         struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const Bad bad[] = {
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
@@ -931,8 +966,8 @@ int RunSelfTest() {
               L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
               L"重复了", "addWindow duplicate index" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 0, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
-              L"1 到 255", "addWindow index 0" },
+              L"addWindow(index: 300, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
+              L"0 到 255", "addWindow index out of range" },
             { L"Units:ms\nDuration:1000\n"
               L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: deep)\n",
               L"layer 不是数字", "addWindow bad layer" },
@@ -953,7 +988,7 @@ int RunSelfTest() {
               L"只能给排动作的语句用", "window scope on addClock" },
             { L"Units:ms\nDuration:1000\n<clock=0, windows=(1, x)>\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
-              L"1 到 255", "window list non-numeric" },
+              L"0 到 255", "window list non-numeric" },
             { L"Units:ms\nDuration:1000\n<clock=0, layers=(1)>\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
               L"只有 clock / window", "mark unknown key" },

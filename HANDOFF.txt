@@ -21,7 +21,7 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
 --------------------------------------------------------
 * Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
 * Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
-* 自测：--selftest 全部 [PASS]（0 failure），共 52 条 [OK]
+* 自测：--selftest 全部 [PASS]（0 failure），共 53 条 [OK]
 * 谱面校验：--check charts\ 下全部示例均通过（含 window-scope-demo.txt）
 * README.md 已精简为"项目定位 + 编译运行 + 最小谱面 + 文档索引"，并加了一节
   灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
@@ -39,7 +39,10 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
   提供 WindowCount() / FindWindow(index)），还没有绑定真实窗口。解析在
   ParseChartText 的独立 pass（addClock 之后、动作之前），动作循环里 continue 跳过。
   自测 1 正 + 6 报错。
-* 新增窗口作用域标记 <clock=N, window=(A, B, …)>（2026-11-28）：
+* 新增窗口作用域标记 <clock=N, window=(A, B, …)>（2026-11-28，后续追加两条规则）：
+  · 不写 window → 默认窗口 index 0（0 可 addWindow 声明，也可不声明直接用）
+  · 块可嵌套：内侧没写的 clock/window 从外侧继承，内外都写取内侧
+  （嵌套之前写"块不能嵌套"，现已放开；组标记仍只能写在 } 后面）
   表示接下来的操作打给这些窗口、用计时器 N。可只写 <window=(…)>（时钟默认 0）；
   单条语句形式管下一行，`<…>{ … }` 形式管整个块；语句自己的标记优先于块级标记。
   MoveSegment / SizeSegment 各多一个 windows 字段（空 = 未指定）。
@@ -143,13 +146,16 @@ controlState(t1, t2, position: (x0,y0,x1,y1[,..]), size: (w0,h0,w1,h1))
 -- 窗口 --
 addWindow(index: N, x: ..., y: ..., width: ..., height: ..., layer: ...)
    index 1..255 且唯一；x/y/width/height 按 CoordUnits；
+   index 0~255，0 是默认窗口（不声明也能用；不给 window 的语句全部打给它）。
    layer 必填、浮点、可负，z 轴：layer 大在上，layer 相同则 index **小**的在上。
    目前只登记（Chart.windows），不绑定真实窗口。
 
 <clock=N, window=(1, 2)>   下一条语句打给 1、2 号窗口（计时器 N）
 <window=(3)>{ ... }         块级窗口作用域，可只写 window（时钟=0）
-   · 每个 index 必须是 addWindow 声明过的；列表 1..255、非空
-   · 语句自己的标记 > 所在块标记；块内可再写一个覆盖某几行
+   · 不写 window = 默认窗口 0（不占 addWindow 编号，也不用声明）
+   · 其它 index 必须是 addWindow 声明过的；列表 0..255、非空
+   · 块可嵌套：内侧未写的 clock/window 继承外侧，写了的以内侧为准
+   · 语句自己的标记 > 所在块标记 > 更外层 > 默认 0；块内可再写一个覆盖某几行
    · addWindow/addClock/adjustClock/tangent 不能带 window 列表
    · 尖括号键只认 clock（c/timer/t）与 window（windows/win/w）
    · MoveSegment/SizeSegment.windows；--check 段表打印 win=1,2
@@ -157,7 +163,7 @@ addWindow(index: N, x: ..., y: ..., width: ..., height: ..., layer: ...)
 -- 计时器 --
 addClock(number: N [, start: ms] [, duration: ms] [, bpm: B])   N=1..64，0 是主计时器
 <clock=N>  单条语句     —— 只对下一条语句生效
-<clock=N>{ ... } 语句块 —— 不嵌套
+<clock=N>{ ... } 语句块 —— 可嵌套（内侧继承外侧）
 adjustClock(t1, t2, number: N, bpm: (from, to))    只允许改 bpm；
                                                       主计时器不能改；start/duration 不能改
 
@@ -201,7 +207,7 @@ groups 一行：组号(成员数,切线名, 组区间)。
 
 
 --------------------------------------------------------
-六、自测覆盖（--selftest，52 条）
+六、自测覆盖（--selftest，53 条）
 --------------------------------------------------------
 线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
 超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
@@ -212,6 +218,7 @@ controlState（200 ms -> x=576 w=576，两段同区间）+ 4 条报错用例；
 addWindow（index 2 -> (192,216) 480x108 百分比换算、layer 2.5 原样保留）+ 6 条报错用例；
 窗口作用域（<clock=0, window=(1,2)> 单条语句拿 (1,2)，<window=(2)>{…} 块成员拿 (2)）
 + 4 条报错用例（未声明的编号、挂 addClock、列表非数字、尖括号未知键）；
+窗口作用域嵌套（外 (1) 内 (2) 覆盖、裸语句落到默认 0）；
 隐藏探针窗口真跑一遍（终点 (400,900)、600×400）。
 
 
@@ -278,7 +285,7 @@ WindowsMove\
     state-demo.txt             controlState 示例：一句同时改位置 + 尺寸，
                                第二句只改尺寸（600-1000 ms，cubic-out）
     window-demo.txt             addWindow 示例：三个窗口、layer 0/0/1.5
-window-scope-demo.txt       <clock=N, window=(…)> 示例：单条 / 块级 / 块内覆盖
+window-scope-demo.txt       <clock=N, window=(…)> 示例：单条 / 块级 / 嵌套 / 默认 0
 
 
 --------------------------------------------------------

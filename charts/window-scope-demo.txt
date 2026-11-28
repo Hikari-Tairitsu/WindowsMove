@@ -1,5 +1,6 @@
 // <clock=N, window=(A, B)>：把接下来的动作打向指定的窗口
-// 作用域只到下一条语句或下一个块；layer 相同时 index 小的在上面
+// 作用域只到下一条语句或下一个块；块可以嵌套，内侧继承外侧、写了的以内侧为准
+// 完全不写 window = 默认窗口（index 0）
 Target:无标题 - 记事本
 Units:ms
 CoordUnits:percent
@@ -10,21 +11,24 @@ addWindow(index: 1, x: 0.08, y: 0.10, width: 0.28, height: 0.22, layer: 0)
 addWindow(index: 2, x: 0.58, y: 0.10, width: 0.28, height: 0.22, layer: 0)
 addWindow(index: 3, x: 0.34, y: 0.55, width: 0.30, height: 0.25, layer: 1.0)
 
-// 一条语句打给两个窗口
+// 1) 一条语句同时打给两个窗口
 <clock=0, window=(1, 2)>
 movePosition(0, 700, 0.08, 0.10, 0.30, 0.30)
 
-// 块级作用域：只写 window 也行，时钟默认 0
+// 2) 只写 window 也行，时钟默认 0；块内所有语句都打给 3
 <window=(3)>{
 movePosition(700, 1200, 0.34, 0.55, 0.50, 0.40)
 controlSize(700, 1200, 0.30, 0.25, 0.20, 0.20)
 }
 
-// 块内单条覆盖：这个块整体打给 1，块里第二行单独打给 3
+// 3) 嵌套：外侧 (1) 当默认，内层的 (2) 覆盖；组标记仍写在块的 } 后面
 <window=(1)>{
 movePosition(1200, 1600, 0.30, 0.30, 0.12, 0.70)=<group:1, 1200, 1600>
-<window=(3)>
-controlSize(1600, 2000, 0.20, 0.20, 0.36, 0.30)
+<window=(2)>{
+controlSize(1200, 1600, 0.20, 0.20, 0.36, 0.30)=<group:1>
 }
-
+}
 tangent(group: 1, mod: sine)
+
+// 4) 什么都不写：落到默认窗口（index 0）
+controlSize(0, 700, 0.40, 0.40, 0.50, 0.50)
