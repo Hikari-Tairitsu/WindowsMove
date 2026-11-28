@@ -22,7 +22,11 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
 * Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
 * Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
 * 自测：--selftest 全部 [PASS]（0 failure），共 31 条检查
-* 谱面校验：--check charts\group-demo.txt、charts\easing-demo.txt 均通过
+* 谱面校验：--check charts\group-demo.txt、charts\easing-demo.txt、
+  charts\parabola-demo.txt 均通过
+* README.md 已精简为"项目定位 + 编译运行 + 最小谱面 + 文档索引"，并加了一节
+  灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
+  SYNTAX.pdf / SYNTAX.md，不要再往 README 里塞。
 * 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（8 页 A4，浏览器打印生成）
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   首次提交 7137ffc；迁移后在新目录重新编译 + --selftest 全部通过
@@ -223,6 +227,9 @@ WindowsMove\
     group-demo.txt             操作组示例（含 tangent）
     easing-demo.txt            四段同距离不同手感：sine-out / back-out /
                                bounce-out / elastic-out
+    parabola-demo.txt          平抛 + 摔扁：左上 -> phantom 右下（二次贝塞尔当抛物线，
+                               0-1200 ms），落地后 1200-1360 ms 一组 cubic-out 里
+                               同时下沉 + 压扁 + 摊宽；Target 要自己改成目标标题
 
 
 --------------------------------------------------------
