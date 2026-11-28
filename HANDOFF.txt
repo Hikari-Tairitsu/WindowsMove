@@ -1081,3 +1081,4 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   transform-demo 与 damped-transform --diff 仍 3002 samples / 0.00 px；
   旧 =<group:1> 临时谱 --check 通过，确认兼容分支未坏。
 * 文档：SYNTAX.pdf 重出，pypdf 校验 23 页，目检第 14 页第 7 章方括号示例正常。
+* 状态：已提交并推送 899809f（def6bbb..899809f main -> main）。
