@@ -267,6 +267,7 @@ WindowsMove\
 * 历史：d191406 空仓库 Initial commit → 7137ffc 导入本项目
 
 迁移说明：2026-11-28 从 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove
-复制到这个仓库目录，旧目录当时保留未删（如需清理请自行确认后再删）。
+复制到这个仓库目录，验证编译与自测通过后，旧目录已按要求删除。
 复制时排除了 .vs、obj、bin\Debug、*.obj 等构建中间产物。
+以后再改这个项目，只认本目录（D:\Sort - Disk D\Works\Projects\Mine\WindowsMove）。
 ========================================================
