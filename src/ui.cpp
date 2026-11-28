@@ -1,4 +1,4 @@
-#ifndef _WIN32_WINNT
+﻿#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
 
@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
 #include <map>
 #include <string>
@@ -40,6 +41,8 @@ constexpr int kIdBind   = 2006;
 constexpr int kIdUnbind = 2007;
 constexpr int kIdList   = 2008;
 constexpr int kIdSpawn  = 2009;
+constexpr int kIdSpeedEdit = 2012;   // typed speed, 0.25x .. 4.00x
+constexpr int kIdProgEdit  = 2013;   // typed playhead, in seconds
 constexpr int kIdSpeed  = 2010;
 constexpr int kIdProgress = 2011;
 
@@ -58,6 +61,11 @@ HWND g_progBar   = nullptr;
 HWND g_lblProgress = nullptr;
 bool g_scrubbing = false;
 HWND g_lblSpeed  = nullptr;
+HWND g_speedEdit = nullptr;
+HWND g_progEdit  = nullptr;
+HWND g_lblProgUnit = nullptr;
+bool g_speedTyping = false;   // user is inside the speed box: do not overwrite it
+bool g_progTyping  = false;   // same for the progress box
 HWND g_info      = nullptr;
 HWND g_status    = nullptr;
 HFONT g_font     = nullptr;
@@ -165,6 +173,9 @@ void RefreshButtons() {
     }
     if (g_progBar) {
         EnableWindow(g_progBar, g_chartPath.empty() ? FALSE : TRUE);
+    }
+    if (g_progEdit) {
+        EnableWindow(g_progEdit, g_chartPath.empty() ? FALSE : TRUE);
     }
     if (g_btnCompile) {
         const size_t n = g_chartPath.size();
@@ -333,11 +344,19 @@ void RefreshInfo(bool force) {
                              static_cast<LPARAM>(static_cast<int>(f * 1000.0 + 0.5)));
             }
         }
+        if (g_progEdit && !g_progTyping) {
+            wchar_t pe[32] = {0};
+            swprintf_s(pe, L"%.2f", pos / 1000.0);
+            SetWindowTextW(g_progEdit, pe);
+        }
     }
 
     if (g_lblProgress && g_progBar && !g_compiledActive && g_chart.Empty()) {
         SetWindowTextW(g_lblProgress, L"进度：-- / --");
         SendMessageW(g_progBar, TBM_SETPOS, TRUE, 0);
+    }
+    if (g_progEdit && !g_progTyping && g_chart.Empty()) {
+        SetWindowTextW(g_progEdit, L"0.00");
     }
 
     SetWindowTextW(g_info, info.c_str());
@@ -610,16 +629,153 @@ void SeekTo(double fraction) {
 void ApplySpeed(double scale) {
     g_speedScale = scale;
     g_player.SetSpeedScale(scale);
-    if (g_lblSpeed) {
-        wchar_t buf[64] = {0};
-        swprintf_s(buf, L"倍速：%.2fx", scale);
-        SetWindowTextW(g_lblSpeed, buf);
+    if (g_speedEdit && !g_speedTyping) {
+        wchar_t buf[32] = {0};
+        swprintf_s(buf, L"%.2f", scale);
+        SetWindowTextW(g_speedEdit, buf);
     }
     if (g_speedBar) {
         SendMessageW(g_speedBar, TBM_SETPOS, TRUE,
                      static_cast<LPARAM>(static_cast<int>(scale * 100.0 + 0.5)));
     }
     RefreshInfo(true);
+}
+
+double TotalDurationMs() {
+    return g_compiledActive ? g_compiled.durationMs : g_chart.durationMs;
+}
+
+// Typed "2.5" in the speed box: accept 0.25x .. 4.00x, snap the slider with it.
+void CommitSpeedEdit() {
+    if (!g_speedEdit) {
+        return;
+    }
+    wchar_t buf[64] = {0};
+    GetWindowTextW(g_speedEdit, buf, 64);
+    wchar_t* end = nullptr;
+    const double v = wcstod(buf, &end);
+    while (end && *end && iswspace(*end)) {
+        ++end;
+    }
+    const bool ok = end != buf && end && *end == L'\0' && v > 0.0;
+    const double scale = ok ? std::clamp(v, 0.25, 4.0) : g_speedScale;
+    ApplySpeed(scale);
+    wchar_t shown[32] = {0};
+    swprintf_s(shown, L"%.2f", scale);
+    SetWindowTextW(g_speedEdit, shown);
+    if (!ok) {
+        SetStatus(L"倍速要填 0.25 到 4 之间的数字。");
+    } else if (v > 4.0 || v < 0.25) {
+        wchar_t msg[160] = {0};
+        swprintf_s(msg, L"倍速只支持 0.25x ~ 4.00x，已按 %.2fx 播放。", scale);
+        SetStatus(msg);
+    } else {
+        wchar_t msg[160] = {0};
+        swprintf_s(msg, L"倍速改为 %.2fx。", scale);
+        SetStatus(msg);
+    }
+}
+
+// Typed "3.4" in the progress box: jump to 3.4 s, same three-state seek rules
+// as dragging the bar.
+void CommitProgressEdit() {
+    if (!g_progEdit) {
+        return;
+    }
+    const double total = TotalDurationMs();
+    wchar_t buf[64] = {0};
+    GetWindowTextW(g_progEdit, buf, 64);
+    wchar_t* end = nullptr;
+    const double sec = wcstod(buf, &end);
+    while (end && *end && iswspace(*end)) {
+        ++end;
+    }
+    const bool ok = end != buf && end && (*end == L'\0') && sec >= 0.0;
+    if (!ok) {
+        wchar_t shown[32] = {0};
+        swprintf_s(shown, L"%.2f", g_player.Active() ? g_player.PositionMs() / 1000.0 : 0.0);
+        SetWindowTextW(g_progEdit, shown);
+        SetStatus(L"进度要填秒数，例如 3.4。");
+        return;
+    }
+    if (total <= 0.0) {
+        SetStatus(L"先载入谱面，再输入进度。");
+        return;
+    }
+    const double secClamped = std::clamp(sec, 0.0, total / 1000.0);
+    SeekTo(secClamped * 1000.0 / total);
+    if (sec > total / 1000.0) {
+        wchar_t msg[160] = {0};
+        swprintf_s(msg, L"谱面只有 %.2f s，已跳到结尾。", total / 1000.0);
+        SetStatus(msg);
+    }
+    wchar_t shown[32] = {0};
+    swprintf_s(shown, L"%.2f", g_player.Active() ? g_player.PositionMs() / 1000.0 : secClamped);
+    SetWindowTextW(g_progEdit, shown);
+}
+
+void CommitEdit(int id) {
+    if (id == kIdSpeedEdit) {
+        CommitSpeedEdit();
+    } else if (id == kIdProgEdit) {
+        CommitProgressEdit();
+    }
+}
+
+// Enter commits, Esc cancels, focus selects the whole number so typing replaces
+// it. Plain window-proc chaining (not SetWindowSubclass) so it also works on
+// systems where the comctl32 subclass helper is unavailable.
+WNDPROC g_speedOldProc = nullptr;
+WNDPROC g_progOldProc = nullptr;
+
+LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    const bool isSpeed = (hwnd == g_speedEdit);
+    const int id = isSpeed ? kIdSpeedEdit : kIdProgEdit;
+    WNDPROC old = isSpeed ? g_speedOldProc : g_progOldProc;
+
+    switch (msg) {
+    case WM_SETFOCUS:
+        (isSpeed ? g_speedTyping : g_progTyping) = true;
+        if (old) {
+            CallWindowProcW(old, hwnd, msg, wp, lp);
+        }
+        SendMessageW(hwnd, EM_SETSEL, 0, -1);
+        return 0;
+    case WM_KILLFOCUS:
+        (isSpeed ? g_speedTyping : g_progTyping) = false;
+        if (old) {
+            CallWindowProcW(old, hwnd, msg, wp, lp);
+        }
+        RefreshInfo(true);   // discard uncommitted text, show the live value again
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_RETURN) {
+            CommitEdit(id);
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if (wp == VK_ESCAPE) {
+            if (isSpeed) {
+                g_speedTyping = false;
+            } else {
+                g_progTyping = false;
+            }
+            RefreshInfo(true);
+            SetFocus(g_hwnd);
+            return 0;
+        }
+        break;
+    case WM_CHAR:
+        if (wp == L'\r' || wp == L'\n' || wp == 27) {
+            return 0;   // no ding for Enter / Esc
+        }
+        break;
+    case WM_GETDLGCODE:
+        return DLGC_WANTALLKEYS;
+    default:
+        break;
+    }
+    return old ? CallWindowProcW(old, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 void StopAllInternal() {
@@ -808,6 +964,12 @@ void CreateControls(HWND parent) {
     SendMessageW(g_progBar, TBM_SETTICFREQ, 100, 0);
     SendMessageW(g_progBar, TBM_SETPOS, TRUE, 0);
 
+    g_progEdit = make(L"EDIT", L"0.00", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
+                      232, 190, 120, 24, kIdProgEdit);
+    g_progOldProc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(g_progEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
+    g_lblProgUnit = make(L"STATIC", L"秒", SS_LEFT, 358, 196, 24, 18, 0);
+
     g_list      = CreateWindowExW(0, L"COMBOBOX", L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
                                   16, 224, 488, 200, parent,
@@ -820,7 +982,12 @@ void CreateControls(HWND parent) {
 
     g_info = make(L"STATIC", L"", SS_LEFT, 232, 12, 272, 176, 0);
 
-    g_lblSpeed = make(L"STATIC", L"倍速：1.00x", SS_LEFT, 16, 296, 200, 20, 0);
+    g_lblSpeed = make(L"STATIC", L"倍速", SS_LEFT, 16, 296, 40, 20, 0);
+    g_speedEdit = make(L"EDIT", L"1.00", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
+                       58, 293, 64, 24, kIdSpeedEdit);
+    g_speedOldProc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(g_speedEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
+    make(L"STATIC", L"x　0.25 ~ 4.00", SS_LEFT, 128, 296, 150, 18, 0);
     g_speedBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
                                  WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
                                  16, 318, 488, 30, parent,
@@ -1039,4 +1206,5 @@ void OnHotkey(int hotkeyId) {
 }
 
 } // namespace app
+
 

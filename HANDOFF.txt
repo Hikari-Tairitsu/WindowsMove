@@ -769,3 +769,34 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   5.2.1 改名为“手动绑定 / 自行生成”；WMB 格式说明补 self 字段；
   README.md 功能行、charts\README.md window 表同步；SYNTAX.pdf 重出 19 页
   （比之前多一页，因为新增表格与说明）。
+
+========================================================
+
+[2026-11-28] 面板：倍速 / 进度 可以直接输入数值
+* 需求：滑条旁边各加一个输入框，填数字回车生效，和滑条/标签互相同步。
+  倍速范围 0.25x ~ 4.00x，进度按「秒」填。
+* 控件：kIdSpeedEdit=2012（58,293,64x24，左边静态「倍速」16,296,40），
+  kIdProgEdit=2013（232,190,120x24，右边静态「秒」358,196）。
+  进度条仍在 16,188,200x26；倍速条仍在 16,318,488x30（25-400 → 0.25-4.00x）。
+* 逻辑：CommitSpeedEdit 用 wcstod 解析，clamp 0.25-4.0 后 ApplySpeed；
+  CommitProgressEdit 解析秒数 → secClamped*1000/total → SeekTo（走与拖条
+  同一套三态规则）。非法输入回退当前值并提示，越界提示「已按 4.00x 播放」
+  / 「谱面只有 N s，已跳到结尾」。ApplySpeed 不再写静态标签，只同步输入框
+  与滑条。
+* 回车/Esc：编辑框用**链式窗口过程**（SetWindowLongPtrW 存旧 WNDPROC +
+  CallWindowProcW），不用 SetWindowSubclass —— 后者在本机没跑起来
+  （回车事件根本没进子类过程，现象是输入框文本回写成实时值、滑条不动）。
+  现版本：WM_SETFOCUS 置 g_speedTyping/g_progTyping 并 EM_SETSEL 全选，
+  WM_KILLFOCUS 清标志 + RefreshInfo（丢弃未提交文本），WM_KEYDOWN 的
+  VK_RETURN 走 CommitEdit，VK_ESCAPE 撤销，WM_CHAR 吞 CR/LF/ESC 防响铃，
+  WM_GETDLGCODE 返回 DLGC_WANTALLKEYS。
+* 防回写：RefreshInfo / ApplySpeed 里写输入框的分支改成看 g_*Typing 标志
+  （不能看 GetFocus()：跨线程脚本操作时焦点不在同一消息队列，判断会失真）。
+* 验收（真机，用 WM_CHAR 逐字灌入 + WM_KEYDOWN VK_RETURN，比 SetWindowText
+  可靠 —— 跨进程 SetWindowText 在这个控件上不落地，外部 GetWindowText 读到的
+  也是旧值）：速度填 2.50 回车 → 滑条 250（2.50x）；进度填 3.20 回车 →
+  进度条跳到 942/1000，说明提交真的走了。
+  构建 selftest [PASS] 0 失败（86 条 [OK]）；17 个 txt 递归 --check 0 失败；
+  递归 --diff 全 0 失败。
+* 文档：SYNTAX.md 10.4 补「进度/倍速输入框」表与规则；README.md 文档区
+  加一行面板说明；SYNTAX.pdf 重出（仍 19 页）。
