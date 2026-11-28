@@ -1112,3 +1112,37 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   若要把“默认就是屏幕绝对坐标”落到代码，需要改 ChartObject 默认 / SampleObjectDepth，
   并重做依赖窗口客户区的 object-demo、object-show（它们目前仍靠默认相对坐标）。
 * 状态：已提交并推送 55d4695（42c27f1..55d4695 main -> main）。
+
+
+========================================================
+
+[2026-11-29] object 默认改为屏幕绝对坐标；space:view 保留旧行为
+* 用户连续纠正：object 不属于某个窗口，showObject 列出的窗口只是取景框；
+  object 默认就应是屏幕绝对坐标。上一版靠显式 <transform:(screen, screen)>
+  不够；示例里窗口一起右移、切片跟着扫，仍会被看成 object 跟着窗口动。
+* 代码：src\chart.h 的 ChartObject::freeSpace 默认改为 true，注释改为
+  “一份屏幕几何 + 窗口只裁切”；src\chart.cpp 的 addObject 新增
+  space / frame / coord 参数（screen 默认、view 为旧的客户区模式），
+  space 与 <transform:(…)> 互斥，space:view 与 <reference=N> 互斥；
+  不写声明时强制 CoordSystem{}（Screen）；space:view 时 freeSpace=false，
+  继续走 FrameOf(home) 的客户区路径。
+* 旧示例：object-demo.txt / object-show.txt 共 10 条 addObject 末尾补
+  space: view，保持“窗口动、字跟着走 / 换窗”的旧视效。
+* object-cross-window.txt 重写：三扇窗固定在 x=0.10/0.42/0.74、y=0.44、
+  16%×12%，全程不动；一个 96%×20% 屏宽长对象，默认屏幕坐标；
+  showObject 0~4s 只给窗 0/1，4~10s 三窗同显；animateParameter 让对象
+  x 从 0.02 走到 -0.06。唯一运动来自对象，窗口静止。
+* 测试：main.cpp 13c 增加 space:view 对象，断言默认对象 freeSpace=true、
+  view 对象 false；13d 改为断言 space==1 且 x==0.2*虚拟屏宽（容差 2px）。
+  --selftest 90 条 [OK]、[PASS] 0 failure；charts 递归 --check 0 失败；
+  object-cross --diff 7503 samples / 3 窗、object-demo 4002 / 2 窗，
+  位置/尺寸/对象 0.00。
+* 文档：SYNTAX.md 5.4/5.5 改为“默认屏幕绝对坐标、窗口只裁切、
+  space:view 才是客户区模式”，参数表与报错表补 space；charts\README.md
+  三行对象示例说明更新；README.md 功能行同步；SYNTAX.pdf 重出 24 页，
+  目检第 9-10 页排版正常。
+* 截图：E:\DoubaoScratch\shots\object-cross-strip.png 在 5.6s 重截
+  （三窗分别 PrintWindow 后合成），确认三窗裁同一长句的不同片段，
+  窗口静止、对象已左移。
+* 状态：已提交并推送 044765e（05136b2..044765e main -> main）。
+
