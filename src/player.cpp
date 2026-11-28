@@ -19,11 +19,16 @@ constexpr double kMinSpeed = 0.1;
 constexpr double kMaxSpeed = 10.0;
 constexpr wchar_t kStageClass[] = L"WindowsMoveStage";
 
-// What a stage window paints: its chart index plus whatever addObject put on it.
+// What a stage window paints: its chart index, the objects currently on it, and
+// a cached background bitmap (the gradient is per-pixel work, far too heavy to
+// rebuild at 60 Hz just because an object moved).
 // Owned by the window itself (created in WM_CREATE, freed in WM_NCDESTROY).
 struct StageContent {
     int index = 0;
-    std::vector<CompiledObject> objects;
+    std::vector<DrawnObject> objects;
+    HBITMAP bg = nullptr;
+    int bgW = 0;
+    int bgH = 0;
 };
 
 // The self-hosted windows are stages: no title bar, no chrome. Flat grey
@@ -71,7 +76,7 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
     const int w = rc.right - rc.left;
     const int hgt = rc.bottom - rc.top;
     SetBkMode(dc, TRANSPARENT);
-    for (const CompiledObject& o : content.objects) {
+    for (const DrawnObject& o : content.objects) {
         const auto axis = [&](double v, int span) {
             return static_cast<int>(std::lround(o.percent ? v * span : v));
         };
@@ -116,25 +121,8 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
     }
 }
 
-void PaintStage(HWND hwnd, HDC target) {
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    const int w = rc.right - rc.left;
-    const int hgt = rc.bottom - rc.top;
-    if (w <= 0 || hgt <= 0) {
-        return;
-    }
-
-    StageContent* content = reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    const int index = content ? content->index : 0;
-    const COLORREF accent = AccentFor(index);
-
-    // Off-screen buffer: stages are moved every frame, so painting straight to
-    // the window would flicker.
-    HDC dc = CreateCompatibleDC(target);
-    HBITMAP bmp = CreateCompatibleBitmap(target, w, hgt);
-    HGDIOBJ oldBmp = SelectObject(dc, bmp);
-
+void RenderStageBackground(HDC dc, int w, int hgt, COLORREF accent) {
+    RECT rc{0, 0, w, hgt};
     FillVGradient(dc, rc, Mix(RGB(16, 17, 24), accent, 0.10),
                   Mix(RGB(34, 36, 50), accent, 0.04));
 
@@ -165,6 +153,54 @@ void PaintStage(HWND hwnd, HDC target) {
         FillRect(dc, &r, bk);
     }
     DeleteObject(bk);
+}
+
+void PaintStage(HWND hwnd, HDC target) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int w = rc.right - rc.left;
+    const int hgt = rc.bottom - rc.top;
+    if (w <= 0 || hgt <= 0) {
+        return;
+    }
+
+    StageContent* content = reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    const int index = content ? content->index : 0;
+    const COLORREF accent = AccentFor(index);
+    const int inset = 6;   // the placeholder rule keeps clear of the brackets
+
+    // Off-screen buffer: stages are moved every frame, so painting straight to
+    // the window would flicker.
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bmp = CreateCompatibleBitmap(target, w, hgt);
+    HGDIOBJ oldBmp = SelectObject(dc, bmp);
+
+    // The gradient and furniture only change with the client size; keep them in
+    // a bitmap so an animated object only costs one blit plus its own text.
+    const bool needBg = !content || !content->bg || content->bgW != w || content->bgH != hgt;
+    if (needBg) {
+        RenderStageBackground(dc, w, hgt, accent);
+        if (content) {
+            HDC cacheDc = CreateCompatibleDC(target);
+            HBITMAP cache = CreateCompatibleBitmap(target, w, hgt);
+            HGDIOBJ oldCache = SelectObject(cacheDc, cache);
+            BitBlt(cacheDc, 0, 0, w, hgt, dc, 0, 0, SRCCOPY);
+            SelectObject(cacheDc, oldCache);
+            DeleteDC(cacheDc);
+            if (content->bg) {
+                DeleteObject(content->bg);
+            }
+            content->bg = cache;
+            content->bgW = w;
+            content->bgH = hgt;
+        }
+    } else {
+        HDC cacheDc = CreateCompatibleDC(target);
+        HGDIOBJ oldCache = SelectObject(cacheDc, content->bg);
+        BitBlt(dc, 0, 0, w, hgt, cacheDc, 0, 0, SRCCOPY);
+        SelectObject(cacheDc, oldCache);
+        DeleteDC(cacheDc);
+    }
 
     if (content && !content->objects.empty()) {
         // The chart supplied its own content: the placeholder number goes away.
@@ -227,7 +263,12 @@ LRESULT CALLBACK StageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         StageContent* content =
             reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        delete content;
+        if (content) {
+            if (content->bg) {
+                DeleteObject(content->bg);
+            }
+            delete content;
+        }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     case WM_ERASEBKGND:
@@ -450,6 +491,66 @@ ChartSample WindowPlayer::SampleAt(double positionMs, int windowIndex) const {
     return SampleChart(*chart_, positionMs, windowIndex);
 }
 
+std::vector<DrawnObject> WindowPlayer::ObjectsAt(double positionMs, int windowIndex) const {
+    if (compiled_) {
+        return ObjectsForWindow(*compiled_, positionMs, windowIndex);
+    }
+    if (chart_) {
+        return ObjectsForWindow(*chart_, positionMs, windowIndex);
+    }
+    return {};
+}
+
+bool WindowPlayer::HasObjects() const {
+    if (compiled_) {
+        return !compiled_->objectTable.empty();
+    }
+    return chart_ && !chart_->objects.empty();
+}
+
+namespace {
+
+bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObject>& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    const auto close = [](double x, double y) { return std::fabs(x - y) <= 1e-6; };
+    for (size_t i = 0; i < a.size(); ++i) {
+        const DrawnObject& p = a[i];
+        const DrawnObject& q = b[i];
+        if (p.index != q.index || p.percent != q.percent || p.text != q.text ||
+            !close(p.x, q.x) || !close(p.y, q.y) || !close(p.width, q.width) ||
+            !close(p.height, q.height)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+void WindowPlayer::ApplyObjects(double positionMs) {
+    if (!HasObjects()) {
+        return;
+    }
+    for (HWND hwnd : owned_) {
+        if (!IsWindow(hwnd)) {
+            continue;
+        }
+        StageContent* content =
+            reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!content) {
+            continue;
+        }
+        std::vector<DrawnObject> next = ObjectsAt(positionMs, content->index);
+        if (SameObjects(content->objects, next)) {
+            continue;
+        }
+        content->objects = std::move(next);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
 double WindowPlayer::LayerOf(int windowIndex) const {
     if (compiled_) {
         return CompiledLayerOf(*compiled_, windowIndex);
@@ -487,36 +588,8 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
     owned_.clear();
     EnsureStageClass();
 
-    // Objects that belong to one window, taken from whichever form is playing.
-    auto objectsFor = [&](int index) {
-        std::vector<CompiledObject> list;
-        if (compiled_) {
-            const CompiledWindow* w = compiled_->FindWindow(index);
-            if (w) {
-                list = w->objects;
-            }
-        } else if (chart_) {
-            for (const ChartObject& o : chart_->objects) {
-                if (o.window != index) {
-                    continue;
-                }
-                CompiledObject co;
-                co.index = o.index;
-                co.x = o.x;
-                co.y = o.y;
-                co.width = o.width;
-                co.height = o.height;
-                co.percent = o.percent;
-                co.text = o.text;
-                list.push_back(std::move(co));
-            }
-            std::sort(list.begin(), list.end(),
-                      [](const CompiledObject& a, const CompiledObject& b) {
-                          return a.index < b.index;
-                      });
-        }
-        return list;
-    };
+    // Objects that belong to one window at the first frame.
+    auto objectsFor = [&](int index) { return ObjectsAt(0.0, index); };
 
     for (const WindowTarget& t : targets) {
         HWND hwnd = t.hwnd;
@@ -718,6 +791,7 @@ void WindowPlayer::Apply(double positionMs) {
         }
         ApplyTo(st, positionMs);
     }
+    ApplyObjects(positionMs);
 
     // Every bound window is gone: stop asking the host for more frames.
     const bool any = std::any_of(wins_.begin(), wins_.end(),

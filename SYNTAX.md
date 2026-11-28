@@ -102,12 +102,13 @@ animateParameter(800, 1600, object: window(0), parameter: y, value: (0.20, 0.70)
 animateParameter(0, 2000, object: window(2), parameter: width, value: (0.25, 0.10))
 animateParameter(0, 2000, object: window(1, 3), parameter: height, value: (0.20, 0.30))
 animateParameter(0, 2000, object: clock(2), parameter: bpm, value: (120, 300))
+animateParameter(0, 2000, object: obj(5), parameter: x, value: (0.10, 0.60))    显示对象的 x
 ```
 
 | 键 | 别名 | 说明 |
 | --- | --- | --- |
 | 第 1、2 个位置参数 | — | 时间区间 `t1, t2`，`t2 > t1`，相对所在计时器 |
-| `object` | `obj` | **操控对象**：`window(N)`（也可以 `window(1, 2)` 一次给多个）或 `clock(N)`，二选一 |
+| `object` | `obj` | **操控对象**：`window(N)`（也可以 `window(1, 2)` 一次给多个）、`clock(N)`、`obj(N)`（`addObject` 的对象），三选一 |
 | `parameter` | `param` / `prop` | **被控参数**：`x` / `y` / `width` / `height` / `bpm`（别名 `left` / `top` / `w` / `h` / `speed`） |
 | `value` | — | 初末值 `(初值, 末值)`；也可以拆成 `from: a, to: b` |
 
@@ -115,13 +116,13 @@ animateParameter(0, 2000, object: clock(2), parameter: bpm, value: (120, 300))
 
 - `object: window(N)` 的 `N` 是 `addWindow` 声明的编号；**主窗口就是 0 号**，同样要先声明初始状态
 - `object: clock(N)` 只能配 `parameter: bpm`，并且要写在顶层（不能挂在 `<clock=N>` 里）；主计时器 0 是基准，不能改
+- `object: obj(N)` 改对象的几何，值按对象声明的单位（percent 就写比例），不能配 `bpm`；详见 5.6
 - 窗口参数里 `x` / `y` 是**窗口中心**（按 `CoordUnits`），`width` / `height` 是尺寸，都要大于 0
 - **x 和 y 各自独立**：只动 x 时 y 保持窗口当前位置，只动 y 时 x 保持不变
 - 参数只在区间内生效，区间外「不说话」——窗口停在那儿，交给别的语句（`movePosition` 等）接管
 - 可以带 `=<group:N>`：这个参数动画作为操作组成员，和其他成员共用组的时间轴与缓动
-- 同一个窗口的同一个参数，在同一计时器里**不能有重叠的区间**（会报错并指出行号）
+- 同一个窗口（或同一个对象）的同一个参数，在同一计时器里**不能有重叠的区间**（会报错并指出行号）
 - 采样按窗口分开进行：每条语句只对 `window=(…)` 里点到的窗口说话，所以不同窗口可以有各自的时间轴
-- 播放层目前只驱动 0 号窗口，`window(2)` 之类的动作只被记录下来，等窗口绑定接上才真正动
 
 **简写**（`object` / `parameter` 都省略时，用参数名直接带初末值）：
 
@@ -323,30 +324,64 @@ bindWindow(index: 1, target: self)
 
 ## 5.4 显示对象：`addObject(...)`
 
-窗口只是画框，`addObject` 往画框里放文字：
+对象像 PowerPoint 里的一个物件：它属于谱面，不绑在某一个窗口上。`addObject` 只声明它长什么样、放在哪，**什么时候、在哪个窗口露面由 `showObject` 决定**（5.5）。
 
 ```
 addObject(index: 0, window: 0, x: 0.06, y: 0.07, width: 0.88, height: 0.26, text: "WindowsMove")
-addObject(index: 1, window: 0, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题")
+addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题")
 ```
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
-| `index` | 是 | 对象编号，同一个宿主窗口里唯一；**画的时候按编号升序**，大的盖在上面 |
-| `window` | 否 | 宿主窗口的 `addWindow` 编号，默认 `0`（主窗口）；宿主必须先用 `addWindow` 声明 |
-| `x` / `y` 或 `position: (x, y)` | 是 | 对象的左上角（窗口客户区里），单位跟 `CoordUnits` 走 |
+| `index` | 是 | 对象编号，**全谱唯一**（0~65535）；画的时候按编号升序，大的盖在上面 |
+| `window` | 否 | 默认显示在哪个窗口，默认 `0`（主窗口）；必须先用 `addWindow` 声明 |
+| `x` / `y` 或 `position: (x, y)` | 是 | 对象的左上角，单位跟 `CoordUnits` 走 |
 | `width` / `height` 或 `size: (w, h)` | 是 | 对象框大小，必须大于 0 |
 | `text` | 是 | 要画的文字，建议加双引号；引号里的 `#`、`//`、逗号不会被当成注释或分隔 |
 
 几个约定：
 
-* 坐标和尺寸都以**宿主窗口的客户区**为基准：`percent` 是客户区宽/高的比例（`0.5` 就是一半），`px` 是从客户区左上角起的像素。
-* 窗口被 `movePosition` / `controlSize` 拖着走、缩放时，文字跟着窗口一起动、一起被拉伸（字号按对象框高度算，框变高字就变大）。
+* 坐标和尺寸以**显示它的那个窗口的客户区**为基准：`percent` 是客户区宽/高的比例（`0.5` 就是一半），`px` 是从客户区左上角起的像素。同一个对象出现在大小不同的窗口里，会各自按那个窗口的比例摆。
+* 窗口被 `movePosition` / `controlSize` 拖着走、缩放时，对象跟着窗口一起动、一起被拉伸（字号按对象框高度算，框变高字就变大）。
 * 文字在对象框里居中、单行；太长会先缩字号、再省略。
-* **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，写在它身上的对象会被安静忽略（和空窗口一个待遇）。
-* 目前 `addObject` 只是"静态摆放"：还没有为对象写 `movePosition` / `animateParameter` 之类的动作，这一步等下一轮语法。
+* **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，落在它身上的对象会被安静忽略（和空窗口一个待遇）。
+* **不写 `showObject` 的对象默认全程待在自己的 `window`**，所以老谱子（只写 `addObject`）看起来和以前一样。
 
-宿主窗口里有对象时，舞台窗不再画那个占位的大编号；没有对象时才回到"编号 + 角标"的样子。
+窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
+
+## 5.5 出场时间与窗口：`showObject(...)`
+
+```
+showObject(0, 3000, object: 1, window: 0)
+showObject(3000, 7000, object: 1, window: 1)
+showObject(4000, 9000, object: 2, window: (0, 2))
+```
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| 第 1、2 个位置参数 | 是 | 出现区间 `t1, t2)`，`t2 > t1`，相对所在计时器 |
+| `object` | 是 | 对象编号（`addObject` 的 `index`） |
+| `window` | 否 | 在哪些窗口露面：单个编号或 `(A, B, …)`；缺省用对象自己的 `window`（也可以由外层 `<window=(…)>` 给） |
+
+规则：
+
+* 区间是**左闭右开**：到 `t2` 那一刻就消失。同一个对象可以写多条 `showObject`，同一时刻的可见窗口取**并集**——所以「4~9 秒同时在 0 号和 2 号窗」只需要一条 `window: (0, 2)`，也可以写成两条重叠的。
+* 区间之间留空隙 = 这段时间它不存在（舞台窗回到占位编号）。想让一个对象「0~3 秒在 0 号、3~7 秒在 1 号」，就写两段（示例 `charts\window\object-show.txt`）。
+* `showObject` 是**排时间的语句**：写在 `<clock=N>` 里就用那个计时器的本地时间，可以带 `<window=(…)>` 默认目标；不能打 `=<group:N>`，也不接受 `<reference=N>`（对象本来就跟着显示它的窗口走）。
+* 对象的几何只存一份：无论同时在几个窗口露面，位置/尺寸都是同一套值，各窗口按自己的客户区换算。
+
+## 5.6 对象的参数动画：`animateParameter(..., object: obj(N), ...)`
+
+`animateParameter` 是通用参数控制器，对象也接进来了：
+
+```
+animateParameter(1000, 11000, object: obj(4), parameter: x, value: (0.10, 0.66))
+animateParameter(1000, 6000,  object: obj(4), parameter: width, value: (0.16, 0.30))
+```
+
+* 可以改 `x` / `y` / `width` / `height`，值**按对象声明的单位**解释：`percent` 谱里初末值就是比例，不会再换算成像素。
+* 和窗口参数一样只在区间内生效、可以打组（`=<group:N>`）、同一对象的同一参数不能有重叠区间；`bpm` 不适用。
+* 对象动画和 `showObject` 互不干扰：动画改几何，出场段决定这一帧画不画、画在哪些窗口。所以可以让对象「一边走一边换窗」。
 
 ## 6. 计时器
 
@@ -595,9 +630,18 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `addWindow` 少了 `layer` | 报错："必须指定 layer" |
 | `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
 | `addWindow` 带 `=<group:N>` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
+| `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
+| `addObject` 的 `window` 没声明 / `text` 为空 / 宽高越界 | 报错 |
+| `showObject` 指向没声明的对象 | 报错，带行号 |
+| `showObject` 的 `window` 列表为空 / 编号没声明 | 报错 |
+| `showObject` 的结束时间不大于开始时间 | 报错 |
+| `showObject` 打 `=<group:N>` 或带 `<reference=N>` | 报错 |
+| `animateParameter` 指向对象却写 `bpm`、或宽高 ≤ 0 | 报错 |
+| `animateParameter` 指向对象却带 `<reference=N>` | 报错："对象不需要参考窗口" |
+| `animateParameter` 对一个对象的同一参数时段重叠 | 报错，带行号 |
 | `animateParameter` 的 `window` 与 `clock` 同时出现 | 报错："只能二选一" |
 | `animateParameter` 的 `object` 与 `window` / `clock` 混写 | 报错："只能写一种" |
-| `animateParameter` 的 `object` 不是 `window(…)` / `clock(…)` | 报错 |
+| `animateParameter` 的 `object` 不是 `window(…)` / `clock(…)` / `obj(…)` | 报错 |
 | `animateParameter` 的 `parameter` 不是 x / y / width / height / bpm | 报错"不认识" |
 | `animateParameter` 的 `parameter` 与 `x: (…)` 之类混写 | 报错"只能写一种" |
 | `animateParameter` 用 `parameter: x` 却漏了 `value: (from, to)` | 报错"要给初末值" |

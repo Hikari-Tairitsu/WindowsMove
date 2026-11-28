@@ -34,18 +34,36 @@ struct CompiledSample {
     int32_t h = 0;
 };
 
-// A text object owned by one compiled window (see ChartObject). Coordinates are
-// host-relative: percent means a fraction of the window's client rect, px means
-// pixels from its top-left corner. Kept as doubles because the host window is
-// resized every frame and the text has to follow it.
+// A visibility span baked from showObject, on the master timeline.
+struct CompiledShow {
+    double           startMs = 0.0;
+    double           endMs = 0.0;
+    std::vector<int> windows;   // empty = the object's default window
+};
+
+// One row of an object's animation: absolute geometry in declaration units
+// (percent stays percent, px stays px), so playback is pure interpolation.
+struct CompiledObjectSample {
+    double x = 0.0;
+    double y = 0.0;
+    double w = 0.0;
+    double h = 0.0;
+};
+
+// A display object of the score (see ChartObject). It belongs to the chart, not
+// to a window: `window` is just where it is shown by default. `samples` is empty
+// for a static object and otherwise has one row per stepMs plus the exact end.
 struct CompiledObject {
     int          index = 0;
-    double       x = 0.0;
+    int          window = 0;
+    bool         percent = false;
+    double       x = 0.0;      // base geometry, declaration units
     double       y = 0.0;
     double       width = 0.0;
     double       height = 0.0;
-    bool         percent = false;
     std::wstring text;
+    std::vector<CompiledShow> shows;
+    std::vector<CompiledObjectSample> samples;
 };
 
 struct CompiledWindow {
@@ -56,7 +74,6 @@ struct CompiledWindow {
     std::wstring bindingTitle;   // bindWindow target (empty = none)
     bool bindingExact = false;
     bool bindingSelf = false;    // bindWindow asked the player to spawn this window
-    std::vector<CompiledObject> objects;   // addObject, ascending index
 };
 
 struct CompiledChart {
@@ -70,8 +87,10 @@ struct CompiledChart {
     int clocks = 0;
     int params = 0;
     int objects = 0;
+    int shows = 0;
     std::wstring targetTitle;
     std::vector<CompiledWindow> windows;
+    std::vector<CompiledObject> objectTable;            // ascending index
     std::vector<std::vector<CompiledSample>> samples;   // one row per window
 
     bool Empty() const { return windows.empty() || durationMs <= 0.0; }
@@ -90,6 +109,10 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
 // Playback-side lookup: nearest row, linearly interpolated when both sides say
 // the same kind of thing. `ms` is master time, already clamped / looped.
 ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowIndex);
+
+// Everything window `windowIndex` should paint at ms, ascending by index.
+std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
+                                          int windowIndex);
 
 // Layer lookup, shared with the player's z-order pass.
 double CompiledLayerOf(const CompiledChart& chart, int windowIndex);

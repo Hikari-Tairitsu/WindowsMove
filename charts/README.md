@@ -40,6 +40,7 @@
 | `bind-demo.txt` | 4 s | bindWindow：0/1 号按标题绑定、2 号故意留空（空窗口动作不显示）；面板手动绑定 |
 | `self-demo.txt` | 5 s | `bindWindow(target: self)`：三个窗口全由播放器自行生成，不用提前开窗，点播放就演 |
 | `object-demo.txt` | 8 s | `addObject`：往自建窗里写标题 / 副标题 / 中文，窗口移动缩放时文字跟着走 |
+| `object-show.txt` | 12 s | 对象的出场与动画：`showObject` 让同一物件在三个窗口间切换、同时出现在两窗，`animateParameter(object: obj(N))` 驱动游标走过 |
 | `reference-demo.txt` | 4 s | `<reference=N>` 相对坐标：坐标 = 参考窗口中心 + 偏移，子窗口跟着母窗口跑 |
 
 ## `animate/`：缓动与参数动画

@@ -219,9 +219,9 @@ int RunApp(HINSTANCE instance, const std::wstring& chartFile) {
 }
 
 void PrintChartSummary(const wmove::Chart& chart) {
-    printf("params  : %zu   moves: %zu   sizes: %zu   objects: %zu   clocks: %zu\n",
+    printf("params  : %zu   moves: %zu   sizes: %zu   objects: %zu   shows: %zu   clocks: %zu\n",
            chart.ParamAnimCount(), chart.MoveCount(), chart.SizeCount(), chart.ObjectCount(),
-           chart.clocks.size());
+           chart.ShowCount(), chart.clocks.size());
     if (!chart.groups.empty()) {
         printf("groups  :");
         for (const wmove::Group& g : chart.groups) {
@@ -351,8 +351,8 @@ int RunCheckCompiled(const std::wstring& file) {
     printf("\n");
     printf("duration: %.2f s   step: %.2f ms   loop: %s   windows: %zu\n", c.durationMs / 1000.0,
            c.stepMs, c.loop ? "on" : "off", c.windows.size());
-    printf("segments: moves %d   sizes %d   clocks %d   params %d   objects %d\n", c.moves,
-           c.sizes, c.clocks, c.params, c.objects);
+    printf("segments: moves %d   sizes %d   clocks %d   params %d   objects %d   shows %d\n",
+           c.moves, c.sizes, c.clocks, c.params, c.objects, c.shows);
     for (const wmove::CompiledWindow& w : c.windows) {
         printf("  #%d layer %.2f", w.index, w.layer);
         if (w.hasRect) {
@@ -390,7 +390,9 @@ int RunDiff(const std::wstring& file) {
 
     double worstPos = 0.0;
     double worstSize = 0.0;
+    double worstObj = 0.0;
     double worstAt = 0.0;
+    double worstObjAt = 0.0;
     int worstIndex = -1;
     size_t checked = 0;
     for (double t = 0.0; t <= chart.durationMs; t += step) {
@@ -415,6 +417,25 @@ int RunDiff(const std::wstring& file) {
                                           std::fabs(double(direct.size.cy - table.size.cy)));
                 worstSize = std::fmax(worstSize, d);
             }
+            if (chart.ObjectCount() > 0) {
+                const std::vector<wmove::DrawnObject> a = wmove::ObjectsForWindow(chart, t, idx);
+                const std::vector<wmove::DrawnObject> b = wmove::ObjectsForWindow(compiled, t, idx);
+                double d = (a.size() == b.size()) ? 0.0 : 1000000.0;
+                for (size_t k = 0; k < a.size() && k < b.size(); ++k) {
+                    if (a[k].index != b[k].index || a[k].text != b[k].text) {
+                        d = 1000000.0;
+                        break;
+                    }
+                    d = std::fmax(d, std::fabs(a[k].x - b[k].x));
+                    d = std::fmax(d, std::fabs(a[k].y - b[k].y));
+                    d = std::fmax(d, std::fabs(a[k].width - b[k].width));
+                    d = std::fmax(d, std::fabs(a[k].height - b[k].height));
+                }
+                if (d > worstObj) {
+                    worstObj = d;
+                    worstObjAt = t;
+                }
+            }
         }
     }
     printf("[OK] diff ");
@@ -427,7 +448,11 @@ int RunDiff(const std::wstring& file) {
         printf(" (window %d at %.0f ms)", worstIndex, worstAt);
     }
     printf("\nsize    : max deviation %.2f px\n", worstSize);
-    return (worstPos <= 1.0 && worstSize <= 1.0) ? 0 : 2;
+    if (chart.ObjectCount() > 0) {
+        printf("objects : max deviation %.4f (declaration units, at %.0f ms)\n", worstObj,
+               worstObjAt);
+    }
+    return (worstPos <= 1.0 && worstSize <= 1.0 && worstObj <= 1e-3) ? 0 : 2;
 }
 
 int RunCheck(const std::wstring& file) {
@@ -948,9 +973,9 @@ int RunSelfTest() {
                                    oc.objects[0].index == 1 && oc.objects[0].percent &&
                                    oc.objects[0].text == L"hello, world";
                 const wmove::CompiledChart cc = wmove::CompileChart(oc);
-                const wmove::CompiledWindow* cw = cc.FindWindow(0);
-                const bool okComp = cw && cw->objects.size() == 1 && cc.objects == 1 &&
-                                    cw->objects[0].text == L"hello, world";
+                const bool okComp = cc.objects == 1 && cc.objectTable.size() == 1 &&
+                                    cc.objectTable[0].text == L"hello, world" &&
+                                    cc.objectTable[0].window == 0;
                 if (!okObj || !okComp) {
                     printf("[FAIL] addObject: parsed=%d compiled=%d\n", okObj ? 1 : 0,
                            okComp ? 1 : 0);
@@ -958,6 +983,54 @@ int RunSelfTest() {
                 } else {
                     printf("[OK] addObject: position/size/text parsed and compiled (%zu object)\n",
                            oc.objects.size());
+                }
+            }
+        }
+
+        // 13d) showObject + animateParameter(object: obj(N)) — an object that
+        // lives on the chart, appears in different windows over time and moves.
+        {
+            const wchar_t* showChart =
+                L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
+                L"addWindow(index: 1, x: 0.5, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
+                L"addObject(index: 1, position: (0.1, 0.1), size: (0.8, 0.2), text: \"hi\")\n"
+                L"showObject(0, 1000, object: 1, window: 0)\n"
+                L"showObject(1000, 2000, object: 1, window: (1))\n"
+                L"animateParameter(0, 1000, object: obj(1), parameter: x, value: (0.1, 0.3))\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"bindWindow(index: 1, target: self)\n"
+                L"movePosition(0, 2000, 0.5, 0.5, 0.6, 0.5)\n";
+            wmove::Chart sc;
+            std::wstring err;
+            if (!wmove::ParseChartText(showChart, sc, err)) {
+                printf("[FAIL] showObject: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const bool okShows = sc.ShowCount() == 2 && sc.clocks[0].shows.size() == 2 &&
+                                     sc.clocks[0].shows[1].windows.size() == 1 &&
+                                     sc.clocks[0].shows[1].windows[0] == 1 &&
+                                     sc.clocks[0].objParams.size() == 1 &&
+                                     sc.clocks[0].objParams[0].object == 1;
+                const wmove::CompiledChart cc = wmove::CompileChart(sc);
+                const bool okCompiled =
+                    cc.shows == 2 && cc.objectTable.size() == 1 &&
+                    cc.objectTable[0].shows.size() == 2 && !cc.objectTable[0].samples.empty();
+                const std::vector<wmove::DrawnObject> w0 = wmove::ObjectsForWindow(cc, 500.0, 0);
+                const std::vector<wmove::DrawnObject> w1 = wmove::ObjectsForWindow(cc, 500.0, 1);
+                const std::vector<wmove::DrawnObject> late = wmove::ObjectsForWindow(cc, 1500.0, 1);
+                const bool okPlay = w0.size() == 1 && w1.empty() && late.size() == 1 &&
+                                    std::fabs(w0[0].x - 0.2) < 0.02;
+                if (!okShows || !okCompiled || !okPlay) {
+                    printf("[FAIL] showObject: parsed=%d compiled=%d play=%d x=%.4f\n",
+                           okShows ? 1 : 0, okCompiled ? 1 : 0, okPlay ? 1 : 0,
+                           w0.empty() ? -1.0 : w0[0].x);
+                    ++failures;
+                } else {
+                    printf("[OK] showObject/obj animate: 2 spans, x ramps 0.1->0.3, "
+                           "window switch at 1.0 s\n");
                 }
             }
         }

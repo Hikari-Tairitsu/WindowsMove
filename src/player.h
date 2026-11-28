@@ -82,8 +82,15 @@ private:
     bool   InitialRect(int windowIndex, RECT& out) const;
     double LayerOf(int windowIndex) const;
     ChartSample SampleAt(double positionMs, int windowIndex) const;
+    // Everything chart window `index` should paint at this instant (objects and
+    // their animateParameter values), in ascending object index.
+    std::vector<DrawnObject> ObjectsAt(double positionMs, int windowIndex) const;
     void   Apply(double positionMs);
     void   ApplyTo(WindowState& st, double positionMs);
+    // Refresh the objects painted inside the player-made stage windows. Static
+    // objects compare equal every frame, so only real changes repaint.
+    void   ApplyObjects(double positionMs);
+    bool   HasObjects() const;
     // Push the real windows into the chart's stacking order. Cheap no-op while
     // the order is already in place.
     void   ApplyZOrder(bool force);

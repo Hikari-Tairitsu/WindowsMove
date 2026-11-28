@@ -117,6 +117,41 @@ struct ParamSegment {
     double to = 0.0;
 };
 
+// showObject(t1, t2, object: N [, window: W | (A, B, …)])
+// During [t1, t2) this object is on screen inside the listed windows; several
+// showObject statements may overlap, and the visible window set is their union.
+// Without a `window` the object's own default window is used, and an object
+// with no showObject at all is shown for the whole chart.
+// Timed like every other statement: local to the <clock=N> scope it sits in.
+struct ObjectShowSegment {
+    size_t           line = 0;
+    double           startMs = 0.0;   // local to the owning clock
+    double           endMs = 0.0;
+    double           masterStartMs = 0.0;
+    double           masterEndMs = 0.0;
+    int              object = 0;
+    std::vector<int> windows;   // empty = the object's default window
+};
+
+// animateParameter(t1, t2, object: obj(N), parameter: x|y|width|height,
+//                  value: (from, to))
+// One geometry property of one object ramps over the span, in the same units the
+// object was declared in (percent stays percent).
+enum class ObjectParamProp { X, Y, Width, Height };
+
+struct ObjectParamSegment {
+    size_t           line = 0;
+    double           startMs = 0.0;   // local to the owning clock
+    double           endMs = 0.0;
+    double           masterStartMs = 0.0;
+    double           masterEndMs = 0.0;
+    int              group = 0;
+    int              object = 0;
+    ObjectParamProp  prop = ObjectParamProp::X;
+    double           from = 0.0;
+    double           to = 0.0;
+};
+
 // One timer. Clock 0 is the master: it starts at 0, runs the whole chart and its
 // parameters are the baseline. Sub clocks are introduced by addClock and get
 // their own start / duration / bpm.
@@ -136,6 +171,8 @@ struct Clock {
     std::vector<MoveSegment>  moves;    // stored in the clock's own time
     std::vector<SizeSegment>  sizes;
     std::vector<WindowParamSegment> winParams;
+    std::vector<ObjectParamSegment> objParams;   // animateParameter(object: …)
+    std::vector<ObjectShowSegment>  shows;       // showObject visibility spans
 };
 
 // addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)
@@ -165,24 +202,31 @@ struct WindowBinding {
     bool         self = false;    // player-generated window, title ignored
 };
 
-// addObject(index: N, window: W, x: …, y: …, width: …, height: …, text: "…")
-// A text object drawn inside a chart window's client area (only self-generated
-// stage windows can show it — a borrowed desktop window belongs to another
-// process and cannot be painted into). Coordinates and sizes follow CoordUnits:
-// percent means a fraction of the host window's client rectangle, px means
-// pixels from its top-left corner. Several objects in one window are painted in
-// ascending index order.
+// addObject(index: N [, window: W], x: …, y: …, width: …, height: …, text: "…")
+// An object of the score, like a shape on a PowerPoint slide. It has no window
+// of its own: coordinates are relative to whatever window is showing it, so the
+// same object can appear in several windows at once (showObject) and follow
+// each one's client area. `window` is only the default place to show it.
+// Only self-generated stage windows can show objects — a borrowed desktop
+// window belongs to another process and cannot be painted into.
+// Coordinates and sizes follow CoordUnits: percent means a fraction of the
+// showing window's client rectangle, px means pixels from its top-left corner.
+// Objects are painted in ascending index order, so a bigger index covers a
+// smaller one.
 struct ChartObject {
-    int          index = 0;
-    int          window = 0;   // host chart window (addWindow index)
+    int          index = 0;     // 0..65535, unique within the whole chart
+    int          window = 0;    // default window (addWindow index)
     size_t       line = 0;
-    double       x = 0.0;      // left edge (fraction of the host, or px)
+    double       x = 0.0;      // left edge (fraction of the shown window, or px)
     double       y = 0.0;      // top edge
     double       width = 0.0;
     double       height = 0.0;
     bool         percent = false;   // how x/y/w/h should be read
     std::wstring text;
 };
+
+// showObject(t1, t2, object: N [, window: W | (A, B, …)]) is declared next to
+// Clock, because visibility is a timed track like movePosition.
 
 struct Chart {
     std::wstring sourcePath;
@@ -203,12 +247,13 @@ struct Chart {
     size_t MoveCount() const;
     size_t SizeCount() const;
     size_t ObjectCount() const;
-    size_t ObjectsOf(int windowIndex) const;   // objects hosted by one window
+    size_t ShowCount() const;                  // showObject statements
     size_t GroupMemberCount(int group) const;   // statements tagged with this group
     size_t ParamAnimCount() const;
     const Group* FindGroup(int number) const;   // nullptr when the group is unused
     size_t WindowCount() const;
     const ChartWindow* FindWindow(int index) const;   // nullptr when undeclared
+    const ChartObject* FindObject(int index) const;   // nullptr when undeclared
     const WindowBinding* FindBinding(int index) const;   // nullptr when unbound
     // Every window index the chart can touch, sorted: declarations, bindings and
     // the targets of each statement. Empty window lists mean the main window 0.
@@ -229,6 +274,38 @@ struct ChartSample {
     double x = 0.0;
     double y = 0.0;
 };
+
+// One object as it should be painted at a given moment: the declaration merged
+// with whatever animateParameter has done to it so far. Units are still those of
+// the declaration (percent or px relative to the showing window).
+struct DrawnObject {
+    int          index = 0;
+    double       x = 0.0;
+    double       y = 0.0;
+    double       width = 0.0;
+    double       height = 0.0;
+    bool         percent = false;
+    std::wstring text;
+};
+
+// Geometry of one object on the master timeline, in declaration units.
+struct ObjectGeometry {
+    double x = 0.0;
+    double y = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+};
+
+// The object's geometry at tMs, with every animateParameter track applied
+// (later clocks win, exactly like window parameters).
+ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex);
+
+// Which windows show this object at tMs, sorted and deduplicated. Empty means it
+// is not on screen right now; an object without showObject is always at home.
+std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex);
+
+// Everything window `windowIndex` should paint at tMs, ascending by index.
+std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int windowIndex);
 
 // Parses chart text. `error` receives a message that always carries the 1-based
 // line number. Returns false on any structural problem.

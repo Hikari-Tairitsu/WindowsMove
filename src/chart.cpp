@@ -914,7 +914,8 @@ bool Chart::Empty() const {
         return false;
     }
     for (const Clock& c : clocks) {
-        if (!c.moves.empty() || !c.sizes.empty() || !c.winParams.empty()) {
+        if (!c.moves.empty() || !c.sizes.empty() || !c.winParams.empty() ||
+            !c.objParams.empty() || !c.shows.empty()) {
             return false;
         }
     }
@@ -925,14 +926,21 @@ size_t Chart::ObjectCount() const {
     return objects.size();
 }
 
-size_t Chart::ObjectsOf(int windowIndex) const {
+size_t Chart::ShowCount() const {
     size_t n = 0;
-    for (const ChartObject& o : objects) {
-        if (o.window == windowIndex) {
-            ++n;
-        }
+    for (const Clock& c : clocks) {
+        n += c.shows.size();
     }
     return n;
+}
+
+const ChartObject* Chart::FindObject(int index) const {
+    for (const ChartObject& o : objects) {
+        if (o.index == index) {
+            return &o;
+        }
+    }
+    return nullptr;
 }
 
 size_t Chart::MoveCount() const {
@@ -969,6 +977,11 @@ size_t Chart::GroupMemberCount(int group) const {
                 ++n;
             }
         }
+        for (const ObjectParamSegment& p : c.objParams) {
+            if (p.group == group) {
+                ++n;
+            }
+        }
     }
     return n;
 }
@@ -976,7 +989,7 @@ size_t Chart::GroupMemberCount(int group) const {
 size_t Chart::ParamAnimCount() const {
     size_t n = 0;
     for (const Clock& c : clocks) {
-        n += c.winParams.size();
+        n += c.winParams.size() + c.objParams.size();
     }
     return n;
 }
@@ -1022,6 +1035,17 @@ std::vector<int> Chart::NeededWindows() const {
     }
     for (const ChartObject& o : objects) {
         indexes.push_back(o.window);
+    }
+    for (const Clock& c : clocks) {
+        for (const ObjectShowSegment& s : c.shows) {
+            if (s.windows.empty()) {
+                if (const ChartObject* o = FindObject(s.object)) {
+                    indexes.push_back(o->window);
+                }
+            } else {
+                indexes.insert(indexes.end(), s.windows.begin(), s.windows.end());
+            }
+        }
     }
     for (const Clock& c : clocks) {
         for (const MoveSegment& m : c.moves) {
@@ -1756,9 +1780,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         for (const ChartObject& prev : chart.objects) {
-            if (prev.window == obj.window && prev.index == obj.index) {
-                error = AtLine(call.line, L"addObject 在同一个窗口里重复了 index " +
-                                              std::to_wstring(obj.index));
+            if (prev.index == obj.index) {
+                error = AtLine(call.line, L"addObject 的 index " + std::to_wstring(obj.index) +
+                                              L" 和第 " + std::to_wstring(prev.line) +
+                                              L" 行重复了（对象编号在全谱唯一）");
                 return false;
             }
         }
@@ -2117,6 +2142,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
             bool hasObject = false;
             bool objectIsClock = false;
+            bool objectIsShape = false;   // object: obj(N) — a display object
+            int  objectShape = -1;
             std::vector<int> objectWindows;
             int  objectClock = -1;
 
@@ -2180,7 +2207,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     if (value.size() < 3 || value.back() != L')' ||
                         value.find(L'(') == std::wstring::npos) {
                         error = AtLine(call.line, L"animateParameter 的 object 要写成 "
-                                                      L"window(0) 或 clock(2)");
+                                                      L"window(0) / clock(2) / obj(3)");
                         return false;
                     }
                     const size_t lp = value.find(L'(');
@@ -2205,6 +2232,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             return false;
                         }
                         objectIsClock = false;
+                    } else if (kind == L"obj" || kind == L"object" || kind == L"shape") {
+                        if (!ParseInteger(inner, objectShape) || objectShape < 0 ||
+                            objectShape > 65535) {
+                            error = AtLine(call.line, L"animateParameter 的 object 里对象编号"
+                                                          L"要在 0 到 65535 之间");
+                            return false;
+                        }
+                        objectIsClock = false;
+                        objectIsShape = true;
                     } else if (kind == L"clock" || kind == L"c" || kind == L"timer" || kind == L"t") {
                         if (!ParseInteger(inner, objectClock) || objectClock < 0 || objectClock > 64) {
                             error = AtLine(call.line, L"animateParameter 的 object 里计时器编号要在 0 到 64 之间");
@@ -2212,7 +2248,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                         objectIsClock = true;
                     } else {
-                        error = AtLine(call.line, L"animateParameter 的 object 只能是 window(…) 或 clock(…)");
+                        error = AtLine(call.line, L"animateParameter 的 object 只能是 "
+                                                      L"window(…) / clock(…) / obj(…)");
                         return false;
                     }
                     hasObject = true;
@@ -2495,6 +2532,88 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 continue;
             }
 
+            if (objectIsShape) {
+                // animateParameter(object: obj(3)): the object's own geometry.
+                // Values stay in the declaration's units (percent stays percent),
+                // so there is no toX/toY conversion here.
+                for (const int slot : slots) {
+                    if (slot == 4) {
+                        error = AtLine(call.line, L"animateParameter 指向对象时不支持 bpm");
+                        return false;
+                    }
+                }
+                if (call.reference >= 0) {
+                    error = AtLine(call.line, L"对象不需要 <reference=N>，它的坐标本来就相对显示它的窗口");
+                    return false;
+                }
+                if (chart.FindObject(objectShape) == nullptr) {
+                    error = AtLine(call.line, L"animateParameter 指向的对象 " +
+                                                  std::to_wstring(objectShape) +
+                                                  L" 还没有用 addObject 声明");
+                    return false;
+                }
+
+                for (const int slot : slots) {
+                    double from = 0.0;
+                    double to = 0.0;
+                    bool have = false;
+                    if (slot == SlotOf(paramName) && !paramName.empty()) {
+                        if (hasValue) {
+                            from = valueFrom;
+                            to = valueTo;
+                            have = true;
+                        } else if (hasFrom && hasTo) {
+                            from = fromOnly;
+                            to = toOnly;
+                            have = true;
+                        } else if (seen[slot]) {
+                            from = pairValue[slot][0];
+                            to = pairValue[slot][1];
+                            have = true;
+                        }
+                        if (!have) {
+                            error = AtLine(call.line, L"animateParameter 的 parameter: " + paramName +
+                                                          L" 要给初末值，写 value: (from, to)");
+                            return false;
+                        }
+                    } else {
+                        from = pairValue[slot][0];
+                        to = pairValue[slot][1];
+                    }
+
+                    if (slot >= 2) {
+                        if (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0) {
+                            error = AtLine(call.line,
+                                           L"animateParameter 改对象宽高时要大于 0（不超过 20000）");
+                            return false;
+                        }
+                    } else if (std::fabs(from) > 100000.0 || std::fabs(to) > 100000.0) {
+                        error = AtLine(call.line, L"animateParameter 的对象坐标超出允许范围");
+                        return false;
+                    }
+
+                    ObjectParamProp prop = ObjectParamProp::X;
+                    if (slot == 1) {
+                        prop = ObjectParamProp::Y;
+                    } else if (slot == 2) {
+                        prop = ObjectParamProp::Width;
+                    } else if (slot == 3) {
+                        prop = ObjectParamProp::Height;
+                    }
+                    ObjectParamSegment seg{};
+                    seg.line = call.line;
+                    seg.startMs = startMs;
+                    seg.endMs = endMs;
+                    seg.group = call.group;
+                    seg.object = objectShape;
+                    seg.prop = prop;
+                    seg.from = from;
+                    seg.to = to;
+                    clock->objParams.push_back(seg);
+                }
+                continue;
+            }
+
             const bool wantsBpm = std::find(slots.begin(), slots.end(), 4) != slots.end();
             if (wantsBpm) {
                 error = AtLine(call.line, L"animateParameter 指向窗口时不支持 bpm");
@@ -2579,6 +2698,141 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     clock->winParams.push_back(seg);
                 }
             }
+            continue;
+        }
+
+        if (fn == L"showobject" || fn == L"show_object" || fn == L"show") {
+            // showObject(t1, t2, object: N [, window: W | (A, B)])
+            // Visibility is a timed statement like any other: times follow the
+            // clock it sits in, and <window=(…)> supplies the default targets.
+            if (call.group != 0) {
+                error = AtLine(call.line, L"组标记只能加在动作上，showObject 不能打组");
+                return false;
+            }
+
+            double t1 = 0.0;
+            double t2 = 0.0;
+            size_t positional = 0;
+            bool hasObjectTarget = false;
+            int  objectIndex = -1;
+            bool hasWindows = false;
+            std::vector<int> windows;
+
+            for (const std::wstring& arg : parts) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!ParseNumber(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是数字");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        t1 = n;
+                    } else if (positional == 1) {
+                        t2 = n;
+                    } else {
+                        error = AtLine(call.line, L"showObject 前两个参数是时间，之后要写成 "
+                                                      L"object: N, window: (0, 1)");
+                        return false;
+                    }
+                    ++positional;
+                    continue;
+                }
+
+                if (name == L"object" || name == L"obj" || name == L"shape") {
+                    if (hasObjectTarget) {
+                        error = AtLine(call.line, L"showObject 的 object 只能写一次");
+                        return false;
+                    }
+                    if (!ParseInteger(value, objectIndex) || objectIndex < 0 ||
+                        objectIndex > 65535) {
+                        error = AtLine(call.line, L"showObject 的 object 要是 0 到 65535 的整数");
+                        return false;
+                    }
+                    hasObjectTarget = true;
+                    continue;
+                }
+                if (name == L"window" || name == L"windows" || name == L"win" ||
+                    name == L"w") {
+                    if (hasWindows) {
+                        error = AtLine(call.line, L"showObject 的 window 只能写一次");
+                        return false;
+                    }
+                    hasWindows = true;
+                    std::wstring inner = value;
+                    if (!inner.empty() && inner.front() == L'(') {
+                        if (inner.back() != L')') {
+                            error = AtLine(call.line, L"showObject 的 window 要写成 (0, 1) 或单个编号");
+                            return false;
+                        }
+                        inner = inner.substr(1, inner.size() - 2);
+                    }
+                    for (const std::wstring& piece : SplitArgs(inner)) {
+                        if (piece.empty()) {
+                            continue;
+                        }
+                        int index = 0;
+                        if (!ParseInteger(piece, index) || index < 0 || index > 255) {
+                            error = AtLine(call.line,
+                                           L"showObject 的 window 里每一项都要是 0 到 255 的整数");
+                            return false;
+                        }
+                        windows.push_back(index);
+                    }
+                    if (windows.empty()) {
+                        error = AtLine(call.line, L"showObject 的 window 里至少要写一个编号");
+                        return false;
+                    }
+                    continue;
+                }
+                error = AtLine(call.line, L"showObject 不支持参数 “" + name +
+                                              L"”（目前只有 object / window）");
+                return false;
+            }
+
+            if (positional < 2) {
+                error = AtLine(call.line, L"showObject 需要写成 "
+                                              L"showObject(t1, t2, object: N, window: (0, 1))");
+                return false;
+            }
+            if (!hasObjectTarget) {
+                error = AtLine(call.line, L"showObject 必须指明 object: N");
+                return false;
+            }
+            const ChartObject* obj = chart.FindObject(objectIndex);
+            if (!obj) {
+                error = AtLine(call.line, L"showObject 指向的对象 " +
+                                              std::to_wstring(objectIndex) +
+                                              L" 还没有用 addObject 声明");
+                return false;
+            }
+
+            ObjectShowSegment seg{};
+            seg.line = call.line;
+            seg.object = objectIndex;
+            seg.startMs = t1 * timeScale;
+            seg.endMs = t2 * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"showObject 的结束时间必须大于开始时间");
+                return false;
+            }
+            if (call.reference >= 0) {
+                error = AtLine(call.line, L"showObject 不支持 <reference=N>，对象本来就跟着窗口走");
+                return false;
+            }
+            seg.windows = hasWindows ? windows : call.windows;
+            for (const int index : seg.windows) {
+                if (index == 0) {
+                    continue;
+                }
+                if (chart.FindWindow(index) == nullptr) {
+                    error = AtLine(call.line, L"showObject 的 " + std::to_wstring(index) +
+                                                  L" 号窗口还没有用 addWindow 声明");
+                    return false;
+                }
+            }
+            clock->shows.push_back(std::move(seg));
             continue;
         }
 
@@ -3051,6 +3305,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             p.masterStartMs = ClockMasterAt(c, p.startMs, chart.bpm);
             p.masterEndMs = ClockMasterAt(c, p.endMs, chart.bpm);
         }
+        for (ObjectShowSegment& s : c.shows) {
+            s.masterStartMs = ClockMasterAt(c, s.startMs, chart.bpm);
+            s.masterEndMs = ClockMasterAt(c, s.endMs, chart.bpm);
+        }
+        for (ObjectParamSegment& p : c.objParams) {
+            p.masterStartMs = ClockMasterAt(c, p.startMs, chart.bpm);
+            p.masterEndMs = ClockMasterAt(c, p.endMs, chart.bpm);
+        }
     }
 
     // A group without an explicit range spans the union of its members.
@@ -3079,6 +3341,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 any = true;
             }
             for (const WindowParamSegment& p : c.winParams) {
+                if (p.group != g.number) {
+                    continue;
+                }
+                lo = any ? std::min(lo, p.masterStartMs) : p.masterStartMs;
+                hi = any ? std::max(hi, p.masterEndMs) : p.masterEndMs;
+                any = true;
+            }
+            for (const ObjectParamSegment& p : c.objParams) {
                 if (p.group != g.number) {
                     continue;
                 }
@@ -3116,6 +3386,27 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (cur.startMs < prev.endMs) {
                 error = AtLine(cur.line, L"animateParameter 对同一个参数的时段重叠了");
+                return false;
+            }
+        }
+        std::stable_sort(c.objParams.begin(), c.objParams.end(),
+                         [](const ObjectParamSegment& a, const ObjectParamSegment& b) {
+                             if (a.object != b.object) {
+                                 return a.object < b.object;
+                             }
+                             if (a.prop != b.prop) {
+                                 return static_cast<int>(a.prop) < static_cast<int>(b.prop);
+                             }
+                             return a.startMs < b.startMs;
+                         });
+        for (size_t i = 1; i < c.objParams.size(); ++i) {
+            const ObjectParamSegment& prev = c.objParams[i - 1];
+            const ObjectParamSegment& cur = c.objParams[i];
+            if (prev.object != cur.object || prev.prop != cur.prop) {
+                continue;
+            }
+            if (cur.startMs < prev.endMs) {
+                error = AtLine(cur.line, L"animateParameter 对一个对象的同一参数时段重叠了");
                 return false;
             }
         }
@@ -3557,6 +3848,139 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
 
 ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
     return SampleChartDepth(chart, tMs, windowIndex, 0);
+}
+
+ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex) {
+    ObjectGeometry out;
+    const ChartObject* obj = chart.FindObject(objectIndex);
+    if (!obj) {
+        return out;
+    }
+    out.x = obj->x;
+    out.y = obj->y;
+    out.width = obj->width;
+    out.height = obj->height;
+
+    std::vector<const Clock*> ordered;
+    ordered.reserve(chart.clocks.size());
+    for (const Clock& c : chart.clocks) {
+        ordered.push_back(&c);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const Clock* a, const Clock* b) { return a->priority < b->priority; });
+
+    for (const Clock* cp : ordered) {
+        const Clock& c = *cp;
+        double local = tMs;
+        if (c.number != 0) {
+            if (tMs < c.startMs || tMs >= c.endMs) {
+                continue;
+            }
+            local = ClockLocalMs(c, tMs, chart.bpm);
+        }
+
+        auto GroupLocal = [&](const Group& g) -> double {
+            const double span = g.endMs - g.startMs;
+            if (span <= 0.0) {
+                return local;
+            }
+            const double f = EaseProgress(g.mod, (tMs - g.startMs) / span);
+            const double master = g.startMs + f * span;
+            if (c.number == 0) {
+                return master - c.startMs;
+            }
+            return ClockLocalMs(c, master, chart.bpm);
+        };
+
+        for (const ObjectParamSegment& p : c.objParams) {
+            if (p.object != objectIndex) {
+                continue;
+            }
+            const Group* pg = (p.group != 0) ? chart.FindGroup(p.group) : nullptr;
+            double lt = local;
+            if (pg) {
+                if (tMs < pg->startMs) {
+                    continue;
+                }
+                lt = (tMs < pg->endMs) ? GroupLocal(*pg) : p.endMs;
+            } else if (local < p.startMs || local >= p.endMs) {
+                continue;
+            }
+            const double span = p.endMs - p.startMs;
+            double u = (span > 0.0) ? (lt - p.startMs) / span : 1.0;
+            u = std::clamp(u, 0.0, 1.0);
+            const double value = p.from + (p.to - p.from) * u;
+            switch (p.prop) {
+            case ObjectParamProp::X:
+                out.x = value;
+                break;
+            case ObjectParamProp::Y:
+                out.y = value;
+                break;
+            case ObjectParamProp::Width:
+                out.width = value;
+                break;
+            case ObjectParamProp::Height:
+                out.height = value;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex) {
+    std::vector<int> windows;
+    const ChartObject* obj = chart.FindObject(objectIndex);
+    if (!obj) {
+        return windows;
+    }
+    bool anyShow = false;
+    for (const Clock& c : chart.clocks) {
+        for (const ObjectShowSegment& s : c.shows) {
+            if (s.object != objectIndex) {
+                continue;
+            }
+            anyShow = true;
+            if (tMs < s.masterStartMs || tMs >= s.masterEndMs) {
+                continue;
+            }
+            if (s.windows.empty()) {
+                windows.push_back(obj->window);
+            } else {
+                windows.insert(windows.end(), s.windows.begin(), s.windows.end());
+            }
+        }
+    }
+    if (!anyShow) {
+        windows.push_back(obj->window);   // no showObject: always at home
+    }
+    std::sort(windows.begin(), windows.end());
+    windows.erase(std::unique(windows.begin(), windows.end()), windows.end());
+    return windows;
+}
+
+std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int windowIndex) {
+    std::vector<DrawnObject> out;
+    for (const ChartObject& o : chart.objects) {
+        const std::vector<int> windows = ObjectWindowsAt(chart, tMs, o.index);
+        if (std::find(windows.begin(), windows.end(), windowIndex) == windows.end()) {
+            continue;
+        }
+        const ObjectGeometry g = SampleObject(chart, tMs, o.index);
+        DrawnObject d;
+        d.index = o.index;
+        d.x = g.x;
+        d.y = g.y;
+        d.width = g.width;
+        d.height = g.height;
+        d.percent = o.percent;
+        d.text = o.text;
+        out.push_back(std::move(d));
+    }
+    std::sort(out.begin(), out.end(),
+              [](const DrawnObject& a, const DrawnObject& b) { return a.index < b.index; });
+    return out;
 }
 
 } // namespace wmove

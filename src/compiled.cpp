@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -133,24 +133,6 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
             w.bindingExact = b->exact;
             w.bindingSelf = b->self;
         }
-        for (const ChartObject& o : chart.objects) {
-            if (o.window != idx) {
-                continue;
-            }
-            CompiledObject co;
-            co.index = o.index;
-            co.x = o.x;
-            co.y = o.y;
-            co.width = o.width;
-            co.height = o.height;
-            co.percent = o.percent;
-            co.text = o.text;
-            w.objects.push_back(std::move(co));
-        }
-        std::sort(w.objects.begin(), w.objects.end(),
-                  [](const CompiledObject& a, const CompiledObject& b) {
-                      return a.index < b.index;
-                  });
         out.windows.push_back(w);
     }
 
@@ -207,6 +189,73 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         row.push_back(last);
         out.samples.push_back(std::move(row));
     }
+
+    // Objects live on the chart, not inside a window: bake their visibility
+    // spans (showObject) and, when animateParameter touches them, one geometry
+    // row per step so playback stays a lookup.
+    std::vector<const ChartObject*> orderedObjects;
+    orderedObjects.reserve(chart.objects.size());
+    for (const ChartObject& o : chart.objects) {
+        orderedObjects.push_back(&o);
+    }
+    std::stable_sort(orderedObjects.begin(), orderedObjects.end(),
+                     [](const ChartObject* a, const ChartObject* b) {
+                         return a->index < b->index;
+                     });
+    out.objects = static_cast<int>(orderedObjects.size());
+    for (const ChartObject* o : orderedObjects) {
+        CompiledObject co;
+        co.index = o->index;
+        co.window = o->window;
+        co.percent = o->percent;
+        co.x = o->x;
+        co.y = o->y;
+        co.width = o->width;
+        co.height = o->height;
+        co.text = o->text;
+
+        bool animated = false;
+        for (const Clock& c : chart.clocks) {
+            for (const ObjectShowSegment& s : c.shows) {
+                if (s.object != o->index) {
+                    continue;
+                }
+                CompiledShow cs;
+                cs.startMs = s.masterStartMs;
+                cs.endMs = s.masterEndMs;
+                cs.windows = s.windows;
+                co.shows.push_back(std::move(cs));
+                ++out.shows;
+            }
+            for (const ObjectParamSegment& p : c.objParams) {
+                if (p.object == o->index) {
+                    animated = true;
+                }
+            }
+        }
+
+        if (animated) {
+            co.samples.reserve(rows + 1);
+            for (size_t k = 0; k < rows; ++k) {
+                const ObjectGeometry g = SampleObject(chart, static_cast<double>(k) * step,
+                                                      o->index);
+                CompiledObjectSample s;
+                s.x = g.x;
+                s.y = g.y;
+                s.w = g.width;
+                s.h = g.height;
+                co.samples.push_back(s);
+            }
+            const ObjectGeometry end = SampleObject(chart, out.durationMs, o->index);
+            CompiledObjectSample last;
+            last.x = end.x;
+            last.y = end.y;
+            last.w = end.width;
+            last.h = end.height;
+            co.samples.push_back(last);
+        }
+        out.objectTable.push_back(std::move(co));
+    }
     return out;
 }
 
@@ -224,6 +273,8 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
     PutI32(out, chart.sizes);
     PutI32(out, chart.clocks);
     PutI32(out, chart.params);
+    PutI32(out, chart.objects);
+    PutI32(out, chart.shows);
     PutWString(out, chart.targetTitle);
     PutU32(out, static_cast<uint32_t>(chart.windows.size()));
     for (size_t i = 0; i < chart.windows.size(); ++i) {
@@ -247,15 +298,34 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
             PutI32(out, s.w);
             PutI32(out, s.h);
         }
-        PutU32(out, static_cast<uint32_t>(w.objects.size()));
-        for (const CompiledObject& o : w.objects) {
-            PutI32(out, o.index);
-            PutI32(out, o.percent ? 1 : 0);
-            PutF64(out, o.x);
-            PutF64(out, o.y);
-            PutF64(out, o.width);
-            PutF64(out, o.height);
-            PutWString(out, o.text);
+    }
+
+    // Global object table: base geometry, show spans and animation rows.
+    PutU32(out, static_cast<uint32_t>(chart.objectTable.size()));
+    for (const CompiledObject& o : chart.objectTable) {
+        PutI32(out, o.index);
+        PutI32(out, o.window);
+        PutI32(out, o.percent ? 1 : 0);
+        PutF64(out, o.x);
+        PutF64(out, o.y);
+        PutF64(out, o.width);
+        PutF64(out, o.height);
+        PutWString(out, o.text);
+        PutU32(out, static_cast<uint32_t>(o.shows.size()));
+        for (const CompiledShow& s : o.shows) {
+            PutF64(out, s.startMs);
+            PutF64(out, s.endMs);
+            PutU32(out, static_cast<uint32_t>(s.windows.size()));
+            for (const int w : s.windows) {
+                PutI32(out, w);
+            }
+        }
+        PutU32(out, static_cast<uint32_t>(o.samples.size()));
+        for (const CompiledObjectSample& s : o.samples) {
+            PutF64(out, s.x);
+            PutF64(out, s.y);
+            PutF64(out, s.w);
+            PutF64(out, s.h);
         }
     }
 
@@ -306,6 +376,8 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         return false;
     }
     int32_t loop = 0;
+    int32_t objects = 0;
+    int32_t shows = 0;
     if (!ReaderI32(in, pos, loop) || !ReaderI32(in, pos, c.units) ||
         !ReaderI32(in, pos, c.coords) || !ReaderI32(in, pos, c.moves) ||
         !ReaderI32(in, pos, c.sizes) || !ReaderI32(in, pos, c.clocks) ||
@@ -313,7 +385,15 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         error = L"编译文件头损坏";
         return false;
     }
+    if (version >= 4) {
+        if (!ReaderI32(in, pos, objects) || !ReaderI32(in, pos, shows)) {
+            error = L"编译文件头损坏";
+            return false;
+        }
+    }
     c.loop = loop != 0;
+    c.objects = objects;
+    c.shows = shows;
     if (!ReaderWString(in, pos, c.targetTitle)) {
         error = L"编译文件头损坏";
         return false;
@@ -371,7 +451,9 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 return false;
             }
         }
-        if (version >= 3) {
+        if (version == 3) {
+            // Old layout: objects were owned by a window. Lift them into the
+            // chart-wide table; the window becomes their default home.
             uint32_t objs = 0;
             if (!Reader(in, pos, objs) || objs > 4096) {
                 error = L"编译文件的对象表损坏";
@@ -380,20 +462,83 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             for (uint32_t k = 0; k < objs; ++k) {
                 CompiledObject o;
                 int32_t percent = 0;
-                if (!ReaderI32(in, pos, o.index) || !ReaderI32(in, pos, percent) ||
+                int32_t index = 0;
+                if (!ReaderI32(in, pos, index) || !ReaderI32(in, pos, percent) ||
                     !ReaderF64(in, pos, o.x) || !ReaderF64(in, pos, o.y) ||
                     !ReaderF64(in, pos, o.width) || !ReaderF64(in, pos, o.height) ||
                     !ReaderWString(in, pos, o.text)) {
                     error = L"编译文件的对象表损坏";
                     return false;
                 }
+                o.index = w.index * 4096 + index;   // keeps per-window order
+                o.window = w.index;
                 o.percent = percent != 0;
-                w.objects.push_back(std::move(o));
+                c.objectTable.push_back(std::move(o));
+                ++c.objects;
             }
         }
-        c.objects += static_cast<int>(w.objects.size());
         c.windows.push_back(std::move(w));
         c.samples.push_back(std::move(row));
+    }
+
+    if (version >= 4) {
+        uint32_t count2 = 0;
+        if (!Reader(in, pos, count2) || count2 > 4096) {
+            error = L"编译文件的对象表损坏";
+            return false;
+        }
+        c.objectTable.clear();
+        for (uint32_t i = 0; i < count2; ++i) {
+            CompiledObject o;
+            int32_t percent = 0;
+            if (!ReaderI32(in, pos, o.index) || !ReaderI32(in, pos, o.window) ||
+                !ReaderI32(in, pos, percent) || !ReaderF64(in, pos, o.x) ||
+                !ReaderF64(in, pos, o.y) || !ReaderF64(in, pos, o.width) ||
+                !ReaderF64(in, pos, o.height) || !ReaderWString(in, pos, o.text)) {
+                error = L"编译文件的对象表损坏";
+                return false;
+            }
+            o.percent = percent != 0;
+            uint32_t showCount = 0;
+            if (!Reader(in, pos, showCount) || showCount > 4096) {
+                error = L"编译文件的对象表损坏";
+                return false;
+            }
+            for (uint32_t k = 0; k < showCount; ++k) {
+                CompiledShow s;
+                uint32_t ws = 0;
+                if (!ReaderF64(in, pos, s.startMs) || !ReaderF64(in, pos, s.endMs) ||
+                    !Reader(in, pos, ws) || ws > 256) {
+                    error = L"编译文件的对象表损坏";
+                    return false;
+                }
+                for (uint32_t j = 0; j < ws; ++j) {
+                    int32_t w = 0;
+                    if (!ReaderI32(in, pos, w)) {
+                        error = L"编译文件的对象表损坏";
+                        return false;
+                    }
+                    s.windows.push_back(w);
+                }
+                o.shows.push_back(std::move(s));
+            }
+            uint32_t sampleRows = 0;
+            if (!Reader(in, pos, sampleRows) || sampleRows > 4000000) {
+                error = L"编译文件的对象表损坏";
+                return false;
+            }
+            for (uint32_t k = 0; k < sampleRows; ++k) {
+                CompiledObjectSample s;
+                if (!ReaderF64(in, pos, s.x) || !ReaderF64(in, pos, s.y) ||
+                    !ReaderF64(in, pos, s.w) || !ReaderF64(in, pos, s.h)) {
+                    error = L"编译文件的对象表损坏";
+                    return false;
+                }
+                o.samples.push_back(s);
+            }
+            c.objectTable.push_back(std::move(o));
+        }
+        c.objects = static_cast<int>(c.objectTable.size());
     }
 
     chart = std::move(c);
@@ -486,6 +631,81 @@ ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowInde
         out.hasY = true;
         out.y = a.y;
     }
+    return out;
+}
+
+std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
+                                          int windowIndex) {
+    std::vector<DrawnObject> out;
+    const double step = chart.stepMs > 0.05 ? chart.stepMs : 4.0;
+    for (const CompiledObject& o : chart.objectTable) {
+        bool visible = false;
+        if (o.shows.empty()) {
+            visible = (o.window == windowIndex);
+        } else {
+            for (const CompiledShow& s : o.shows) {
+                if (ms < s.startMs || ms >= s.endMs) {
+                    continue;
+                }
+                if (s.windows.empty()) {
+                    if (o.window == windowIndex) {
+                        visible = true;
+                    }
+                } else if (std::find(s.windows.begin(), s.windows.end(), windowIndex) !=
+                           s.windows.end()) {
+                    visible = true;
+                }
+            }
+        }
+        if (!visible) {
+            continue;
+        }
+
+        double x = o.x;
+        double y = o.y;
+        double w = o.width;
+        double h = o.height;
+        if (!o.samples.empty()) {
+            double index = (ms > 0.0 ? ms : 0.0) / step;
+            const double last = static_cast<double>(o.samples.size() - 1);
+            if (index > last) {
+                index = last;
+            }
+            size_t k = static_cast<size_t>(index);
+            if (k + 1 >= o.samples.size()) {
+                k = o.samples.size() - 1;
+            }
+            const CompiledObjectSample& a = o.samples[k];
+            double u = (k + 1 < o.samples.size()) ? (index - static_cast<double>(k)) : 0.0;
+            u = std::clamp(u, 0.0, 1.0);
+            if (u > 0.0 && k + 1 < o.samples.size()) {
+                const CompiledObjectSample& b = o.samples[k + 1];
+                x = a.x + (b.x - a.x) * u;
+                y = a.y + (b.y - a.y) * u;
+                w = a.w + (b.w - a.w) * u;
+                h = a.h + (b.h - a.h) * u;
+            } else {
+                x = a.x;
+                y = a.y;
+                w = a.w;
+                h = a.h;
+            }
+        }
+
+        DrawnObject d;
+        d.index = o.index;
+        d.x = x;
+        d.y = y;
+        d.width = w;
+        d.height = h;
+        d.percent = o.percent;
+        d.text = o.text;
+        out.push_back(std::move(d));
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const DrawnObject& a, const DrawnObject& b) {
+                         return a.index < b.index;
+                     });
     return out;
 }
 

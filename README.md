@@ -42,8 +42,9 @@ controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
 
 ## 文档
 
-- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、窗口绑定 `bindWindow`（绑定真实窗口 / `target: self` 自行生成 / 留空）、显示对象 `addObject`（往自建窗里写文字）、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
+- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、窗口绑定 `bindWindow`（绑定真实窗口 / `target: self` 自行生成 / 留空）、显示对象 `addObject` / `showObject`（对象可在多个自建窗间按时出场，并能用 `animateParameter` 驱动几何）、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
 - `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单和每个文件的用途见 `charts\README.md`；想一次看全语法就从 `charts\showcase-15s.txt` 开始
 - 操作面板 —— 载入 / 重载 / 播放（暂停、继续）/ 编译；进度和倍速都是「滑条 + 输入框」，填数字回车就能精确跳转或改倍速（详见 SYNTAX 第 10.4 节）
 - `HANDOFF.txt` —— 交接文档：源码结构、构建陷阱、常见坑、待办。
+
 

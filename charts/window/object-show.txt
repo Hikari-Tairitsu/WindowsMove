@@ -1,0 +1,47 @@
+# showObject：对象不绑死在某个窗口上，按时间“出现在”一个或多个窗口里
+#   showObject(t1, t2, object: N, window: W 或 (A, B))
+#   animateParameter(..., object: obj(N), parameter: x|y|width|height, value: (from, to))
+# 没写 showObject 的对象默认全程待在自己的 window；对象坐标以“显示它的窗口”的客户区为基准
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:12000
+
+addWindow(index: 0, x: 0.14, y: 0.18, width: 0.38, height: 0.34, layer: 0)
+addWindow(index: 1, x: 0.62, y: 0.24, width: 0.20, height: 0.16, layer: 1)
+addWindow(index: 2, x: 0.62, y: 0.56, width: 0.24, height: 0.16, layer: 2)
+bindWindow(index: 0, target: self)
+bindWindow(index: 1, target: self)
+bindWindow(index: 2, target: self)
+
+# 0 号：标题，没写 showObject → 全程待在默认窗口 0
+addObject(index: 0, window: 0, position: (0.06, 0.05), size: (0.88, 0.20), text: "showObject")
+# 1 号：只在 0 号窗的前 3 秒露面
+addObject(index: 1, window: 0, position: (0.06, 0.30), size: (0.88, 0.14), text: "① 0~3 s：只在 0 号窗")
+# 2 号：同一段 3 秒里换了三次窗
+addObject(index: 2, window: 0, position: (0.06, 0.50), size: (0.88, 0.16), text: "② 换窗：0 → 1 → 0")
+# 3 号：4~9 秒同时出现在 0 号和 2 号窗（两条 showObject 的并集）
+addObject(index: 3, window: 2, position: (0.06, 0.66), size: (0.88, 0.20), text: "③ 同时在 0 和 2")
+# 4 号：一根会走的游标，位置和宽度都由 animateParameter 驱动
+addObject(index: 4, window: 0, position: (0.10, 0.78), size: (0.16, 0.12), text: "▶")
+
+showObject(0, 3000, object: 1, window: 0)
+showObject(0, 3000, object: 2, window: 0)
+showObject(3000, 7000, object: 2, window: 1)
+showObject(7000, 12000, object: 2, window: 0)
+showObject(4000, 9000, object: 3, window: (0, 2))
+showObject(1000, 11000, object: 4, window: 0)
+
+animateParameter(1000, 11000, object: obj(4), parameter: x, value: (0.10, 0.66))
+animateParameter(1000, 6000, object: obj(4), parameter: width, value: (0.16, 0.30))
+animateParameter(6000, 11000, object: obj(4), parameter: width, value: (0.30, 0.16))
+
+<window=(0)>{
+  movePosition(0, 6000, 0.33, 0.35, 0.40, 0.28)
+  movePosition(6000, 12000, 0.40, 0.28, 0.33, 0.35)
+}
+
+<window=(1)>{
+  controlSize(0, 4000, 0.20, 0.16, 0.28, 0.22)
+  controlSize(4000, 12000, 0.28, 0.22, 0.20, 0.16)
+}

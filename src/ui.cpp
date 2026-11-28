@@ -325,7 +325,9 @@ void RefreshInfo(bool force) {
             const size_t objs = g_compiledActive ? static_cast<size_t>(g_compiled.objects)
                                                  : g_chart.ObjectCount();
             if (objs > 0) {
-                swprintf_s(buf, L"显示对象：%zu 个（画在自建窗口里）\n", objs);
+                const size_t shows = g_compiledActive ? static_cast<size_t>(g_compiled.shows)
+                                                      : g_chart.ShowCount();
+                swprintf_s(buf, L"显示对象：%zu 个　出场段：%zu\n", objs, shows);
                 info += buf;
             }
         }

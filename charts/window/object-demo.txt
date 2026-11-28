@@ -1,5 +1,5 @@
-# addObject：把文字画进自建窗口里，窗口动、字跟着走
-# 坐标/尺寸都按 CoordUnits:percent 解释，基准是“宿主窗口的客户区”
+﻿# addObject：把文字画进自建窗口里，窗口动、字跟着走
+# 坐标/尺寸都按 CoordUnits:percent 解释，基准是“显示它的窗口的客户区”
 Target:WindowsMove
 Units:ms
 CoordUnits:percent
@@ -16,8 +16,8 @@ addObject(index: 1, window: 0, position: (0.06, 0.38), size: (0.88, 0.16), text:
 addObject(index: 2, window: 0, position: (0.06, 0.58), size: (0.88, 0.30), text: "文字 / 坐标 / 尺寸")
 
 # 小窗口：编号 + 一句问候（中文会走字体回退）
-addObject(index: 0, window: 1, position: (0.06, 0.06), size: (0.88, 0.42), text: "01")
-addObject(index: 1, window: 1, position: (0.06, 0.56), size: (0.88, 0.34), text: "你好，窗口")
+addObject(index: 3, window: 1, position: (0.06, 0.06), size: (0.88, 0.42), text: "01")
+addObject(index: 4, window: 1, position: (0.06, 0.56), size: (0.88, 0.34), text: "你好，窗口")
 
 <window=(0)>{
   movePosition(0, 2000, 0.37, 0.37, 0.44, 0.27)
@@ -30,3 +30,4 @@ addObject(index: 1, window: 1, position: (0.06, 0.56), size: (0.88, 0.34), text:
   controlSize(3000, 6000, 0.30, 0.26, 0.18, 0.15)
   controlSize(6000, 8000, 0.18, 0.15, 0.24, 0.20)
 }
+

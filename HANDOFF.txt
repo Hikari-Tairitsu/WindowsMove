@@ -862,3 +862,80 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   真机截图 E:\DoubaoScratch\shots\object_demo.png。
 * 文档：SYNTAX.md 新增 5.4「显示对象：addObject」；README 文档行、
   charts\README.md window 表同步；SYNTAX.pdf 重出（仍 19 页）。
+
+
+========================================================
+
+[2026-11-28] 对象升级：showObject 出场 + animateParameter(object: obj(N))
+* 语义变化（对象从「挂在窗口上的静态文字」变成「谱面的物件」）：
+  - ChartObject::index 改为**全谱唯一**（0..65535），window 从「宿主」
+    变成「默认显示窗口 / home」；按 index 升序画（大的盖上面）。
+  - 不写 showObject 的对象默认全程待在 home，所以老谱（object-demo）
+    行为不变，只是把 1 号窗里原来 index 0/1 的对象改成 3/4 避免重号。
+* 新语句 showObject(t1, t2, object: N [, window: W 或 (A,B,…)])：
+  - 排时间语句，区间左闭右开；可在顶层或 <clock=N> 里写（时间随计时器
+    换算），可用外层 <window=(…)> 当缺省目标；
+  - 同一对象多条 showObject 同一时刻取**并集**，空隙 = 不显示（舞台窗
+    回到占位大编号）；无任何 show 段的对象 = 全程 home（兼容旧谱）；
+  - 不能打 =<group:N>，不接受 <reference=N>（坐标本来就跟着显示窗口）；
+  - Clock 新增 std::vector<ObjectShowSegment> shows。
+* animateParameter 支持对象：object: obj(N)（别名 object/shape 也认）
+  - 只允许 parameter: x/y/width/height（slot 0..3）；拒绝 bpm 与
+    <reference=N>；值不转单位（percent 谱里就是比例）；
+  - 宽高必须 >0 且 <=20000，坐标 |v|<=100000；
+  - Clock 新增 std::vector<ObjectParamSegment> objParams（带 group），
+    统一 master 时间、按组取并集、按 object+prop+start 排序并查重叠
+    （报「animateParameter 对一个对象的同一参数时段重叠了」）。
+* 采样 API（chart.h/.cpp）：
+  - SampleObject(chart, t, obj) → ObjectGeometry；clock priority 从低到高
+    叠 objParams，group 缓动逻辑照抄 SampleChartDepth；
+  - ObjectWindowsAt(chart, t, obj)：无 show 段 → {home}；否则并集；
+  - ObjectsForWindow(chart, t, win) → std::vector<DrawnObject>（index 升序，
+    只算 home==win 或 show 命中 win 的）。旧的 ObjectsOf(window) 已删。
+  - Chart 增 ShowCount()、FindObject(index)；ParamAnimCount /
+    GroupMemberCount 计入 objParams；Empty / NeededWindows 更新。
+* 编译层（wmb v3 → **v4**）：CompiledObject 改成全局表项
+  （index/window/percent/基础 x/y/w/h/text + shows + samples），
+  CompiledChart 增 objectTable / shows 计数；删 CompiledWindow::objects。
+  - 只有被动画的对象才有采样行（rows = floor(duration/step)+1，末尾追加
+    精确 durationMs 行）；头部写 objects/shows 计数，窗口段后写全局对象表。
+  - LoadCompiled 支持 v1..v4；读 v3 时把旧「每窗口对象表」提升为全局项
+    （index = window*4096+旧 index、window=home、无 shows/samples）。
+  - 新增 ObjectsForWindow(compiled, ms, win)：可见性 + step 行线性插值
+    + index 排序。坑：Load 里内层 uint32_t shows 与头部 int32_t shows
+    同名触发 C4456（/WX 报错），内层改名 showCount。
+* 播放器（player.cpp）：
+  - StageContent 从 {index, objects} 改成 {index, DrawnObject 列表,
+    HBITMAP bg, bgW, bgH}；新增 ObjectsAt / HasObjects / ApplyObjects
+    （SameObjects 比较 index/text/percent + 1e-6 几何容差，变了才
+    InvalidateRect），在 WindowPlayer::Apply() 窗口移动之后调用；
+  - 绘制拆成「渐变背景画一次缓存成位图 → 逐帧 blit + 画文字」：
+    抽出 RenderStageBackground()，尺寸不变时直接 blit；WM_NCDESTROY
+    释放 bg。原因：FillVGradient 每行一次 CreateSolidBrush/FillRect，
+    60 Hz 全量重画撑不住。
+* 验收：selftest 13c 改查 cc.objectTable[0]，新增 13d（两个 self 窗 +
+  对象 + 两段 showObject + 对象 x 动画，断言 ShowCount/objParams/wmb
+  shows/samples 与 ObjectsForWindow 三个时刻）；--diff 增加对象比较
+  （同一 t 同一窗口直接采样 vs 编译表，数量/index/text/4 几何量，容差
+  1e-3 声明单位）并打印 objects : max deviation。
+  结果：selftest 88 条 OK / [PASS] 0 失败；递归 --check 0 失败；
+  递归 --diff 0 失败（20 个 txt）；object-show.wmb v4 编译 + --check
+  正常（objects 5 / shows 6）。
+* 示例：charts\window\object-show.txt（12 s，3 个 self 窗、5 个对象、
+  6 条 showObject、3 条对象参数动画）：标题不写 show 全程在 0 号；
+  ①0~3 s 只在 0；②0→1→0 换窗；③4~9 s window:(0,2) 同显两窗；
+  ④▶ 由 animateParameter 驱动 x 与 width；0 号窗 movePosition 往返、
+  1 号窗 controlSize 呼吸。
+  截图：E:\DoubaoScratch\shots\object_show_a.png（1.5 s，chart 路径）、
+  object_show_b.png（4.3 s）、object_wmb_a.png / object_wmb_b.png
+  （编译版 .wmb 播放，1.77 s / 4.58 s，确认 v4 读取与逐帧对象都对）。
+* 面板：信息行改成「显示对象：N 个　出场段：M」（shows 取
+  g_compiled.shows 或 g_chart.ShowCount()）。
+* 文档：SYNTAX.md 4.2 animateParameter 的 object 补 obj(N)（含规则与
+  错误表条目）、5.4 整段重写（全局 index / window=默认窗口 / 老谱兼容）、
+  新增 5.5 showObject、5.6 对象参数动画；第 9 章补对象相关报错；
+  README 文档行、charts\README.md window 表加 object-show.txt；
+  SYNTAX.pdf 重出 **20 页**（pypdf 校验，5.4~5.6 在第 8~10 页）。
+* 已知：showObject 空隙期间舞台窗回占位大编号（既定设计，未定是否留白）；
+  对象文字单行，未做多行/颜色/字号/对齐/旋转；对象只在 target:self
+  舞台窗可见，落在绑定真窗口上静默忽略。
