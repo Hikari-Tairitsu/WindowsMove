@@ -23,6 +23,19 @@ enum class CoordUnits {
     Percent,        // 0..1 fraction of the virtual desktop
 };
 
+// A number written in a chart can carry its own unit suffix, overriding the
+// chart-wide Units / CoordUnits for that one value: 1000ms, 2s, 1.5m, 4bt,
+// 100px, 0.5pt. `Chart` means "no suffix, use the chart default".
+enum class InlineUnit {
+    Chart,
+    Milliseconds,
+    Seconds,
+    Minutes,
+    Beats,
+    Pixels,
+    Percent,
+};
+
 const wchar_t* UnitsName(ChartUnits units);
 const wchar_t* CoordUnitsName(CoordUnits units);
 
@@ -74,8 +87,12 @@ struct Group {
     size_t   line = 0;
     GroupMod mod = GroupMod::None;
     bool     hasRange = false;   // written as =[group:N, t1, t2]
-    double   startMs = 0.0;      // master timeline
+    double   startMs = 0.0;      // master timeline, after unit conversion
     double   endMs = 0.0;
+    double   startRaw = 0.0;     // as written, before the chart unit is known
+    double   endRaw = 0.0;
+    InlineUnit startUnit = InlineUnit::Chart;
+    InlineUnit endUnit = InlineUnit::Chart;
 };
 
 // movePosition(t1, t2, x0,y0, x1,y1, ...): over [t1, t2] the window centre
@@ -162,8 +179,10 @@ struct ObjectShowSegment {
 
 // animateParameter(t1, t2, object: obj(N), parameter: x|y|width|height,
 //                  value: (from, to))
-// One geometry property of one object ramps over the span, in the same units the
-// object was declared in (percent stays percent).
+// One geometry property of one object ramps over the span, in that field's own
+// unit (percent stays percent, px stays px). Screen-space objects are normalized
+// to the chart's coordinate unit at parse time, so a segment can mix px/pt in its
+// two endpoints; space:view objects must keep the field's existing unit.
 enum class ObjectParamProp { X, Y, Width, Height };
 
 struct ObjectParamSegment {
@@ -180,6 +199,10 @@ struct ObjectParamSegment {
     CoordSystem      toCoord{};
     double           from = 0.0;
     double           to = 0.0;
+    // Unit of this one property's values: true = fraction of the object's
+    // reference box, false = pixels. A segment animates exactly one property,
+    // so one flag is enough even when the object itself mixes units.
+    bool             percent = false;
 };
 
 // One timer. Clock 0 is the master: it starts at 0, runs the whole chart and its
@@ -282,7 +305,13 @@ struct ChartObject {
     double       y = 0.0;      // top edge
     double       width = 0.0;
     double       height = 0.0;
-    bool         percent = false;   // how x/y/w/h should be read
+    // Per-field coordinate unit. In screen space every field is normally the
+    // chart's CoordUnits; `space: view` may mix pt and px (x may be a fraction
+    // of the client width while width is a pixel count, for example).
+    bool         xPercent = false;   // true = fraction, false = pixels
+    bool         yPercent = false;
+    bool         wPercent = false;
+    bool         hPercent = false;
     // Default true = screen absolute (world space). false = legacy view space:
     // laid out in the client area of the window currently showing it. An explicit
     // <transform:(screen,screen)> or (window,N)/(object,N) implies world space.
@@ -351,7 +380,12 @@ struct DrawnObject {
     double       y = 0.0;
     double       width = 0.0;
     double       height = 0.0;
-    bool         percent = false;
+    // Per-field units for space=0 (client-relative) rows. In space=1 rows every
+    // geometry value is already screen pixels and all four flags are false.
+    bool         xPercent = false;
+    bool         yPercent = false;
+    bool         wPercent = false;
+    bool         hPercent = false;
     // 0 = client-relative (x/y/w/h follow the showing window, percent of its
     // client box); 1 = absolute screen pixels already resolved at this instant.
     int          space = 0;
@@ -367,6 +401,10 @@ struct ObjectGeometry {
     double y = 0.0;
     double width = 0.0;
     double height = 0.0;
+    bool   xPercent = false;   // unit of x/width etc at this instant
+    bool   yPercent = false;
+    bool   wPercent = false;
+    bool   hPercent = false;
 
     bool   hasBox = false;
     double boxX = 0.0;      // left edge, screen px

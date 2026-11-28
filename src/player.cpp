@@ -84,8 +84,8 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
     }
     SetBkMode(dc, TRANSPARENT);
     for (const DrawnObject& o : content.objects) {
-        const auto axis = [&](double v, int span) {
-            return static_cast<int>(std::lround(o.percent ? v * span : v));
+        const auto axis = [&](double v, int span, bool percent) {
+            return static_cast<int>(std::lround(percent ? v * span : v));
         };
         int left = 0;
         int top = 0;
@@ -97,10 +97,10 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
             bw = static_cast<int>(std::lround(o.width));
             bh = static_cast<int>(std::lround(o.height));
         } else {
-            left = rc.left + axis(o.x, w);
-            top = rc.top + axis(o.y, hgt);
-            bw = axis(o.width, w);
-            bh = axis(o.height, hgt);
+            left = rc.left + axis(o.x, w, o.xPercent);
+            top = rc.top + axis(o.y, hgt, o.yPercent);
+            bw = axis(o.width, w, o.wPercent);
+            bh = axis(o.height, hgt, o.hPercent);
         }
         if (bw <= 1 || bh <= 2) {
             continue;
@@ -539,7 +539,8 @@ bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObjec
     for (size_t i = 0; i < a.size(); ++i) {
         const DrawnObject& p = a[i];
         const DrawnObject& q = b[i];
-        if (p.index != q.index || p.percent != q.percent || p.space != q.space ||
+        if (p.index != q.index || p.xPercent != q.xPercent || p.yPercent != q.yPercent ||
+            p.wPercent != q.wPercent || p.hPercent != q.hPercent || p.space != q.space ||
             p.text != q.text || !close(p.x, q.x) || !close(p.y, q.y) ||
             !close(p.width, q.width) || !close(p.height, q.height)) {
             return false;

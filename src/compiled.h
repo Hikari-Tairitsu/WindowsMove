@@ -56,7 +56,10 @@ struct CompiledObjectSample {
 struct CompiledObject {
     int          index = 0;
     int          window = 0;
-    bool         percent = false;
+    bool         xPercent = false;
+    bool         yPercent = false;
+    bool         wPercent = false;
+    bool         hPercent = false;
     // 0 = declaration units relative to the showing window's client box;
     // 1 = screen pixels, already resolved (window / object relative objects
     // depend on other things moving, so they are baked per row).

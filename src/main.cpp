@@ -973,8 +973,9 @@ int RunSelfTest() {
                 ++failures;
             } else {
                 const bool okObj = oc.objects.size() == 2 && oc.objects[0].window == 0 &&
-                                   oc.objects[0].index == 1 && oc.objects[0].percent &&
-                                   oc.objects[0].freeSpace &&
+                                   oc.objects[0].index == 1 && oc.objects[0].xPercent &&
+                                   oc.objects[0].yPercent && oc.objects[0].wPercent &&
+                                   oc.objects[0].hPercent && oc.objects[0].freeSpace &&
                                    !oc.objects[1].freeSpace &&
                                    oc.objects[0].text == L"hello, world";
                 const wmove::CompiledChart cc = wmove::CompileChart(oc);
@@ -1130,6 +1131,97 @@ int RunSelfTest() {
                     ++failures;
                 } else {
                     printf("[OK] transform blocks (new syntax): }~>{ switches screen -> window(1)\n");
+                }
+            }
+        }
+
+        // 13g) inline units: chart-wide beat/percent with local ms/s/px/pt.
+        {
+            const wchar_t* unitChart =
+                L"Units:beat\nBPM:120\nCoordUnits:percent\nDuration:2s\nAudioOffset:500\n"
+                L"addWindow(index: 0, x: 100px, y: 0.1, width: 640px, height: 0.2, layer: 0)\n"
+                L"addObject(index: 0, window: 0, space: view, position: (32px, 0.1pt), "
+                L"size: (480px, 0.12pt), text: \"u\")\n"
+                L"movePosition(0ms, 500ms, 0.1, 0.2, 100px, 300px)=[group:1, 0ms, 2s]\n"
+                L"controlSize(1s, 2s, 0.2pt, 0.3pt, 480px, 240px)=[group:2]\n"
+                L"animateParameter(0s, 1s, object: obj(0), parameter: x, value: (32px, 96px))\n"
+                L"showObject(0s, 1.5s, object: 0, window: 0)\n";
+            wmove::Chart uc;
+            std::wstring err;
+            if (!wmove::ParseChartText(unitChart, uc, err)) {
+                printf("[FAIL] units: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const RECT vs = wmove::VirtualScreenBounds();
+                const double vh = static_cast<double>(vs.bottom - vs.top);
+                const wmove::ChartSample mid = wmove::SampleChart(uc, 500.0, 0);
+                const wmove::Group* g1 = uc.FindGroup(1);
+                const bool okParse =
+                    std::fabs(uc.durationMs - 2000.0) < 1.0 && uc.audioOffsetMs == 500 &&
+                    uc.windows.size() == 1 && uc.windows[0].x == 100 &&
+                    std::fabs(uc.windows[0].y - 0.1 * vh) < 2.0 &&
+                    uc.windows[0].width == 640 &&
+                    uc.objects.size() == 1 && !uc.objects[0].xPercent &&
+                    uc.objects[0].yPercent && !uc.objects[0].wPercent &&
+                    uc.objects[0].hPercent && uc.clocks[0].shows.size() == 1 &&
+                    std::fabs(uc.clocks[0].shows[0].endMs - 1500.0) < 1.0 &&
+                    g1 != nullptr && std::fabs(g1->endMs - 2000.0) < 1.0 &&
+                    uc.clocks[0].objParams.size() == 1 &&
+                    !uc.clocks[0].objParams[0].percent;
+                const bool okSample =
+                    mid.hasPosition && std::fabs(mid.x - 100.0) < 2.0 &&
+                    std::fabs(mid.y - 300.0) < 2.0;
+                const wmove::CompiledChart cc = wmove::CompileChart(uc);
+                const std::vector<wmove::DrawnObject> d0 =
+                    wmove::ObjectsForWindow(cc, 500.0, 0);
+                const bool okPlay =
+                    d0.size() == 1 && !d0[0].xPercent && d0[0].yPercent &&
+                    !d0[0].wPercent && d0[0].hPercent && std::fabs(d0[0].x - 64.0) < 2.0;
+                if (!okParse || !okSample || !okPlay) {
+                    printf("[FAIL] units: parse=%d sample=%d play=%d x=%.1f\n",
+                           okParse ? 1 : 0, okSample ? 1 : 0, okPlay ? 1 : 0,
+                           d0.empty() ? -1.0 : d0[0].x);
+                    ++failures;
+                } else {
+                    printf("[OK] units: beat chart takes 2s Duration, 500ms move, 100px x, "
+                           "view object mixes px/pt, group 0ms..2s\n");
+                }
+            }
+        }
+
+        // 13h) the other direction: ppm chart with a local pt coordinate and bt times.
+        {
+            const wchar_t* mixChart =
+                L"Units:ms\nBPM:120\nCoordUnits:px\nDuration:4bt\n"
+                L"addWindow(index: 0, x: 0.1pt, y: 50px, width: 0.2pt, height: 100px, layer: 0)\n"
+                L"movePosition(0, 1bt, 10px, 20px, 100px, 120px)\n";
+            wmove::Chart mc;
+            std::wstring err;
+            if (!wmove::ParseChartText(mixChart, mc, err)) {
+                printf("[FAIL] units (ms/base): ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const RECT vs = wmove::VirtualScreenBounds();
+                const double vw = static_cast<double>(vs.right - vs.left);
+                const wmove::ChartSample end = wmove::SampleChart(mc, 500.0, 0);
+                const bool ok =
+                    std::fabs(mc.durationMs - 2000.0) < 1.0 &&
+                    std::fabs(mc.windows[0].x - 0.1 * vw) < 2.0 &&
+                    std::fabs(mc.windows[0].width - 0.2 * vw) < 2.0 &&
+                    end.hasPosition && std::fabs(end.x - 100.0) < 2.0 &&
+                    std::fabs(end.y - 120.0) < 2.0 &&
+                    std::fabs(mc.clocks[0].moves[0].endMs - 500.0) < 1.0;
+                if (!ok) {
+                    printf("[FAIL] units (ms/base): duration=%.0f wx=%.1f ww=%.1f end=(%.1f,%.1f)\n",
+                           mc.durationMs, static_cast<double>(mc.windows[0].x),
+                           static_cast<double>(mc.windows[0].width), end.x, end.y);
+                    ++failures;
+                } else {
+                    printf("[OK] units: ms/px chart takes 4bt=2s, 0.1pt x, 1bt move\n");
                 }
             }
         }

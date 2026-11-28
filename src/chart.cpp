@@ -201,6 +201,106 @@ bool ParseNumber(const std::wstring& text, double& value) {
     return std::isfinite(value);
 }
 
+// A number plus an optional inline unit suffix. `InlineUnit::Chart` means the
+// suffix was omitted and the chart-wide Units / CoordUnits still applies.
+struct NumberLiteral {
+    double     value = 0.0;
+    InlineUnit unit = InlineUnit::Chart;
+};
+
+bool ParseLiteral(const std::wstring& text, NumberLiteral& out) {
+    if (text.empty() || std::iswspace(text[0]) != 0) {
+        return false;
+    }
+    wchar_t* end = nullptr;
+    out.value = std::wcstod(text.c_str(), &end);
+    if (end == text.c_str() || !std::isfinite(out.value)) {
+        return false;
+    }
+    std::wstring suffix = text.substr(end - text.c_str());
+    Trim(suffix);
+    suffix = Lower(suffix);
+    if (suffix.empty()) {
+        out.unit = InlineUnit::Chart;
+        return true;
+    }
+    if (suffix == L"ms" || suffix == L"millisecond" || suffix == L"milliseconds") {
+        out.unit = InlineUnit::Milliseconds;
+    } else if (suffix == L"s" || suffix == L"sec" || suffix == L"secs" ||
+               suffix == L"second" || suffix == L"seconds") {
+        out.unit = InlineUnit::Seconds;
+    } else if (suffix == L"m" || suffix == L"min" || suffix == L"mins" ||
+               suffix == L"minute" || suffix == L"minutes") {
+        out.unit = InlineUnit::Minutes;
+    } else if (suffix == L"bt" || suffix == L"beat" || suffix == L"beats" ||
+               suffix == L"b") {
+        out.unit = InlineUnit::Beats;
+    } else if (suffix == L"px" || suffix == L"pixel" || suffix == L"pixels") {
+        out.unit = InlineUnit::Pixels;
+    } else if (suffix == L"pt" || suffix == L"pct" || suffix == L"percent" ||
+               suffix == L"%") {
+        out.unit = InlineUnit::Percent;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// Inline time value -> the chart's own time unit (the caller still multiplies by
+// timeScale). `bt` needs a BPM; ms / s / m convert directly.
+bool LiteralToChartTime(const NumberLiteral& lit, double timeScale, double bpm,
+                        double& out, const wchar_t*& why) {
+    why = nullptr;
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        out = lit.value;
+        return true;
+    case InlineUnit::Milliseconds:
+        out = lit.value / timeScale;
+        return true;
+    case InlineUnit::Seconds:
+        out = lit.value * 1000.0 / timeScale;
+        return true;
+    case InlineUnit::Minutes:
+        out = lit.value * 60000.0 / timeScale;
+        return true;
+    case InlineUnit::Beats:
+        if (bpm <= 0.0) {
+            why = L"bt 需要先给出 BPM";
+            return false;
+        }
+        out = lit.value * (60000.0 / bpm) / timeScale;
+        return true;
+    default:
+        why = L"时间不能用 px / pt";
+        return false;
+    }
+}
+
+// Inline coordinate value -> the chart's own coordinate unit (the caller still
+// applies toX / toY). `pt` is a fraction, `px` is a pixel count; either can be
+// used even when the chart-wide CoordUnits is the other one.
+bool LiteralToChartCoord(const NumberLiteral& lit, bool xAxis, bool chartPercent,
+                         double vw, double vh, double& out, const wchar_t*& why) {
+    why = nullptr;
+    const double span = xAxis ? vw : vh;
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        out = lit.value;
+        return true;
+    case InlineUnit::Pixels:
+        out = chartPercent ? (lit.value / span) : lit.value;
+        return true;
+    case InlineUnit::Percent:
+        out = chartPercent ? lit.value : (lit.value * span);
+        return true;
+    default:
+        why = L"坐标不能用 ms / s / m / bt";
+        return false;
+    }
+}
+
+
 bool ParseInteger(const std::wstring& text, int& value) {
     double v = 0.0;
     if (!ParseNumber(text, v)) {
@@ -523,8 +623,10 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
 struct GroupTag {
     int    number = 0;
     bool   hasRange = false;
-    double start = 0.0;   // as written (time units, not yet scaled)
+    double start = 0.0;   // as written, before the chart unit is known
     double end = 0.0;
+    InlineUnit startUnit = InlineUnit::Chart;
+    InlineUnit endUnit = InlineUnit::Chart;
 };
 
 // Returns true when a tag was present (and strips it from `text`).
@@ -568,14 +670,16 @@ bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstrin
             error = AtLine(line, L"组的时间区间要么不写，要么写两个时间：=[group:N, t1, t2]");
             return true;
         }
-        if (!ParseNumber(parts[1], tag.start) || !ParseNumber(parts[2], tag.end)) {
-            error = AtLine(line, L"=[group:N, t1, t2] 里的 t1、t2 要是数字");
+        NumberLiteral a;
+        NumberLiteral b;
+        if (!ParseLiteral(parts[1], a) || !ParseLiteral(parts[2], b)) {
+            error = AtLine(line, L"=[group:N, t1, t2] 里的 t1、t2 要是数字，可带 ms / s / m / bt 单位");
             return true;
         }
-        if (tag.end <= tag.start) {
-            error = AtLine(line, L"组的结束时间必须大于开始时间");
-            return true;
-        }
+        tag.start = a.value;
+        tag.end = b.value;
+        tag.startUnit = a.unit;
+        tag.endUnit = b.unit;
         tag.hasRange = true;
     }
     text = text.substr(0, open);
@@ -1887,21 +1991,27 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 g.line = call.line;
                 if (call.tag.hasRange) {
                     g.hasRange = true;
-                    g.startMs = call.tag.start;   // scaled once Units is known
-                    g.endMs = call.tag.end;
+                    g.startRaw = call.tag.start;
+                    g.endRaw = call.tag.end;
+                    g.startUnit = call.tag.startUnit;
+                    g.endUnit = call.tag.endUnit;
                 }
                 chart.groups.push_back(g);
             } else if (call.tag.hasRange) {
                 if (existing->hasRange &&
-                    (existing->startMs != call.tag.start || existing->endMs != call.tag.end)) {
+                    (existing->startRaw != call.tag.start || existing->endRaw != call.tag.end ||
+                     existing->startUnit != call.tag.startUnit ||
+                     existing->endUnit != call.tag.endUnit)) {
                     error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
                                                L" 的时间区间和前面写的不一样（前一次在第 " +
                                                std::to_wstring(existing->line) + L" 行）");
                     return false;
                 }
                 existing->hasRange = true;
-                existing->startMs = call.tag.start;
-                existing->endMs = call.tag.end;
+                existing->startRaw = call.tag.start;
+                existing->endRaw = call.tag.end;
+                existing->startUnit = call.tag.startUnit;
+                existing->endUnit = call.tag.endUnit;
             }
         }
     }
@@ -1930,14 +2040,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // Headers.
     if (hTarget.seen) {
         chart.targetTitle = hTarget.value;
-    }
-    if (hOffset.seen) {
-        double v = 0.0;
-        if (!ParseNumber(hOffset.value, v) || v < 0.0 || v > 600000.0) {
-            error = AtLine(hOffset.line, L"AudioOffset 需要 0 到 600000 之间的毫秒数");
-            return false;
-        }
-        chart.audioOffsetMs = v;
     }
     if (hUnits.seen) {
         if (!ParseUnits(hUnits.value, chart.units)) {
@@ -1975,12 +2077,40 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                  ? kMsPerMinute / chart.bpm
                                  : 1.0;
 
+    auto TimeValue = [&](const std::wstring& text, double& out) -> bool {
+        NumberLiteral lit;
+        if (!ParseLiteral(text, lit)) {
+            return false;
+        }
+        const wchar_t* why = nullptr;
+        return LiteralToChartTime(lit, timeScale, chart.bpm, out, why);
+    };
+    // AudioOffset is historically milliseconds regardless of Units; its inline
+    // suffix is resolved against a 1.0 scale, so a bare `1000` still means 1 s.
+    auto MillisecondsValue = [&](const std::wstring& text, double& out) -> bool {
+        NumberLiteral lit;
+        if (!ParseLiteral(text, lit)) {
+            return false;
+        }
+        const wchar_t* why = nullptr;
+        return LiteralToChartTime(lit, 1.0, chart.bpm, out, why);
+    };
+
+    if (hOffset.seen) {
+        double v = 0.0;
+        if (!MillisecondsValue(hOffset.value, v) || v < 0.0 || v > 600000.0) {
+            error = AtLine(hOffset.line, L"AudioOffset 需要 0 到 600000 之间的毫秒数");
+            return false;
+        }
+        chart.audioOffsetMs = v;
+    }
+
     // Duration is written in the chart's own unit, so beat charts scale it too.
     double declaredDuration = -1.0;
     if (hDuration.seen) {
         double v = 0.0;
-        if (!ParseNumber(hDuration.value, v) || v < 0.0) {
-            error = AtLine(hDuration.line, L"Duration 需要非负数字");
+        if (!TimeValue(hDuration.value, v) || v < 0.0) {
+            error = AtLine(hDuration.line, L"Duration 需要非负数字，可带 ms / s / m / bt 单位");
             return false;
         }
         declaredDuration = v * timeScale;
@@ -1989,17 +2119,80 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // Group ranges were collected as written; now that the unit is known, put
     // them on the master timeline.
     for (Group& g : chart.groups) {
-        if (g.hasRange) {
-            g.startMs *= timeScale;
-            g.endMs *= timeScale;
+        if (!g.hasRange) {
+            continue;
+        }
+        double start = 0.0;
+        double end = 0.0;
+        const wchar_t* why = nullptr;
+        NumberLiteral a;
+        NumberLiteral b;
+        a.value = g.startRaw;
+        a.unit = g.startUnit;
+        b.value = g.endRaw;
+        b.unit = g.endUnit;
+        if (!LiteralToChartTime(a, timeScale, chart.bpm, start, why) ||
+            !LiteralToChartTime(b, timeScale, chart.bpm, end, why)) {
+            error = AtLine(g.line, std::wstring(L"操作组的时间区间无效：") +
+                                          (why ? why : L"时间单位不对"));
+            return false;
+        }
+        g.startMs = start * timeScale;
+        g.endMs = end * timeScale;
+        if (g.endMs <= g.startMs) {
+            error = AtLine(g.line, L"组的结束时间必须大于开始时间");
+            return false;
         }
     }
-    RECT vs{};
-    if (chart.coords == CoordUnits::Percent) {
-        vs = VirtualScreenBounds();
-    }
+    RECT vs = VirtualScreenBounds();
     const double vw = static_cast<double>(vs.right - vs.left);
     const double vh = static_cast<double>(vs.bottom - vs.top);
+    const bool chartPercent = (chart.coords == CoordUnits::Percent);
+
+    auto CoordValue = [&](const std::wstring& text, bool xAxis, double& out) -> bool {
+        NumberLiteral lit;
+        if (!ParseLiteral(text, lit)) {
+            return false;
+        }
+        const wchar_t* why = nullptr;
+        return LiteralToChartCoord(lit, xAxis, chart.coords == CoordUnits::Percent,
+                                   vw, vh, out, why);
+    };
+    auto CoordLiteral = [&](const NumberLiteral& lit, bool xAxis, double& out) -> bool {
+        const wchar_t* why = nullptr;
+        if (lit.unit == InlineUnit::Chart) {
+            out = lit.value;
+            return true;
+        }
+        return LiteralToChartCoord(lit, xAxis, chart.coords == CoordUnits::Percent,
+                                   vw, vh, out, why);
+    };
+    auto ViewLiteral = [&](const NumberLiteral& lit, bool defaultPercent, double& out,
+                           bool& percent) -> bool {
+        if (lit.unit == InlineUnit::Chart) {
+            out = lit.value;
+            percent = defaultPercent;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Pixels) {
+            if (defaultPercent) {
+                return false;   // cannot switch a view object's field from pt to px
+            }
+            out = lit.value;
+            percent = false;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Percent) {
+            if (!defaultPercent) {
+                return false;   // cannot switch a view object's field from px to pt
+            }
+            out = lit.value;
+            percent = true;
+            return true;
+        }
+        return false;
+    };
+
 
     auto toX = [&](double v) -> double {
         return (chart.coords == CoordUnits::Percent) ? static_cast<double>(vs.left) + v * vw : v;
@@ -2067,32 +2260,32 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 hasIndex = true;
             } else if (name == L"x" || name == L"left") {
                 double v = 0.0;
-                if (!ParseNumber(value, v)) {
-                    error = AtLine(call.line, L"addWindow 的 x 不是数字");
+                if (!CoordValue(value, true, v)) {
+                    error = AtLine(call.line, L"addWindow 的 x 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.x = static_cast<LONG>(std::llround(toX(v)));
                 hasX = true;
             } else if (name == L"y" || name == L"top") {
                 double v = 0.0;
-                if (!ParseNumber(value, v)) {
-                    error = AtLine(call.line, L"addWindow 的 y 不是数字");
+                if (!CoordValue(value, false, v)) {
+                    error = AtLine(call.line, L"addWindow 的 y 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.y = static_cast<LONG>(std::llround(toY(v)));
                 hasY = true;
             } else if (name == L"width" || name == L"w") {
                 double v = 0.0;
-                if (!ParseNumber(value, v)) {
-                    error = AtLine(call.line, L"addWindow 的 width 不是数字");
+                if (!CoordValue(value, true, v)) {
+                    error = AtLine(call.line, L"addWindow 的 width 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.width = toW(v);
                 hasWidth = true;
             } else if (name == L"height" || name == L"h") {
                 double v = 0.0;
-                if (!ParseNumber(value, v)) {
-                    error = AtLine(call.line, L"addWindow 的 height 不是数字");
+                if (!CoordValue(value, false, v)) {
+                    error = AtLine(call.line, L"addWindow 的 height 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.height = toH(v);
@@ -2169,7 +2362,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
         ChartObject obj{};
         obj.line = call.line;
-        obj.percent = (chart.coords == CoordUnits::Percent);
+        obj.xPercent = chartPercent;
+        obj.yPercent = chartPercent;
+        obj.wPercent = chartPercent;
+        obj.hPercent = chartPercent;
+        NumberLiteral litX;
+        NumberLiteral litY;
+        NumberLiteral litW;
+        NumberLiteral litH;
         bool hasIndex = false;
         bool hasX = false;
         bool hasY = false;
@@ -2178,6 +2378,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         bool hasText = false;
         bool hasSpace = false;
         bool spaceView = false;
+
+        auto PairLiteral = [&](const std::wstring& text, NumberLiteral& a,
+                               NumberLiteral& b) -> bool {
+            std::wstring t = text;
+            Trim(t);
+            if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
+                return false;
+            }
+            std::vector<std::wstring> pair = SplitArgs(t.substr(1, t.size() - 2));
+            return pair.size() == 2 && ParseLiteral(pair[0], a) && ParseLiteral(pair[1], b);
+        };
+
 
         for (const std::wstring& arg : SplitArgs(call.args)) {
             if (arg.empty()) {
@@ -2203,49 +2415,41 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     return false;
                 }
             } else if (name == L"x" || name == L"left") {
-                if (!ParseNumber(value, obj.x)) {
-                    error = AtLine(call.line, L"addObject 的 x 不是数字");
+                if (!ParseLiteral(value, litX)) {
+                    error = AtLine(call.line, L"addObject 的 x 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 hasX = true;
             } else if (name == L"y" || name == L"top") {
-                if (!ParseNumber(value, obj.y)) {
-                    error = AtLine(call.line, L"addObject 的 y 不是数字");
+                if (!ParseLiteral(value, litY)) {
+                    error = AtLine(call.line, L"addObject 的 y 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 hasY = true;
             } else if (name == L"position" || name == L"pos" || name == L"at" || name == L"xy") {
-                double px = 0.0;
-                double py = 0.0;
-                if (!ParsePair(value, px, py)) {
-                    error = AtLine(call.line, L"addObject 的 position 要写成 (x, y)");
+                if (!PairLiteral(value, litX, litY)) {
+                    error = AtLine(call.line, L"addObject 的 position 要写成 (x, y)，可带 px / pt");
                     return false;
                 }
-                obj.x = px;
-                obj.y = py;
                 hasX = true;
                 hasY = true;
             } else if (name == L"width" || name == L"size_w") {
-                if (!ParseNumber(value, obj.width)) {
-                    error = AtLine(call.line, L"addObject 的 width 不是数字");
+                if (!ParseLiteral(value, litW)) {
+                    error = AtLine(call.line, L"addObject 的 width 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 hasWidth = true;
             } else if (name == L"height" || name == L"h" || name == L"size_h") {
-                if (!ParseNumber(value, obj.height)) {
-                    error = AtLine(call.line, L"addObject 的 height 不是数字");
+                if (!ParseLiteral(value, litH)) {
+                    error = AtLine(call.line, L"addObject 的 height 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 hasHeight = true;
             } else if (name == L"size" || name == L"wh") {
-                double pw = 0.0;
-                double ph = 0.0;
-                if (!ParsePair(value, pw, ph)) {
-                    error = AtLine(call.line, L"addObject 的 size 要写成 (width, height)");
+                if (!PairLiteral(value, litW, litH)) {
+                    error = AtLine(call.line, L"addObject 的 size 要写成 (width, height)，可带 px / pt");
                     return false;
                 }
-                obj.width = pw;
-                obj.height = ph;
                 hasWidth = true;
                 hasHeight = true;
             } else if (name == L"text" || name == L"content" || name == L"label" || name == L"string") {
@@ -2294,15 +2498,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(call.line, L"addObject 必须指定 text");
             return false;
         }
-        if (obj.width <= 0.0 || obj.height <= 0.0 ||
-            std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
-            error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
-            return false;
-        }
-        if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
-            error = AtLine(call.line, L"addObject 的坐标超出允许范围");
-            return false;
-        }
         if (!chart.FindWindow(obj.window)) {
             error = AtLine(call.line, L"addObject 的 window " + std::to_wstring(obj.window) +
                                           L" 号窗口还没有用 addWindow 声明");
@@ -2339,6 +2534,65 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             obj.freeSpace = true;   // screen absolute is the default
             obj.space = CoordSystem{};
         }
+
+        // Now that space is known, resolve each field's inline unit. Screen
+        // objects normalize to the chart's coordinate unit (so the rest of the
+        // pipeline is unchanged); view objects keep each field's own pt/px unit.
+        auto ScreenValue = [&](const NumberLiteral& lit, bool xAxis, double& out,
+                               bool& percent) -> bool {
+            const wchar_t* why = nullptr;
+            if (lit.unit == InlineUnit::Chart) {
+                out = lit.value;
+            } else if (!LiteralToChartCoord(lit, xAxis, chartPercent, vw, vh, out, why)) {
+                return false;
+            }
+            percent = chartPercent;
+            return true;
+        };
+        auto ViewValue = [&](const NumberLiteral& lit, double& out, bool& percent) -> bool {
+            if (lit.unit == InlineUnit::Chart) {
+                percent = chartPercent;
+                out = lit.value;
+                return true;
+            }
+            if (lit.unit == InlineUnit::Pixels) {
+                percent = false;
+                out = lit.value;
+                return true;
+            }
+            if (lit.unit == InlineUnit::Percent) {
+                percent = true;
+                out = lit.value;
+                return true;
+            }
+            return false;
+        };
+        bool unitOk = true;
+        if (obj.freeSpace) {
+            unitOk = ScreenValue(litX, true, obj.x, obj.xPercent) &&
+                     ScreenValue(litY, false, obj.y, obj.yPercent) &&
+                     ScreenValue(litW, true, obj.width, obj.wPercent) &&
+                     ScreenValue(litH, false, obj.height, obj.hPercent);
+        } else {
+            unitOk = ViewValue(litX, obj.x, obj.xPercent) &&
+                     ViewValue(litY, obj.y, obj.yPercent) &&
+                     ViewValue(litW, obj.width, obj.wPercent) &&
+                     ViewValue(litH, obj.height, obj.hPercent);
+        }
+        if (!unitOk) {
+            error = AtLine(call.line, L"addObject 的坐标单位不对（可用 px / pt；时间单位不能当坐标）");
+            return false;
+        }
+        if (obj.width <= 0.0 || obj.height <= 0.0 ||
+            std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
+            error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
+            return false;
+        }
+        if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
+            error = AtLine(call.line, L"addObject 的坐标超出允许范围");
+            return false;
+        }
+
         if (obj.freeSpace) {
             if (obj.space.kind == CoordKind::Window && obj.space.index != 0 &&
                 !chart.FindWindow(obj.space.index)) {
@@ -2511,13 +2765,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 hasNumber = true;
             } else if (name == L"start" || name == L"begin" || name == L"from") {
-                if (!ParseNumber(value, start) || start < 0.0) {
-                    error = AtLine(call.line, L"addClock 的 start 要是不小于 0 的数字");
+                if (!TimeValue(value, start) || start < 0.0) {
+                    error = AtLine(call.line, L"addClock 的 start 要是不小于 0 的时间（可用 ms / s / m / bt）");
                     return false;
                 }
             } else if (name == L"duration" || name == L"life" || name == L"length") {
-                if (!ParseNumber(value, life) || life <= 0.0) {
-                    error = AtLine(call.line, L"addClock 的 duration 要是大于 0 的数字");
+                if (!TimeValue(value, life) || life <= 0.0) {
+                    error = AtLine(call.line, L"addClock 的 duration 要是大于 0 的时间（可用 ms / s / m / bt）");
                     return false;
                 }
             } else if (name == L"bpm" || name == L"speed") {
@@ -2769,15 +3023,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
             std::wstring paramName;   // x / y / width / height / bpm
             bool   seen[5] = { false, false, false, false, false };   // 0 x, 1 y, 2 w, 3 h, 4 bpm
-            double pairValue[5][2] = {};
+            NumberLiteral pairValue[5][2];
 
             bool   hasValue = false;
-            double valueFrom = 0.0;
-            double valueTo = 0.0;
+            NumberLiteral valueFrom;
+            NumberLiteral valueTo;
             bool   hasFrom = false;
             bool   hasTo = false;
-            double fromOnly = 0.0;
-            double toOnly = 0.0;
+            NumberLiteral fromOnly;
+            NumberLiteral toOnly;
 
             bool hasWindowTarget = false;
             std::vector<int> windowTargets;
@@ -2798,8 +3052,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 std::wstring value;
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
-                    if (!ParseNumber(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是数字");
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -2901,15 +3155,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值)");
                         return false;
                     }
-                    std::vector<double> nums;
+                    std::vector<NumberLiteral> nums;
                     for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
                         if (piece.empty()) {
                             continue;
                         }
-                        double n = 0.0;
-                        if (!ParseNumber(piece, n)) {
+                        NumberLiteral n;
+                        if (!ParseLiteral(piece, n)) {
                             error = AtLine(call.line, L"animateParameter 的 value 里有不是数字的 “" +
-                                                          piece + L"”");
+                                                          piece + L"”，或单位不对");
                             return false;
                         }
                         nums.push_back(n);
@@ -2925,9 +3179,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
 
                 if (lowerName == L"from" || lowerName == L"to") {
-                    double n = 0.0;
-                    if (!ParseNumber(value, n)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + name + L" 不是数字");
+                    NumberLiteral n;
+                    if (!ParseLiteral(value, n)) {
+                        error = AtLine(call.line, L"animateParameter 的 " + name + L" 不是数字，或单位不对");
                         return false;
                     }
                     if (lowerName == L"from") {
@@ -2997,15 +3251,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     error = AtLine(call.line, L"animateParameter 的 " + name + L" 只能写一次");
                     return false;
                 }
-                std::vector<double> nums;
+                std::vector<NumberLiteral> nums;
                 for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
                     if (piece.empty()) {
                         continue;
                     }
-                    double n = 0.0;
-                    if (!ParseNumber(piece, n)) {
+                    NumberLiteral n;
+                    if (!ParseLiteral(piece, n)) {
                         error = AtLine(call.line, L"animateParameter 的 " + name +
-                                                      L" 里有不是数字的 “" + piece + L"”");
+                                                      L" 里有不是数字的 “" + piece + L"”，或单位不对");
                         return false;
                     }
                     nums.push_back(n);
@@ -3112,15 +3366,30 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 double fromBpm = 0.0;
                 double toBpm = 0.0;
+                auto PlainBpm = [&](const NumberLiteral& lit) -> bool {
+                    return lit.unit == InlineUnit::Chart;
+                };
                 if (seen[4]) {
-                    fromBpm = pairValue[4][0];
-                    toBpm = pairValue[4][1];
+                    if (!PlainBpm(pairValue[4][0]) || !PlainBpm(pairValue[4][1])) {
+                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        return false;
+                    }
+                    fromBpm = pairValue[4][0].value;
+                    toBpm = pairValue[4][1].value;
                 } else if (hasValue) {
-                    fromBpm = valueFrom;
-                    toBpm = valueTo;
+                    if (!PlainBpm(valueFrom) || !PlainBpm(valueTo)) {
+                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        return false;
+                    }
+                    fromBpm = valueFrom.value;
+                    toBpm = valueTo.value;
                 } else if (hasFrom && hasTo) {
-                    fromBpm = fromOnly;
-                    toBpm = toOnly;
+                    if (!PlainBpm(fromOnly) || !PlainBpm(toOnly)) {
+                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        return false;
+                    }
+                    fromBpm = fromOnly.value;
+                    toBpm = toOnly.value;
                 } else {
                     error = AtLine(call.line, L"animateParameter 改 bpm 要给初末值，写 value: (from, to)");
                     return false;
@@ -3200,21 +3469,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
 
                 for (const int slot : slots) {
-                    double from = 0.0;
-                    double to = 0.0;
+                    NumberLiteral fromLit;
+                    NumberLiteral toLit;
                     bool have = false;
                     if (slot == SlotOf(paramName) && !paramName.empty()) {
                         if (hasValue) {
-                            from = valueFrom;
-                            to = valueTo;
+                            fromLit = valueFrom;
+                            toLit = valueTo;
                             have = true;
                         } else if (hasFrom && hasTo) {
-                            from = fromOnly;
-                            to = toOnly;
+                            fromLit = fromOnly;
+                            toLit = toOnly;
                             have = true;
                         } else if (seen[slot]) {
-                            from = pairValue[slot][0];
-                            to = pairValue[slot][1];
+                            fromLit = pairValue[slot][0];
+                            toLit = pairValue[slot][1];
                             have = true;
                         }
                         if (!have) {
@@ -3223,8 +3492,41 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             return false;
                         }
                     } else {
-                        from = pairValue[slot][0];
-                        to = pairValue[slot][1];
+                        fromLit = pairValue[slot][0];
+                        toLit = pairValue[slot][1];
+                    }
+
+                    const bool xAxis = (slot == 0 || slot == 2);
+                    const bool defaultPercent = (slot == 0) ? shape->xPercent
+                                                : (slot == 1) ? shape->yPercent
+                                                : (slot == 2) ? shape->wPercent
+                                                              : shape->hPercent;
+                    double from = 0.0;
+                    double to = 0.0;
+                    bool percent = chartPercent;
+                    if (shape->freeSpace) {
+                        if (!CoordLiteral(fromLit, xAxis, from) ||
+                            !CoordLiteral(toLit, xAxis, to)) {
+                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
+                                                          L"（可用 px / pt）");
+                            return false;
+                        }
+                        percent = chartPercent;
+                    } else {
+                        bool fromPercent = defaultPercent;
+                        bool toPercent = defaultPercent;
+                        if (!ViewLiteral(fromLit, defaultPercent, from, fromPercent) ||
+                            !ViewLiteral(toLit, defaultPercent, to, toPercent)) {
+                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
+                                                          L"（可用 px / pt）");
+                            return false;
+                        }
+                        if (fromPercent != toPercent) {
+                            error = AtLine(call.line, L"space:view 对象的动画 from/to 要用同一种单位；"
+                                                          L"px 与 pt 不能直接插值");
+                            return false;
+                        }
+                        percent = fromPercent;
                     }
 
                     if (slot >= 2) {
@@ -3255,6 +3557,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.prop = prop;
                     seg.from = from;
                     seg.to = to;
+                    seg.percent = percent;
                     if (call.hasTransform) {
                         seg.hasTransform = true;
                         seg.fromCoord = call.fromCoord;
@@ -3297,21 +3600,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
 
             for (const int slot : slots) {
-                double from = 0.0;
-                double to = 0.0;
+                NumberLiteral fromLit;
+                NumberLiteral toLit;
                 bool have = false;
                 if (slot == SlotOf(paramName) && !paramName.empty()) {
                     if (hasValue) {
-                        from = valueFrom;
-                        to = valueTo;
+                        fromLit = valueFrom;
+                        toLit = valueTo;
                         have = true;
                     } else if (hasFrom && hasTo) {
-                        from = fromOnly;
-                        to = toOnly;
+                        fromLit = fromOnly;
+                        toLit = toOnly;
                         have = true;
                     } else if (seen[slot]) {
-                        from = pairValue[slot][0];
-                        to = pairValue[slot][1];
+                        fromLit = pairValue[slot][0];
+                        toLit = pairValue[slot][1];
                         have = true;
                     }
                     if (!have) {
@@ -3320,8 +3623,17 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }
                 } else {
-                    from = pairValue[slot][0];
-                    to = pairValue[slot][1];
+                    fromLit = pairValue[slot][0];
+                    toLit = pairValue[slot][1];
+                }
+
+                const bool xAxis = (slot == 0 || slot == 2);
+                double from = 0.0;
+                double to = 0.0;
+                if (!CoordLiteral(fromLit, xAxis, from) || !CoordLiteral(toLit, xAxis, to)) {
+                    error = AtLine(call.line, L"animateParameter 的 " + paramName +
+                                                  L" 单位不对（可用 px / pt）");
+                    return false;
                 }
 
                 WindowParamProp prop = WindowParamProp::X;
@@ -3388,8 +3700,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 std::wstring value;
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
-                    if (!ParseNumber(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是数字");
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -3517,8 +3829,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 std::wstring value;
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
-                    if (!ParseNumber(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是数字");
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -3546,17 +3858,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
 
                 std::vector<double> nums;
+                size_t axis = 0;
                 for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
                     if (piece.empty()) {
                         continue;
                     }
                     double n = 0.0;
-                    if (!ParseNumber(piece, n)) {
+                    if (!CoordValue(piece, (axis % 2) == 0, n)) {
                         error = AtLine(call.line, L"controlState 的 " + name +
-                                                      L" 里有不是数字的 “" + piece + L"”");
+                                                      L" 里有不是坐标的 “" + piece +
+                                                      L"”（可用 px / pt）");
                         return false;
                     }
                     nums.push_back(n);
+                    ++axis;
                 }
                 if (name == L"position" || name == L"pos" || name == L"move") {
                     posNums = nums;
@@ -3640,13 +3955,22 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         } else if (fn == L"moveposition" || fn == L"move") {
             std::vector<double> v;
+            size_t ordinal = 0;
             for (const std::wstring& part : parts) {
                 double n = 0.0;
-                if (!ParseNumber(part, n)) {
-                    error = AtLine(call.line, L"“" + part + L"” 不是数字");
+                bool ok = false;
+                if (ordinal < 2) {
+                    ok = TimeValue(part, n);
+                } else {
+                    ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
+                }
+                if (!ok) {
+                    error = AtLine(call.line, L"movePosition 的“" + part +
+                                                  L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
                     return false;
                 }
                 v.push_back(n);
+                ++ordinal;
             }
             if (v.size() < 6 || (v.size() - 2) % 2 != 0) {
                 error = AtLine(call.line, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");
@@ -3726,13 +4050,22 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         } else if (fn == L"controlsize" || fn == L"size") {
             std::vector<double> v;
+            size_t ordinal = 0;
             for (const std::wstring& part : parts) {
                 double n = 0.0;
-                if (!ParseNumber(part, n)) {
-                    error = AtLine(call.line, L"“" + part + L"” 不是数字");
+                bool ok = false;
+                if (ordinal < 2) {
+                    ok = TimeValue(part, n);
+                } else {
+                    ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
+                }
+                if (!ok) {
+                    error = AtLine(call.line, L"controlSize 的“" + part +
+                                                  L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
                     return false;
                 }
                 v.push_back(n);
+                ++ordinal;
             }
             if (v.size() != 6) {
                 error = AtLine(call.line, L"controlSize 需要写成 controlSize(t1, t2, w0, h0, w1, h1)，宽高固定两组");
@@ -3787,8 +4120,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 std::wstring value;
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
-                    if (!ParseNumber(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是数字");
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -4790,6 +5123,10 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
     out.y = obj->y;
     out.width = obj->width;
     out.height = obj->height;
+    out.xPercent = obj->xPercent;
+    out.yPercent = obj->yPercent;
+    out.wPercent = obj->wPercent;
+    out.hPercent = obj->hPercent;
 
     // Where the object lives: an explicit system (screen / window / object) or
     // the client box of the window that shows it (the original behaviour).
@@ -4806,42 +5143,46 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
         home = FrameOf(chart, tMs, obj->window, depth + 1);
     }
 
-    const auto SX = [&](double v) {
+    bool xPct = obj->xPercent;
+    bool yPct = obj->yPercent;
+    bool wPct = obj->wPercent;
+    bool hPct = obj->hPercent;
+    const auto SX = [&](double v, bool pct) {
         if (obj->freeSpace) {
             return InSystemX(chart, base, PxOfX(chart, v));
         }
-        return home.ok ? home.left + (obj->percent ? v * home.w : v) : PxOfX(chart, v);
+        return home.ok ? home.left + (pct ? v * home.w : v) : PxOfX(chart, v);
     };
-    const auto SY = [&](double v) {
+    const auto SY = [&](double v, bool pct) {
         if (obj->freeSpace) {
             return InSystemY(chart, base, PxOfY(chart, v));
         }
-        return home.ok ? home.top + (obj->percent ? v * home.h : v) : PxOfY(chart, v);
+        return home.ok ? home.top + (pct ? v * home.h : v) : PxOfY(chart, v);
     };
-    const auto SW = [&](double v) {
+    const auto SW = [&](double v, bool pct) {
         if (obj->freeSpace) {
-            return obj->percent ? v * Screen().w : v;
+            return pct ? v * Screen().w : v;
         }
         if (!home.ok) {
-            return obj->percent ? v * Screen().w : v;
+            return pct ? v * Screen().w : v;
         }
-        return obj->percent ? v * home.w : v;
+        return pct ? v * home.w : v;
     };
-    const auto SH = [&](double v) {
+    const auto SH = [&](double v, bool pct) {
         if (obj->freeSpace) {
-            return obj->percent ? v * Screen().h : v;
+            return pct ? v * Screen().h : v;
         }
         if (!home.ok) {
-            return obj->percent ? v * Screen().h : v;
+            return pct ? v * Screen().h : v;
         }
-        return obj->percent ? v * home.h : v;
+        return pct ? v * home.h : v;
     };
 
     out.hasBox = true;
-    out.boxWidth = SW(out.width);
-    out.boxHeight = SH(out.height);
-    double sx = SX(out.x);
-    double sy = SY(out.y);
+    out.boxWidth = SW(out.width, wPct);
+    out.boxHeight = SH(out.height, hPct);
+    double sx = SX(out.x, xPct);
+    double sy = SY(out.y, yPct);
 
     std::vector<const Clock*> ordered;
     ordered.reserve(chart.clocks.size());
@@ -4915,19 +5256,27 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
             switch (p.prop) {
             case ObjectParamProp::X:
                 out.x = value;
-                sx = mixed.ok ? InSystemX(chart, mixed, PxOfX(chart, value)) : SX(value);
+                xPct = p.percent;
+                out.xPercent = xPct;
+                sx = mixed.ok ? InSystemX(chart, mixed, PxOfX(chart, value)) : SX(value, xPct);
                 break;
             case ObjectParamProp::Y:
                 out.y = value;
-                sy = mixed.ok ? InSystemY(chart, mixed, PxOfY(chart, value)) : SY(value);
+                yPct = p.percent;
+                out.yPercent = yPct;
+                sy = mixed.ok ? InSystemY(chart, mixed, PxOfY(chart, value)) : SY(value, yPct);
                 break;
             case ObjectParamProp::Width:
                 out.width = value;
-                out.boxWidth = SW(value);
+                wPct = p.percent;
+                out.wPercent = wPct;
+                out.boxWidth = SW(value, wPct);
                 break;
             case ObjectParamProp::Height:
                 out.height = value;
-                out.boxHeight = SH(value);
+                hPct = p.percent;
+                out.hPercent = hPct;
+                out.boxHeight = SH(value, hPct);
                 break;
             }
         }
@@ -5012,13 +5361,19 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
             d.y = box.y;
             d.width = box.width;
             d.height = box.height;
-            d.percent = false;
+            d.xPercent = false;
+            d.yPercent = false;
+            d.wPercent = false;
+            d.hPercent = false;
         } else {
             d.x = g.x;
             d.y = g.y;
             d.width = g.width;
             d.height = g.height;
-            d.percent = o.percent;
+            d.xPercent = g.xPercent;
+            d.yPercent = g.yPercent;
+            d.wPercent = g.wPercent;
+            d.hPercent = g.hPercent;
         }
         d.text = o.text;
         out.push_back(std::move(d));

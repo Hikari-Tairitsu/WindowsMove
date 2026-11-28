@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 5;
+constexpr uint32_t kVersion = 6;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -207,7 +207,10 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         CompiledObject co;
         co.index = o->index;
         co.window = o->window;
-        co.percent = o->percent;
+        co.xPercent = o->freeSpace ? false : o->xPercent;
+        co.yPercent = o->freeSpace ? false : o->yPercent;
+        co.wPercent = o->freeSpace ? false : o->wPercent;
+        co.hPercent = o->freeSpace ? false : o->hPercent;
         co.space = o->freeSpace ? 1 : 0;
         co.x = o->x;
         co.y = o->y;
@@ -242,7 +245,6 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
             animated = true;
         }
         if (animated) {
-            co.percent = false;
             co.samples.reserve(rows + 1);
             for (size_t k = 0; k < rows; ++k) {
                 const ObjectGeometry g = SampleObject(chart, static_cast<double>(k) * step,
@@ -333,7 +335,8 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
     for (const CompiledObject& o : chart.objectTable) {
         PutI32(out, o.index);
         PutI32(out, o.window);
-        PutI32(out, o.percent ? 1 : 0);
+        PutI32(out, (o.xPercent ? 1 : 0) | (o.yPercent ? 2 : 0) |
+                        (o.wPercent ? 4 : 0) | (o.hPercent ? 8 : 0));
         PutI32(out, o.space);
         PutF64(out, o.x);
         PutF64(out, o.y);
@@ -501,7 +504,11 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 }
                 o.index = w.index * 4096 + index;   // keeps per-window order
                 o.window = w.index;
-                o.percent = percent != 0;
+                const bool pct = percent != 0;
+                o.xPercent = pct;
+                o.yPercent = pct;
+                o.wPercent = pct;
+                o.hPercent = pct;
                 c.objectTable.push_back(std::move(o));
                 ++c.objects;
             }
@@ -519,10 +526,10 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         c.objectTable.clear();
         for (uint32_t i = 0; i < count2; ++i) {
             CompiledObject o;
-            int32_t percent = 0;
+            int32_t mask = 0;
             int32_t space = 0;
             if (!ReaderI32(in, pos, o.index) || !ReaderI32(in, pos, o.window) ||
-                !ReaderI32(in, pos, percent)) {
+                !ReaderI32(in, pos, mask)) {
                 error = L"编译文件的对象表损坏";
                 return false;
             }
@@ -536,7 +543,18 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 error = L"编译文件的对象表损坏";
                 return false;
             }
-            o.percent = percent != 0;
+            if (version >= 6) {
+                o.xPercent = (mask & 1) != 0;
+                o.yPercent = (mask & 2) != 0;
+                o.wPercent = (mask & 4) != 0;
+                o.hPercent = (mask & 8) != 0;
+            } else {
+                const bool pct = mask != 0;
+                o.xPercent = pct;
+                o.yPercent = pct;
+                o.wPercent = pct;
+                o.hPercent = pct;
+            }
             o.space = space;
             uint32_t showCount = 0;
             if (!Reader(in, pos, showCount) || showCount > 4096) {
@@ -737,7 +755,10 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
         d.y = y;
         d.width = w;
         d.height = h;
-        d.percent = o.percent;
+        d.xPercent = o.xPercent;
+        d.yPercent = o.yPercent;
+        d.wPercent = o.wPercent;
+        d.hPercent = o.hPercent;
         d.space = o.space;
         d.text = o.text;
         out.push_back(std::move(d));

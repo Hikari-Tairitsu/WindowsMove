@@ -1,0 +1,31 @@
+# 局部单位示例：谱面整体用 beat + percent，个别值用 ms / s / px / pt / bt
+#   Duration:8s           -> 8 秒（不跟随 Units:beat）
+#   addWindow x:96px      -> 96 像素（不跟随 CoordUnits:percent）
+#   movePosition 0ms..2s  -> 明确用毫秒/秒，没写单位的坐标仍按 percent
+#   组区间 0bt..4bt       -> 4 拍，BPM=120 时正好 2 秒
+#   space:view 对象把 px 与 pt 混用：x/width 是像素，y/height 是客户区比例
+Target:WindowsMove
+Units:beat
+BPM:120
+CoordUnits:percent
+Duration:8s
+
+addWindow(index: 0, x: 96px, y: 0.22, width: 640px, height: 240px, layer: 0)
+bindWindow(index: 0, target: self)
+
+addObject(index: 0, window: 0, space: view, position: (24px, 0.18pt),
+          size: (592px, 0.42pt), text: "局部单位：2s · 500ms · 0.5pt · 100px")
+showObject(0s, 8s, object: 0, window: 0)
+
+# 对象的 y 从 18% 客户区高度走到 30%，明确用 pt（px 与 pt 不能在 view 动画里混插）
+animateParameter(0s, 4s, object: obj(0), parameter: y, value: (0.18pt, 0.30pt))
+
+# 0~2 秒走一段，时间用 ms/s，坐标继续用全局 percent；组区间用拍
+movePosition(0ms, 2s, 0.05, 0.22, 0.35, 0.22)=[group:1, 0bt, 4bt]
+
+# 2~6 秒放大并继续走，宽高用 px 局部覆盖 percent
+controlSize(2s, 6s, 640px, 240px, 720px, 300px)
+movePosition(2s, 6s, 0.35, 0.22, 0.60, 0.50)
+
+# 最后 2 秒回到左下，仍用秒和 percent
+movePosition(6s, 8s, 0.60, 0.50, 0.10, 0.60)
