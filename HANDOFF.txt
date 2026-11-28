@@ -703,3 +703,37 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   Get-ChildItem charts -Recurse -Filter *.txt | %{ bin\WindowsMove.exe --check $_.FullName }
 
 ========================================================
+
+========================================================
+
+[2026-11-28] 新增 30 秒炫酷示例 showcase-30s.txt
+* 新文件 charts\showcase-30s.txt：需要 4 个窗口
+  （0 号 = Target「MoveA」，1/2/3 号 bindWindow 精确绑定 MoveB/MoveC/MoveD；
+  也可以开任意 4 个窗口后在面板里手动绑定 0~3）。
+* 时间线：0-1.2 s 主窗放大登场；0/200/400 ms 起三窗排队飞入（2.0 s 前落位）；
+  2.0-3.2 s 落位压扁回弹；3.2-5.8 s 主窗坠落 + 砸扁 + 弹回；
+  5.0-10.5 s 三窗椭圆公转整圈（每 90° 一段二次贝塞尔，控制点取两切线交点）；
+  10.5-13.5 s 炸散（expo-out）；13.5-16.5 s 收成一条竖线（共享 group 16/17）；
+  16.5-19.5 s 左右摆；19.5-22.5 s 收到同一点叠塔（layer 0/1/2/3 + 尺寸递减
+  0.44/0.34/0.24/0.14，主窗在最底层）；22.5-24.0 s 三窗 back-out 散开、主窗留台；
+  24.0-30.0 s 三窗 12 拍（每拍 500 ms）左右各弹 0.06 屏宽，主窗
+  controlSize 先胀后收，配 animateParameter 把三窗宽度 0.14↔0.20 拉两下。
+* 语法要点（写这份谱时被 parser 纠正过的）：
+  - `<window=(…)>` 必须单独成行，`{` 不能和 movePosition 挤在同一行，
+    否则报「不认识的函数 “{ movePosition”」。
+  - 多窗口运动必须逐个套 `<window=(i)>{…}`，不套就默认打 0 号窗口，
+    会撞「同一窗口上一段时段重叠」。
+  - `=<group:N, t1, t2>` 可以跨多个 window 块共享（group 16/17 各 4 个成员）。
+  - 子计时器块里写 0..12 会被当成 12 毫秒而不是 12 拍，30 s 版最后的弹跳
+    最终改成主时间轴绝对毫秒，没再用 clock=1（clock 用法留给 orbit-demo /
+    clock-demo 演示）。
+* 验收：--check 通过（76 moves / 21 sizes / 6 params / 39 groups / 4 windows，
+  30.00 s）；递归 --diff 全部 max deviation 0.00 px。
+* 真机验证：用 E:\DoubaoScratch\tmp\probe4.ps1 起 4 个窗体
+  （标题 MoveA~MoveD，深色背景），`--play="charts\showcase-30s.txt"`
+  播放（注意 Start-Process 传带空格路径时必须整体加引号，否则报
+  「打不开文件（错误码 2）」）。WINDOWS_MOVE_TRACE 轨迹抽查：
+  8 s 三窗在椭圆轨道上、21 s 叠塔刚开始（expo-in 慢启动）、22.5 s 四窗同心
+  (960,486) 尺寸 845/653/461/269、24-30 s 三窗 x 往返 ±115 px、主窗
+  999x455 收尾到 653x281。
+* charts\README.md 根目录表新增 showcase-30s 一行。

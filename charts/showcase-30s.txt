@@ -1,0 +1,254 @@
+// showcase-30s：30 秒“四窗编舞”炫技谱
+// 需要 4 个窗口：0 号 = Target，1/2/3 号用 bindWindow 按标题精确绑定。
+// 开 4 个记事本，标题分别改成 MoveA / MoveB / MoveC / MoveD；
+// 或者随便开 4 个窗口，在面板里手动绑定 0~3 号。
+//
+// 时间线：登场 → 弹一下 → 主窗坠落摔扁 → 三窗公转 → 炸散 → 收成一条竖线 →
+//         左右摆 → 叠成塔（layer 演示）→ 散开 → 12 拍左右弹跳 → 收尾
+Target:MoveA
+Units:ms
+CoordUnits:percent
+Duration:30000
+Loop:off
+
+// ---------------- 窗口与计时器 ----------------
+// 注意：addWindow 的 x/y 是左上角，其它语句里的 x/y 是窗口中心
+addWindow(index: 0, x: 0.400, y: 0.360, width: 0.20, height: 0.18, layer: 0)
+addWindow(index: 1, x: 1.030, y: 0.100, width: 0.14, height: 0.12, layer: 1)
+addWindow(index: 2, x: 1.030, y: 0.390, width: 0.14, height: 0.12, layer: 2)
+addWindow(index: 3, x: 1.030, y: 0.680, width: 0.14, height: 0.12, layer: 3)
+bindWindow(index: 1, target: "MoveB", match: exact)
+bindWindow(index: 2, target: "MoveC", match: exact)
+bindWindow(index: 3, target: "MoveD", match: exact)
+
+// ---------------- 0.0–2.0 s 登场 ----------------
+controlState(0, 1200, position: (0.500, 0.450, 0.500, 0.450), size: (0.20, 0.18, 0.36, 0.28)) =<group:1>
+tangent(group: 1, mod: sine-out)
+
+<window=(1)>{
+  movePosition(0, 1600, 1.100, 0.160, 0.283, 0.340) =<group:2>
+}
+tangent(group: 2, mod: sine-out)
+<window=(2)>{
+  movePosition(200, 1800, 1.100, 0.450, 0.717, 0.340) =<group:3>
+}
+tangent(group: 3, mod: sine-out)
+<window=(3)>{
+  movePosition(400, 2000, 1.100, 0.740, 0.500, 0.670) =<group:4>
+}
+tangent(group: 4, mod: sine-out)
+
+// ---------------- 2.0–3.2 s 落位小弹 ----------------
+<window=(1, 2, 3)>{
+  controlSize(2000, 2400, 0.14, 0.12, 0.16, 0.09) =<group:5>
+  controlSize(2400, 2900, 0.16, 0.09, 0.14, 0.12) =<group:6>
+}
+tangent(group: 5, mod: quad-in)
+tangent(group: 6, mod: elastic-out)
+controlSize(2600, 3200, 0.36, 0.28, 0.30, 0.24) =<group:7>
+tangent(group: 7, mod: sine)
+
+// ---------------- 3.2–5.8 s 主窗坠落、砸扁、弹回 ----------------
+movePosition(3200, 4400, 0.500, 0.450, 0.500, 0.860) =<group:8>
+tangent(group: 8, mod: bounce-out)
+controlSize(4350, 4550, 0.30, 0.24, 0.40, 0.06) =<group:9>
+tangent(group: 9, mod: quad-in)
+controlSize(4550, 5200, 0.40, 0.06, 0.26, 0.22) =<group:10>
+tangent(group: 10, mod: elastic-out)
+movePosition(5200, 5800, 0.500, 0.860, 0.500, 0.450) =<group:11>
+tangent(group: 11, mod: sine-out)
+
+// ---------------- 5.0–10.5 s 三窗公转一圈 ----------------
+// 椭圆轨道，每段 90° 用二次贝塞尔近似（控制点取两切线交点）
+<window=(1)>{
+  movePosition(5000, 6375, 0.283, 0.340, 0.408, 0.149, 0.625, 0.259)
+  movePosition(6375, 7750, 0.625, 0.259, 0.842, 0.369, 0.717, 0.560)
+  movePosition(7750, 9125, 0.717, 0.560, 0.592, 0.751, 0.375, 0.641)
+  movePosition(9125, 10500, 0.375, 0.641, 0.158, 0.531, 0.283, 0.340)
+}
+<window=(2)>{
+  movePosition(5000, 6375, 0.717, 0.340, 0.842, 0.531, 0.625, 0.641)
+  movePosition(6375, 7750, 0.625, 0.641, 0.408, 0.751, 0.283, 0.560)
+  movePosition(7750, 9125, 0.283, 0.560, 0.158, 0.369, 0.375, 0.259)
+  movePosition(9125, 10500, 0.375, 0.259, 0.592, 0.149, 0.717, 0.340)
+}
+<window=(3)>{
+  movePosition(5000, 6375, 0.500, 0.670, 0.250, 0.670, 0.250, 0.450)
+  movePosition(6375, 7750, 0.250, 0.450, 0.250, 0.230, 0.500, 0.230)
+  movePosition(7750, 9125, 0.500, 0.230, 0.750, 0.230, 0.750, 0.450)
+  movePosition(9125, 10500, 0.750, 0.450, 0.750, 0.670, 0.500, 0.670)
+}
+
+// ---------------- 10.5–13.5 s 炸散 ----------------
+<window=(1)>{
+  movePosition(10500, 13500, 0.283, 0.340, 0.080, 0.180) =<group:12>
+}
+<window=(2)>{
+  movePosition(10500, 13500, 0.717, 0.340, 0.920, 0.180) =<group:13>
+}
+<window=(3)>{
+  movePosition(10500, 13500, 0.500, 0.670, 0.080, 0.820) =<group:14>
+}
+tangent(group: 12, mod: expo-out)
+tangent(group: 13, mod: expo-out)
+tangent(group: 14, mod: expo-out)
+controlSize(10500, 13500, 0.26, 0.22, 0.16, 0.16) =<group:15>
+tangent(group: 15, mod: sine)
+
+// ---------------- 13.5–16.5 s 收成一条竖线 ----------------
+<window=(0)>{
+  movePosition(13500, 16500, 0.500, 0.450, 0.500, 0.140) =<group:16, 13500, 16500>
+  controlSize(13500, 16500, 0.16, 0.16, 0.20, 0.10) =<group:17, 13500, 16500>
+}
+<window=(1)>{
+  movePosition(13500, 16500, 0.080, 0.180, 0.500, 0.340) =<group:16>
+  controlSize(13500, 16500, 0.14, 0.12, 0.20, 0.10) =<group:17>
+}
+<window=(2)>{
+  movePosition(13500, 16500, 0.920, 0.180, 0.500, 0.560) =<group:16>
+  controlSize(13500, 16500, 0.14, 0.12, 0.20, 0.10) =<group:17>
+}
+<window=(3)>{
+  movePosition(13500, 16500, 0.080, 0.820, 0.500, 0.780) =<group:16>
+  controlSize(13500, 16500, 0.14, 0.12, 0.20, 0.10) =<group:17>
+}
+tangent(group: 16, mod: cubic)
+tangent(group: 17, mod: cubic)
+
+// ---------------- 16.5–19.5 s 左右摆 ----------------
+<window=(0)>{
+  movePosition(16500, 18000, 0.500, 0.140, 0.180, 0.140) =<group:18>
+}
+<window=(1)>{
+  movePosition(16500, 18000, 0.500, 0.340, 0.820, 0.340) =<group:19>
+}
+<window=(2)>{
+  movePosition(16500, 18000, 0.500, 0.560, 0.180, 0.560) =<group:20>
+}
+<window=(3)>{
+  movePosition(16500, 18000, 0.500, 0.780, 0.820, 0.780) =<group:21>
+}
+tangent(group: 18, mod: sine)
+tangent(group: 19, mod: sine)
+tangent(group: 20, mod: sine)
+tangent(group: 21, mod: sine)
+<window=(0)>{
+  movePosition(18000, 19500, 0.180, 0.140, 0.500, 0.140) =<group:22>
+}
+<window=(1)>{
+  movePosition(18000, 19500, 0.820, 0.340, 0.500, 0.340) =<group:23>
+}
+<window=(2)>{
+  movePosition(18000, 19500, 0.180, 0.560, 0.500, 0.560) =<group:24>
+}
+<window=(3)>{
+  movePosition(18000, 19500, 0.820, 0.780, 0.500, 0.780) =<group:25>
+}
+tangent(group: 22, mod: sine)
+tangent(group: 23, mod: sine)
+tangent(group: 24, mod: sine)
+tangent(group: 25, mod: sine)
+
+// ---------------- 19.5–22.5 s 叠塔（layer 说话） ----------------
+// 全部收到同一点，尺寸递减、layer 递增：从外到内一层套一层
+<window=(0)>{
+  movePosition(19500, 22500, 0.500, 0.140, 0.500, 0.450) =<group:26>
+  controlSize(19500, 22500, 0.20, 0.10, 0.44, 0.36) =<group:27>
+}
+<window=(1)>{
+  movePosition(19500, 22500, 0.500, 0.340, 0.500, 0.450) =<group:40>
+  controlSize(19500, 22500, 0.20, 0.10, 0.34, 0.28) =<group:28>
+}
+<window=(2)>{
+  movePosition(19500, 22500, 0.500, 0.560, 0.500, 0.450) =<group:41>
+  controlSize(19500, 22500, 0.20, 0.10, 0.24, 0.20) =<group:29>
+}
+<window=(3)>{
+  movePosition(19500, 22500, 0.500, 0.780, 0.500, 0.450) =<group:42>
+  controlSize(19500, 22500, 0.20, 0.10, 0.14, 0.12) =<group:30>
+}
+tangent(group: 26, mod: expo-in)
+tangent(group: 27, mod: expo-in)
+tangent(group: 28, mod: expo-in)
+tangent(group: 29, mod: expo-in)
+tangent(group: 30, mod: expo-in)
+tangent(group: 40, mod: expo-in)
+tangent(group: 41, mod: expo-in)
+tangent(group: 42, mod: expo-in)
+
+// ---------------- 22.5–24.0 s 三窗散开，主窗留台中 ----------------
+<window=(1)>{
+  movePosition(22500, 24000, 0.500, 0.450, 0.180, 0.220) =<group:31>
+  controlSize(22500, 24000, 0.34, 0.28, 0.14, 0.12) =<group:34>
+}
+<window=(2)>{
+  movePosition(22500, 24000, 0.500, 0.450, 0.820, 0.220) =<group:32>
+  controlSize(22500, 24000, 0.24, 0.20, 0.14, 0.12) =<group:35>
+}
+<window=(3)>{
+  movePosition(22500, 24000, 0.500, 0.450, 0.180, 0.720) =<group:33>
+  controlSize(22500, 24000, 0.14, 0.12, 0.14, 0.12) =<group:36>
+}
+tangent(group: 31, mod: back-out)
+tangent(group: 32, mod: back-out)
+tangent(group: 33, mod: back-out)
+controlSize(22500, 24000, 0.44, 0.36, 0.40, 0.32) =<group:37>
+
+// ---------------- 24.0–30.0 s 三窗 12 拍左右弹跳 ----------------
+// 一拍 500 ms，正好 12 拍到 30 s；每拍往自己的外侧弹 0.06 屏宽再回来
+<window=(1)>{
+  movePosition(24000, 24500, 0.180, 0.220, 0.240, 0.220)
+  movePosition(24500, 25000, 0.180, 0.220, 0.120, 0.220)
+  movePosition(25000, 25500, 0.180, 0.220, 0.240, 0.220)
+  movePosition(25500, 26000, 0.180, 0.220, 0.120, 0.220)
+  movePosition(26000, 26500, 0.180, 0.220, 0.240, 0.220)
+  movePosition(26500, 27000, 0.180, 0.220, 0.120, 0.220)
+  movePosition(27000, 27500, 0.180, 0.220, 0.240, 0.220)
+  movePosition(27500, 28000, 0.180, 0.220, 0.120, 0.220)
+  movePosition(28000, 28500, 0.180, 0.220, 0.240, 0.220)
+  movePosition(28500, 29000, 0.180, 0.220, 0.120, 0.220)
+  movePosition(29000, 29500, 0.180, 0.220, 0.240, 0.220)
+  movePosition(29500, 30000, 0.180, 0.220, 0.120, 0.220)
+}
+<window=(2)>{
+  movePosition(24000, 24500, 0.820, 0.220, 0.760, 0.220)
+  movePosition(24500, 25000, 0.820, 0.220, 0.880, 0.220)
+  movePosition(25000, 25500, 0.820, 0.220, 0.760, 0.220)
+  movePosition(25500, 26000, 0.820, 0.220, 0.880, 0.220)
+  movePosition(26000, 26500, 0.820, 0.220, 0.760, 0.220)
+  movePosition(26500, 27000, 0.820, 0.220, 0.880, 0.220)
+  movePosition(27000, 27500, 0.820, 0.220, 0.760, 0.220)
+  movePosition(27500, 28000, 0.820, 0.220, 0.880, 0.220)
+  movePosition(28000, 28500, 0.820, 0.220, 0.760, 0.220)
+  movePosition(28500, 29000, 0.820, 0.220, 0.880, 0.220)
+  movePosition(29000, 29500, 0.820, 0.220, 0.760, 0.220)
+  movePosition(29500, 30000, 0.820, 0.220, 0.880, 0.220)
+}
+<window=(3)>{
+  movePosition(24000, 24500, 0.180, 0.720, 0.240, 0.720)
+  movePosition(24500, 25000, 0.180, 0.720, 0.120, 0.720)
+  movePosition(25000, 25500, 0.180, 0.720, 0.240, 0.720)
+  movePosition(25500, 26000, 0.180, 0.720, 0.120, 0.720)
+  movePosition(26000, 26500, 0.180, 0.720, 0.240, 0.720)
+  movePosition(26500, 27000, 0.180, 0.720, 0.120, 0.720)
+  movePosition(27000, 27500, 0.180, 0.720, 0.240, 0.720)
+  movePosition(27500, 28000, 0.180, 0.720, 0.120, 0.720)
+  movePosition(28000, 28500, 0.180, 0.720, 0.240, 0.720)
+  movePosition(28500, 29000, 0.180, 0.720, 0.120, 0.720)
+  movePosition(29000, 29500, 0.180, 0.720, 0.240, 0.720)
+  movePosition(29500, 30000, 0.180, 0.720, 0.120, 0.720)
+}
+
+// 主窗收尾：先胀再收
+controlSize(24000, 27000, 0.40, 0.32, 0.52, 0.42) =<group:38>
+tangent(group: 38, mod: elastic-out)
+controlSize(27000, 30000, 0.52, 0.42, 0.34, 0.26) =<group:39>
+tangent(group: 39, mod: sine)
+
+// 三窗宽度单独拉一下，与上面的位置弹跳互不干扰
+animateParameter(27000, 28500, object: window(1), parameter: width, value: (0.14, 0.20))
+animateParameter(28500, 30000, object: window(1), parameter: width, value: (0.20, 0.14))
+animateParameter(27000, 28500, object: window(2), parameter: width, value: (0.14, 0.20))
+animateParameter(28500, 30000, object: window(2), parameter: width, value: (0.20, 0.14))
+animateParameter(27000, 28500, object: window(3), parameter: width, value: (0.14, 0.20))
+animateParameter(28500, 30000, object: window(3), parameter: width, value: (0.20, 0.14))

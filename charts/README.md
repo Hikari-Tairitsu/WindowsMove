@@ -8,6 +8,7 @@
 
 | 文件 | 时长 | 演示什么 |
 | --- | --- | --- |
+| `showcase-30s.txt` | 30 s | 四窗编舞：排队入场、主窗坠落砸扁回弹、三窗椭圆公转、炸散收线、左右摆、layer 叠塔、12 拍左右弹跳、animateParameter 收尾 |
 | `showcase-15s.txt` | 15 s | 语法总览：addWindow（含 0 号主窗口）、计时器 + priority、操作组与 tangent、controlState、贝塞尔平抛、controlSize、animateParameter（单轴 / 宽高 / bpm）、窗口作用域与块嵌套 |
 | `orbit-demo.txt` | 8 s（循环） | 公转套公转：0 号当钉子，1 号大窗绕它转（clock 1，8 拍/圈），2 号小窗绕 1 号转（clock 2，快 3 倍）；第 4~12 拍 `adjustClock` 把转速翻倍 |
 
