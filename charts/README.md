@@ -22,7 +22,7 @@
 | `percent-demo.txt` | 2 s | `CoordUnits: percent` 百分比坐标 |
 | `state-demo.txt` | 2 s | `controlState`：一句同时改位置和尺寸 |
 | `group-demo.txt` | 3 s | 操作组 `=[group:N]` 的时间轴与成员共用 |
-| `units.txt` | 8 s | 局部单位：整体 `beat` + `percent`，局部 `2s` / `0ms` / `100px` / `0.5pt` / `4bt`，组区间与 `space:view` 对象混用 |
+| `units.txt` | 8 s | 局部单位：整体 `beat` + `percent`，局部 `2s` / `0ms` / `100px` / `0.5pt` / `4bt`；对象不写 `window`，窗口移动只裁切屏幕文字 |
 
 ## `clock/`：时间和拍子
 

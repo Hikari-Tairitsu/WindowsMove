@@ -283,23 +283,25 @@ struct WindowBinding {
     bool         self = false;    // player-generated window, title ignored
 };
 
-// addObject(index: N [, window: W], x: …, y: …, width: …, height: …, text: "…")
-// An object of the score, like a shape on a PowerPoint slide. It has no window
-// of its own: by default its geometry lives in absolute screen coordinates, and
-// the windows listed by showObject are just viewports that clip a slice of it.
-// `window` is only the default place to show it. `space: view` goes back to the
-// older behaviour where the object is laid out in the client area of whichever
-// window is showing it (and follows that window when it moves or resizes).
+// addObject(index: N, x: …, y: …, width: …, height: …, text: "…")
+// An object of the score, like a shape on a PowerPoint slide. It belongs to the
+// screen, not to a window: no `window` argument is needed. Its geometry lives in
+// absolute screen coordinates, and the windows listed by showObject are only
+// viewports that clip a slice of it. `window` is an optional legacy default
+// viewport; omitted, the object appears in every stage window unless showObject
+// narrows it down. `space: view` goes back to the older behaviour where the
+// object is laid out in the client area of whichever window is showing it (and
+// follows that window when it moves or resizes); it therefore needs `window`.
 // Only self-generated stage windows can show objects — a borrowed desktop
 // window belongs to another process and cannot be painted into.
 // Coordinates and sizes follow CoordUnits: in screen space `percent` is a
 // fraction of the virtual screen; in `space: view` it is a fraction of the
-// showing window's client rectangle.
+// window client rectangle captured at t=0 (a fixed viewport, not a parent).
 // Objects are painted in ascending index order, so a bigger index covers a
 // smaller one.
 struct ChartObject {
     int          index = 0;     // 0..65535, unique within the whole chart
-    int          window = 0;    // default window (addWindow index)
+    int          window = -1;   // optional default viewport; -1 = all stage windows
     size_t       line = 0;
     double       x = 0.0;      // left edge (screen fraction/px, or view fraction/px)
     double       y = 0.0;      // top edge

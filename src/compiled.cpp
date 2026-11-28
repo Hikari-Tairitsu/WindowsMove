@@ -698,16 +698,16 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
     for (const CompiledObject& o : chart.objectTable) {
         bool visible = false;
         if (o.shows.empty()) {
-            visible = (o.window == windowIndex);
+            // No home window: the object belongs to the screen and every stage
+            // window is a viewport onto it. Legacy files keep their home index.
+            visible = (o.window < 0) || (o.window == windowIndex);
         } else {
             for (const CompiledShow& s : o.shows) {
                 if (ms < s.startMs || ms >= s.endMs) {
                     continue;
                 }
                 if (s.windows.empty()) {
-                    if (o.window == windowIndex) {
-                        visible = true;
-                    }
+                    visible = (o.window < 0) || (o.window == windowIndex);
                 } else if (std::find(s.windows.begin(), s.windows.end(), windowIndex) !=
                            s.windows.end()) {
                     visible = true;

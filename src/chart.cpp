@@ -1293,13 +1293,17 @@ std::vector<int> Chart::NeededWindows() const {
         indexes.push_back(b.index);
     }
     for (const ChartObject& o : objects) {
-        indexes.push_back(o.window);
+        if (o.window >= 0) {
+            indexes.push_back(o.window);
+        }
     }
     for (const Clock& c : clocks) {
         for (const ObjectShowSegment& s : c.shows) {
             if (s.windows.empty()) {
                 if (const ChartObject* o = FindObject(s.object)) {
-                    indexes.push_back(o->window);
+                    if (o->window >= 0) {
+                        indexes.push_back(o->window);
+                    }
                 }
             } else {
                 indexes.insert(indexes.end(), s.windows.begin(), s.windows.end());
@@ -2399,7 +2403,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring value;
             if (!SplitNamed(arg, name, value)) {
                 error = AtLine(call.line, L"addObject 的参数要写成 name: value，例如 "
-                                              L"addObject(index: 0, window: 0, x: 0.1, y: 0.1, "
+                                              L"addObject(index: 0, x: 0.1, y: 0.1, "
                                               L"width: 0.8, height: 0.2, text: \"标题\")");
                 return false;
             }
@@ -2498,7 +2502,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(call.line, L"addObject 必须指定 text");
             return false;
         }
-        if (!chart.FindWindow(obj.window)) {
+        if (spaceView && obj.window < 0) {
+            error = AtLine(call.line, L"addObject 的 space:view 需要 window；默认的屏幕对象不需要");
+            return false;
+        }
+        if (obj.window >= 0 && !chart.FindWindow(obj.window)) {
             error = AtLine(call.line, L"addObject 的 window " + std::to_wstring(obj.window) +
                                           L" 号窗口还没有用 addWindow 声明");
             return false;
@@ -5316,6 +5324,15 @@ std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex
     if (!obj) {
         return windows;
     }
+    auto addDefault = [&]() {
+        if (obj->window >= 0) {
+            windows.push_back(obj->window);
+        } else {
+            for (const ChartWindow& w : chart.windows) {
+                windows.push_back(w.index);
+            }
+        }
+    };
     bool anyShow = false;
     for (const Clock& c : chart.clocks) {
         for (const ObjectShowSegment& s : c.shows) {
@@ -5327,14 +5344,14 @@ std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex
                 continue;
             }
             if (s.windows.empty()) {
-                windows.push_back(obj->window);
+                addDefault();
             } else {
                 windows.insert(windows.end(), s.windows.begin(), s.windows.end());
             }
         }
     }
     if (!anyShow) {
-        windows.push_back(obj->window);   // no showObject: always at home
+        addDefault();   // no showObject: all stage windows unless a legacy home is set
     }
     std::sort(windows.begin(), windows.end());
     windows.erase(std::unique(windows.begin(), windows.end()), windows.end());

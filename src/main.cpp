@@ -1226,6 +1226,41 @@ int RunSelfTest() {
             }
         }
 
+        // 13i) an object without window belongs to the screen and shows in every
+        // stage window; a legacy window argument still limits the default view.
+        {
+            const wchar_t* freeChart =
+                L"Units:ms\nDuration:1000\n"
+                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"addWindow(index: 1, x: 500px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"addObject(index: 0, position: (50px, 50px), size: (100px, 50px), text: \"x\")\n";
+            wmove::Chart fc;
+            std::wstring err;
+            if (!wmove::ParseChartText(freeChart, fc, err)) {
+                printf("[FAIL] object without window: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::CompiledChart cc = wmove::CompileChart(fc);
+                const std::vector<wmove::DrawnObject> a = wmove::ObjectsForWindow(cc, 0.0, 0);
+                const std::vector<wmove::DrawnObject> b = wmove::ObjectsForWindow(cc, 0.0, 1);
+                const bool ok =
+                    fc.objects.size() == 1 && fc.objects[0].window < 0 &&
+                    a.size() == 1 && b.size() == 1 &&
+                    std::fabs(a[0].x - 50.0) < 2.0 && std::fabs(a[0].y - 50.0) < 2.0 &&
+                    a[0].space == 1 && b[0].space == 1;
+                if (!ok) {
+                    printf("[FAIL] object without window: a=%d b=%d x=%.1f\n",
+                           static_cast<int>(a.size()), static_cast<int>(b.size()),
+                           a.empty() ? -1.0 : a[0].x);
+                    ++failures;
+                } else {
+                    printf("[OK] object without window: screen coords, both stage windows\n");
+                }
+            }
+        }
+
         struct BindBad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const BindBad bindBad[] = {
             { L"Units:ms\nDuration:1000\nbindWindow(index: 0)\n",

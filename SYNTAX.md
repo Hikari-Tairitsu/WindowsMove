@@ -384,21 +384,21 @@ bindWindow(index: 1, target: self)
 
 ## 5.4 显示对象：`addObject(...)`
 
-对象像 PowerPoint 里的一个物件：它属于谱面，不绑在某一个窗口上。`addObject` 只声明它长什么样、放在哪，**什么时候、在哪个窗口露面由 `showObject` 决定**（5.5）。
+对象像 PowerPoint 里的一个物件：它属于屏幕，不属于任何窗口。`addObject` 只声明它长什么样、放在哪，**什么时候、在哪个窗口露面由 `showObject` 决定**（5.5）；不写 `window` 就不会和某个窗口绑定。
 
 ```
-addObject(index: 0, window: 0, x: 0.06, y: 0.07, width: 0.88, height: 0.26, text: "WindowsMove")
+addObject(index: 0, x: 0.06, y: 0.07, width: 0.88, height: 0.26, text: "WindowsMove")
 addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题")
 ```
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | `index` | 是 | 对象编号，**全谱唯一**（0~65535）；画的时候按编号升序，大的盖在上面 |
-| `window` | 否 | 默认显示在哪个窗口，默认 `0`（主窗口）；必须先用 `addWindow` 声明 |
+| `window` | 否 | 可选的老式“默认取景窗”。省略时对象不绑窗口，默认在每个舞台窗里都出现；写了就必须先 `addWindow` 声明 |
 | `x` / `y` 或 `position: (x, y)` | 是 | 对象的左上角；默认屏幕坐标，`space: view` 时是显示窗口客户区坐标 |
 | `width` / `height` 或 `size: (w, h)` | 是 | 对象框大小，必须大于 0 |
 | `text` | 是 | 要画的文字，建议加双引号；引号里的 `#`、`//`、逗号不会被当成注释或分隔 |
-| `space` | 否 | `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版）；和 `<transform:(…)>` 二选一 |
+| `space` | 否 | `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版，需要 `window`）；和 `<transform:(…)>` 二选一 |
 
 几个约定：
 
@@ -408,7 +408,7 @@ addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题
 * 跨窗口渲染：默认屏幕坐标下，`showObject` 列出的每个窗口只是**取景框**，各自裁出屏幕几何里落在自己客户区的那一块。对象比窗口大时，不同窗口会看到同一长句的不同片段；窗口移动不会带着对象走，只有对象自己动才会动。示例 `charts\window\object-cross-window.txt`。
 * 文字在对象框里居中、单行；太长会先缩字号、再省略。
 * **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，落在它身上的对象会被安静忽略（和空窗口一个待遇）。
-* **不写 `showObject` 的对象默认全程待在自己的 `window`**；这只是默认可见窗口，不是坐标宿主。
+* **不写 `showObject` 的对象默认出现在每个舞台窗里**；如果 `addObject` 里写了 `window`，就只待在那个默认取景窗。`window` 只影响默认可见性，不改变屏幕坐标。
 
 窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
 
@@ -424,7 +424,7 @@ showObject(4000, 9000, object: 2, window: (0, 2))
 | --- | --- | --- |
 | 第 1、2 个位置参数 | 是 | 出现区间 `t1, t2)`，`t2 > t1`，相对所在计时器 |
 | `object` | 是 | 对象编号（`addObject` 的 `index`） |
-| `window` | 否 | 在哪些窗口露面：单个编号或 `(A, B, …)`；缺省用对象自己的 `window`（也可以由外层 `<window=(…)>` 给） |
+| `window` | 否 | 在哪些窗口露面：单个编号或 `(A, B, …)`；缺省用对象自己的 `window`，对象也没写 `window` 就是所有舞台窗 |
 
 规则：
 
@@ -741,7 +741,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
 | `addWindow` 带 `=[group:N]` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
 | `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
-| `addObject` 的 `window` 没声明 / `text` 为空 / 宽高越界 | 报错 |
+| `addObject` 写了 `window` 但没声明 / `text` 为空 / 宽高越界 | 报错 |
 | `addObject` 的 `space` 不是 `screen` / `view`，或 `space: view` 和 `<transform:(…)>` / `<reference=N>` 同时写 | 报错 |
 | `showObject` 指向没声明的对象 | 报错，带行号 |
 | `showObject` 的 `window` 列表为空 / 编号没声明 | 报错 |
