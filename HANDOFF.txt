@@ -1189,3 +1189,32 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   space:view 的 px<->pt 动画被限制为同单位；多屏虚拟原点非 0 时坐标换算
   仍按 vw/vh 比例，未显式加 VirtualScreenBounds.left/top（1280x720 单屏已过）。
 * 状态：已提交并推送 b862679（fdcd1b1..b862679 main -> main）。
+
+
+========================================================
+
+[2026-11-29] 对象归屏幕：addObject 的 window 改为可选
+* 用户纠正：addObject 不需要 window，object 属于屏幕坐标系，窗口只是
+  showObject 的取景框。units 示例原来写 window:0 + space:view，于是对象
+  跟着窗口动；期望是窗口自己动、文字留在原地，最后被窗口裁掉/移出。
+* 代码：ChartObject::window 默认 -1；addObject 省略 window 时不再要求
+  窗口存在，对象默认出现在所有舞台窗；写 window 仍作为旧式默认取景窗，
+  space:view 继续需要 window。ObjectWindowsAt 与编译表 ObjectsForWindow
+  在 window<0 时把缺省可见窗口展开为全部舞台窗，显式 showObject 仍按列表。
+* units.txt：对象改成纯屏幕坐标，去掉 window / space:view：
+  position:(24px, 0.15pt)、size:(592px, 0.094pt)；窗口 0 照常
+  movePosition/controlSize。1s 文字还在窗内，4s 窗口移开后文字留在原地、
+  只被裁掉，6s 完全离开；截图 E:\DoubaoScratch\shots\units-1s.png、
+  units-4s.png。
+* 测试：main.cpp 新增 13i（无 window 对象在两个舞台窗都可见，screen x=50，
+  DrawnObject.space=1）；--selftest 96 行、PASS 0 failure；charts 递归
+  --check 0 失败；units/object-demo/object-show/object-cross --diff 均
+  0.00 偏差；旧 object-show.wmb(v4)、object-demo.wmb(v3)、
+  object-cross-window.wmb 仍能 --play 加载。
+* 文档：SYNTAX.md 5.4 改为“对象属于屏幕、window 可选、省略时默认每个
+  舞台窗都出现”，5.5 缺省窗口规则同步；charts/README units 行更新；
+  SYNTAX.pdf 重出 25 页，目检第 2、10 页排版正常。
+* 状态：已提交并推送 b295ba2（3d9b583..b295ba2 main -> main）。
+* 当前边界：space:view 仍是“挂在窗口上”的旧模式且需要 window；默认
+  不写 window 的对象已经完全独立。若要求所有对象任何情况下都不跟窗口，
+  下一步是把 view 模式也改成固定取景框或直接移除。
