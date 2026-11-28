@@ -1,0 +1,25 @@
+// clock priority：两个计时器盖住同一时刻时，priority 大的说话
+Target:无标题 - 记事本
+Units:ms
+CoordUnits:percent
+Duration:2000
+Loop:off
+addWindow(index: 1, x: 0.10, y: 0.10, width: 0.25, height: 0.20, layer: 0)
+
+// 主计时器：整条 0~2000 ms 从左边平移到中间
+movePosition(0, 2000, 0.10, 0.10, 0.40, 0.40)
+
+// 2 号计时器：400~1200 ms 插一段“抢戏”的位移，priority 比主高，所以这段时间它说了算
+addClock(number: 2, start: 400, priority: 2)
+<clock=2>
+movePosition(0, 800, 0.40, 0.40, 0.70, 0.60)
+
+// 3 号计时器：同样覆盖 1200~1800 ms，但 priority 是负的，被主计时器盖住，实际看不到
+addClock(number: 3, start: 1200, priority: -1)
+<clock=3>
+controlSize(0, 600, 0.20, 0.20, 0.50, 0.50)
+
+// 4 号计时器：priority 比 3 号高（仍是 0，和主相同但声明在后），这段时间由它接管
+addClock(number: 4, start: 1200)
+<clock=4>
+movePosition(0, 600, 0.40, 0.40, 0.60, 0.30)

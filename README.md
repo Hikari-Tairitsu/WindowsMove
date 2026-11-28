@@ -37,5 +37,5 @@ controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
 ## 文档
 
 - **`SYNTAX.pdf`** —— 完整语法说明：头部指令、坐标/时间单位、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
-- `charts\` —— 可直接 `--check` / `--play` 的示例谱面（基础、beat 单位、百分比坐标、计时器、操作组、缓动对照、`parabola-demo` 平抛摔扁、`state-demo` 一句同时改位置和尺寸、`window-demo` 多窗口声明、`window-scope-demo` 用 `<window=(…)>` 指定动作打给哪个窗口）。
+- `charts\` —— 可直接 `--check` / `--play` 的示例谱面（基础、beat 单位、百分比坐标、计时器、操作组、缓动对照、`parabola-demo` 平抛摔扁、`state-demo` 一句同时改位置和尺寸、`window-demo` 多窗口声明、`window-scope-demo` 用 `<window=(…)>` 指定动作打给哪个窗口、`clock-priority-demo` 计时器优先级抢戏）。
 - `HANDOFF.txt` —— 交接文档：源码结构、构建陷阱、常见坑、待办。

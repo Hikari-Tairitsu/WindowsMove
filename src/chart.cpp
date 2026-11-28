@@ -1514,6 +1514,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         double life = -1.0;
         double bpm = chart.bpm;
         bool hasBpm = false;
+        double priority = 0.0;
 
         for (const std::wstring& arg : SplitArgs(call.args)) {
             if (arg.empty()) {
@@ -1547,8 +1548,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     return false;
                 }
                 hasBpm = true;
+            } else if (name == L"priority" || name == L"prio" || name == L"p") {
+                if (!ParseNumber(value, priority) || priority < -100000.0 ||
+                    priority > 100000.0) {
+                    error = AtLine(call.line, L"addClock 的 priority 要是 -100000 到 100000 之间的数字");
+                    return false;
+                }
             } else {
-                error = AtLine(call.line, L"addClock 不认识参数 “" + name + L"”（可用 number / start / duration / bpm）");
+                error = AtLine(call.line,
+                               L"addClock 不认识参数 “" + name +
+                                   L"”（可用 number / start / duration / bpm / priority）");
                 return false;
             }
         }
@@ -1578,6 +1587,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         clock.startMs = start * timeScale;
         clock.lifeMs = (life < 0.0) ? -1.0 : life * timeScale;
         clock.bpm = hasBpm ? bpm : chart.bpm;
+        clock.priority = priority;
         chart.clocks.push_back(clock);
     }
 
@@ -2183,7 +2193,19 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
 ChartSample SampleChart(const Chart& chart, double tMs) {
     ChartSample out{};
 
+    // Clocks are applied from the lowest priority up, so a higher priority clock
+    // overwrites whatever the lower ones produced. Equal priorities keep the
+    // declaration order: the clock written later wins.
+    std::vector<const Clock*> ordered;
+    ordered.reserve(chart.clocks.size());
     for (const Clock& c : chart.clocks) {
+        ordered.push_back(&c);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const Clock* a, const Clock* b) { return a->priority < b->priority; });
+
+    for (const Clock* cp : ordered) {
+        const Clock& c = *cp;
         double local = tMs;
         if (c.number != 0) {
             // A sub clock only exists inside its window. Statements that run past

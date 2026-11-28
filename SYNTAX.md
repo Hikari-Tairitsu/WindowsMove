@@ -170,6 +170,7 @@ addClock(number: 1)                                  # 从 0 开始，活到谱�
 addClock(number: 2, start: 1000)                     # 1000 ms 才出生
 addClock(number: 3, start: 2000, duration: 1500)     # 存在 2000~3500 ms
 addClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快一倍
+addClock(number: 5, start: 800, priority: 3)         # 和别的计时器抢同一时刻时，它最优先
 ```
 
 | 参数 | 别名 | 默认 | 说明 |
@@ -178,6 +179,7 @@ addClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快
 | `start` | `begin` / `from` | `0` | 出生时间（主计时器时间轴） |
 | `duration` | `life` / `length` | 到谱面结束 | 寿命；`[start, start+duration)` 之外不贡献 |
 | `bpm` | `speed` | 继承主 | 本地时间按 `bpm / 基准 bpm` 推进 |
+| `priority` | `prio` / `p` | `0` | 优先级，数字（可为负、可为小数）；两个计时器覆盖同一时刻时，高优先级的盖住低优先级的 |
 
 ### 6.2 把语句挂到计时器上
 
@@ -194,7 +196,9 @@ addClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快
 - 块可以嵌套：内侧没写的参数从外侧继承（计时器与窗口都如此），内外都写时以**内侧**为准；`Key:Value` 只能写在顶层
 - 块内的时间是**相对该计时器起点**的本地时间
 - 语句超出计时器寿命的部分**只截断，不报错**（没走到的地方就停在那儿）
-- 多个计时器同时有效时，**后声明的覆盖先声明的**
+- 多个计时器同时有效时，按 `priority` 从低到高依次作用：**priority 高的盖住低的**
+- `priority` 相同时沿用「后声明的覆盖先声明的」；主计时器 `clock=0` 的 `priority` 固定为 `0`（不能改）
+- 想让某个子计时器压住主计时器，写 `priority: 1`（或任何大于 0 的数）即可
 
 ### 6.3 改参数：`adjustClock(t1, t2, number: N, bpm: (初值, 末值))`
 
@@ -346,6 +350,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `tangent` 指向不存在的组 / 同一组调两次 | 报错 |
 | `tangent` 写在 `<clock=N>` 里面 | 报错 |
 | `tangent` 的 `mod` 不认识 | 报错并列出可用家族 |
+| `addClock` 的 `priority` 不是数字或超出 ±100000 | 报错 |
 | 组区间写成 `=<group:N, t1, t2>` 但 `t2 <= t1` | 报错 |
 | 同一个组两处写了不同区间 | 报错，指出前一次的行号 |
 | `controlState` 既没 `position:` 也没 `size:` | 报错 |

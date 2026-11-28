@@ -21,7 +21,7 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
 --------------------------------------------------------
 * Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
 * Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
-* 自测：--selftest 全部 [PASS]（0 failure），共 53 条 [OK]
+* 自测：--selftest 全部 [PASS]（0 failure），共 55 条 [OK]
 * 谱面校验：--check charts\ 下全部示例均通过（含 window-scope-demo.txt）
 * README.md 已精简为"项目定位 + 编译运行 + 最小谱面 + 文档索引"，并加了一节
   灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
@@ -53,6 +53,12 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
   --check 的段表在 group 后面多打印 `win=1,2`。
   自测 1 正向（语句拿 (1,2)、块成员拿 (2)）+ 4 条报错。
   示例谱面 charts\window-scope-demo.txt。
+* 新增 addClock 的 priority（2026-11-28）：
+  Clock.priority（double，默认 0，±100000，别名 prio/p）。SampleChart 现在先按
+  priority 升序 stable_sort 时钟再逐个采样，所以高优先级时钟后叠加、覆盖低优先级；
+  相同 priority 保持声明顺序（后声明仍胜出）。--check 的 clock 行会打印 priority（非 0 时）。
+  自测：priority 5 的时钟压住主计时器（250 ms 处 x=600），priority -5 被主盖住（x=200）；
+  addClock(number: 2, priority: high) 报错。示例 charts\clock-priority-demo.txt。
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
@@ -161,9 +167,13 @@ addWindow(index: N, x: ..., y: ..., width: ..., height: ..., layer: ...)
    · MoveSegment/SizeSegment.windows；--check 段表打印 win=1,2
 
 -- 计时器 --
-addClock(number: N [, start: ms] [, duration: ms] [, bpm: B])   N=1..64，0 是主计时器
+addClock(number: N [, start: ms] [, duration: ms] [, bpm: B] [, priority: P])
+   N=1..64，0 是主计时器；P 默认 0、可负可小数（±100000），别名 prio / p
+   多个计时器盖住同一时刻时按 priority 从低到高依次作用，高的盖住低的；
+   相同 priority 沿用「后声明覆盖先声明」；主计时器 priority 固定 0
 <clock=N>  单条语句     —— 只对下一条语句生效
 <clock=N>{ ... } 语句块 —— 可嵌套（内侧继承外侧）
+adjustClock(... priority)?  不支持：priority 是静态属性，只写在 addClock 里
 adjustClock(t1, t2, number: N, bpm: (from, to))    只允许改 bpm；
                                                       主计时器不能改；start/duration 不能改
 
@@ -207,7 +217,7 @@ groups 一行：组号(成员数,切线名, 组区间)。
 
 
 --------------------------------------------------------
-六、自测覆盖（--selftest，53 条）
+六、自测覆盖（--selftest，55 条）
 --------------------------------------------------------
 线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
 超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
@@ -219,6 +229,7 @@ addWindow（index 2 -> (192,216) 480x108 百分比换算、layer 2.5 原样保�
 窗口作用域（<clock=0, window=(1,2)> 单条语句拿 (1,2)，<window=(2)>{…} 块成员拿 (2)）
 + 4 条报错用例（未声明的编号、挂 addClock、列表非数字、尖括号未知键）；
 窗口作用域嵌套（外 (1) 内 (2) 覆盖、裸语句落到默认 0）；
+clock priority（priority 5 压住主计时器、-5 被主盖住）+ 1 条非数字报错；
 隐藏探针窗口真跑一遍（终点 (400,900)、600×400）。
 
 
@@ -286,6 +297,7 @@ WindowsMove\
                                第二句只改尺寸（600-1000 ms，cubic-out）
     window-demo.txt             addWindow 示例：三个窗口、layer 0/0/1.5
 window-scope-demo.txt       <clock=N, window=(…)> 示例：单条 / 块级 / 嵌套 / 默认 0
+clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、负优先级被盖住
 
 
 --------------------------------------------------------

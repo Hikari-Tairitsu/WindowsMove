@@ -271,6 +271,9 @@ int RunCheck(const std::wstring& file) {
         } else {
             printf("\n  clock=%d (%.0f - %.0f ms, bpm %.0f)", c.number, c.startMs, c.endMs,
                    c.bpm);
+            if (c.priority != 0.0) {
+                printf("  priority %.3g", c.priority);
+            }
             for (const wmove::ParamSegment& p : c.params) {
                 printf("\n    bpm ramp %.0f - %.0f ms: %.0f -> %.0f", p.startMs, p.endMs,
                        p.from, p.to);
@@ -593,6 +596,40 @@ int RunSelfTest() {
         }
     }
 
+    // 7c2) Clock priority decides who wins when two clocks cover the same master time.
+    {
+        const wchar_t* highChart =
+            L"Units:ms\nDuration:1000\n"
+            L"addClock(number: 1, priority: 5)\n"
+            L"movePosition(0, 500, 100, 100, 300, 100)\n"
+            L"<clock=1>\n"
+            L"movePosition(0, 500, 500, 400, 700, 400)\n";
+        wmove::Chart high;
+        wmove::Chart low;
+        const wchar_t* lowChart =
+            L"Units:ms\nDuration:1000\n"
+            L"addClock(number: 1, priority: -5)\n"
+            L"movePosition(0, 500, 100, 100, 300, 100)\n"
+            L"<clock=1>\n"
+            L"movePosition(0, 500, 500, 400, 700, 400)\n";
+        if (!wmove::ParseChartText(highChart, high, error) ||
+            !wmove::ParseChartText(lowChart, low, error)) {
+            printf("[FAIL] clock priority chart: ");
+            PrintW(error);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSample hi = wmove::SampleChart(high, 250.0);
+            const wmove::ChartSample lo = wmove::SampleChart(low, 250.0);
+            if (high.clocks[1].priority != 5.0 || lo.center.x != 200 ||
+                !hi.hasPosition || hi.center.x < 500) {
+                fail("priority 5 clock should win over the master, priority -5 should lose");
+            } else {
+                printf("[OK] clock priority: 5 beats the master, -5 is covered by it\n");
+            }
+        }
+    }
+
     // 7d) Master parameters are the baseline: adjusting clock 0 or its identity
     //     parameters is rejected. Statements longer than their clock are cut, not
     //     rejected.
@@ -606,6 +643,8 @@ int RunSelfTest() {
               L"addClock(number: 2, start: 0)\n"
               L"adjustClock(500, 1000, number: 2, start: (100, 200))\n",
               L"不该随时间变", "changing a clock's identity" },
+            { L"Units:ms\nDuration:1000\naddClock(number: 2, priority: high)\n",
+              L"priority 要是", "addClock bad priority" },
             { L"Units:ms\nDuration:2000\nmovePosition(0, 2000, 100, 500, 900, 500)\n"
               L"addClock(number: 2, start: 500)\n"
               L"adjustClock(0, 100, number: 7, bpm: (200, 100))\n",

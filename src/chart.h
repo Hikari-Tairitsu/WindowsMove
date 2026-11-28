@@ -111,6 +111,7 @@ struct Clock {
     double  endMs = 0.0;       // when it stops existing, master ms
     double  lifeMs = -1.0;     // declared duration; < 0 means "until the chart ends"
     double  bpm = 0.0;
+    double  priority = 0.0;    // higher priority wins when two clocks overlap
     std::vector<ParamSegment> params;   // bpm ramps, sorted, in master ms
     std::vector<MoveSegment>  moves;    // stored in the clock's own time
     std::vector<SizeSegment>  sizes;
