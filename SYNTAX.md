@@ -292,7 +292,7 @@ bindWindow(index: 2, target: "Visual Studio Code", match: exact)   # 标题必�
 - 被参考的窗口要存在（`0` 号可以直接用，其余要先 `addWindow` 声明）
 - 不能参考自己：`reference=N` 的 N 不能出现在同一条语句的 `window=(…)` 里；只写 `<reference=0>` 又不写 window（默认就是 0 号）也会被拦下
 
-负值完全合法，正好用来做环绕：`charts\orbit-demo.txt` 里小窗口绕着大窗口公转、大窗口本身又绕 0 号公转（偏移一路取正负）。普通示例见 `charts\reference-demo.txt`：0 号当母窗口慢慢漂，1 号以它的中心为原点在它附近游走，2 号始终待在它右侧 14% 屏宽的位置上下滑。
+负值完全合法，正好用来做环绕：`charts\orbit-demo.txt` 里小窗口绕着大窗口公转、大窗口本身又绕 0 号公转（偏移一路取正负）。普通示例见 `charts\window\reference-demo.txt`：0 号当母窗口慢慢漂，1 号以它的中心为原点在它附近游走，2 号始终待在它右侧 14% 屏宽的位置上下滑。
 
 ---
 
@@ -606,7 +606,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题与匹配方式，再跟它的采样行表；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
-体积换速度：`charts\demo.txt` 1.3 KB 文本编译出约 20 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 117 KB（3 个窗口 × 2000 行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。
+体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 20 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 117 KB（3 个窗口 × 2000 行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。
 
 ### 10.3 命令行
 
@@ -669,10 +669,10 @@ WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译�
 ## 11. 校验与调试
 
 ```
-WindowsMove.exe --play  charts\demo.txt       # 直接播放（载入时就编译成表）
-WindowsMove.exe --check charts\demo.txt       # 只解析 + 采样，不动窗口
-WindowsMove.exe --compile charts\demo.txt     # 编译成 charts\demo.wmb
-WindowsMove.exe --diff  charts\demo.txt       # 对比直接采样与编译表的最大偏差
+WindowsMove.exe --play  charts\basic\demo.txt       # 直接播放（载入时就编译成表）
+WindowsMove.exe --check charts\basic\demo.txt       # 只解析 + 采样，不动窗口
+WindowsMove.exe --compile charts\basic\demo.txt     # 编译成 charts\basic\demo.wmb
+WindowsMove.exe --diff  charts\basic\demo.txt       # 对比直接采样与编译表的最大偏差
 WindowsMove.exe --bench                       # 测帧节奏
 WindowsMove.exe --info                        # 环境信息
 ```
@@ -683,7 +683,7 @@ WindowsMove.exe --info                        # 环境信息
 
 ```
 set WINDOWS_MOVE_TRACE=D:\trace.csv
-WindowsMove.exe --play charts\demo.txt
+WindowsMove.exe --play charts\basic\demo.txt
 ```
 
 逐帧写入 `时间,index,x,y,w,h,是否带尺寸`（`index` 是谱面窗口编号），可以直接画曲线看运动是否顺滑；没绑窗口的 `index` 不会出现。**现在每一帧都会写**（包括站住不动的保持段），所以行数能直接对上帧率。

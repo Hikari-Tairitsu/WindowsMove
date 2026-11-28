@@ -7,9 +7,9 @@
 ```bat
 build.bat                                     :: 生成 bin\WindowsMove.exe（VS 2026 / v145 / x64）
 bin\WindowsMove.exe                           :: 打开面板，加载谱面后播放
-bin\WindowsMove.exe --check charts\demo.txt   :: 只解析 + 采样，不动窗口
-bin\WindowsMove.exe --compile charts\demo.txt :: 编译成 charts\demo.wmb（给播放器读的轨迹表）
-bin\WindowsMove.exe --play charts\demo.wmb    :: 直接播放编译文件
+bin\WindowsMove.exe --check charts\basic\demo.txt   :: 只解析 + 采样，不动窗口
+bin\WindowsMove.exe --compile charts\basic\demo.txt :: 编译成 charts\basic\demo.wmb（给播放器读的轨迹表）
+bin\WindowsMove.exe --play charts\basic\demo.wmb    :: 直接播放编译文件
 bin\WindowsMove.exe --selftest                :: 自测
 ```
 
@@ -38,7 +38,7 @@ controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
 - **谱面逻辑**：Arcaea —— 用一份带时间轴的谱面（`.aff` 那种思路）驱动动画，配合操作组、缓动切线来做「手感」。
 - **程序功能**：Rhythm Doctor —— 用「节奏事件」去操控画面上的东西做演出，这里是拿真窗口代替贴图。
 
-`charts\parabola-demo.txt` 是这两点最小的结合：窗口从左上角平抛出去（二次贝塞尔正好是精确抛物线），落到右下角后砸扁。（记得先把里面的 `Target:` 改成你要折腾的窗口标题。）
+`charts\animate\parabola-demo.txt` 是这两点最小的结合：窗口从左上角平抛出去（二次贝塞尔正好是精确抛物线），落到右下角后砸扁。（记得先把里面的 `Target:` 改成你要折腾的窗口标题。）
 
 ## 文档
 

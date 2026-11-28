@@ -684,3 +684,22 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   避免往 C 的 Chrome 配置里写缓存。
 
 ========================================================
+
+[2026-11-28] charts 按主题重组目录
+* 新增 charts\basic、charts\clock、charts\window、charts\animate 四个子目录，
+  用 git mv 保留历史：
+  - basic：demo / group-demo / state-demo / percent-demo
+  - clock：beat-demo / clock-demo / clock-priority-demo
+  - window：window-demo / window-scope-demo / bind-demo / reference-demo
+  - animate：animate-demo / easing-demo / parabola-demo
+  - 根目录只留 showcase-15s.txt 与 orbit-demo.txt（“全家桶”）
+* 对应 .wmb 跟着 txt 一起挪（demo → basic、animate-demo → animate、
+  reference-demo → window）；.wmb 仍在 .gitignore 里，不进仓库。
+* charts\README.md 重写为“根目录 + 四个主题目录”的分节表；
+  README.md / SYNTAX.md 里所有示例路径同步改成新路径
+  （charts\basic\demo.txt 等），SYNTAX.pdf 重出仍是 18 页。
+* 验收：16 个 txt 递归 --check 全过；--diff 全部 ≤1 px（0 失败）。
+* 注意：以后批量验收要递归找谱面，例如
+  Get-ChildItem charts -Recurse -Filter *.txt | %{ bin\WindowsMove.exe --check $_.FullName }
+
+========================================================
