@@ -1061,4 +1061,4 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   目检第 11-12 页 5.7 排版正常。
 * 已知小缺口：}~>{ 目前只认 trim 后精确等值，不接受 } ~> { 这种带空格变体。
   A/B 两块成员写 =<group:N> 现在都会被拦，提示组号写在尖括号 group= 里。
-* 状态：以上代码与文档均未 commit/push。
+* 状态：已提交并推送 4e9bf29（47c25d4..4e9bf29 main -> main）。
