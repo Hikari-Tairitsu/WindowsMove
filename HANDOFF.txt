@@ -144,6 +144,24 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
     SYNTAX.md 新增 5.2 / 5.2.1 章（语法表、fuzzy/exact、报错、面板绑定、空窗口），
     报错表补 9 行、trace 格式说明更新；SYNTAX.pdf 重出为 13 页
   · 空窗口的细节（是否允许占位、要不要在面板里显示成虚线框）留待后续
+* 面板绑定改成「先选编号、再绑/解绑」（2026-11-28 第五轮，本轮）：
+  · 原来的「选择目标窗口」按钮（kIdPick）和 g_btnPick 已删；g_target 只剩
+    LoadChartFromFile 里按 Target: 头记录一下，不再参与播放
+  · 新增下拉列表 kIdList=2008（CBS_DROPDOWNLIST）：每个 needed index 一行，
+    「0 → MoveTarget」/「2 → (空)」，item data 存 index，
+    SelectedBindIndex() 从 CB_GETCURSEL + CB_GETITEMDATA 取回
+  · 「绑定选中…」(kIdBind=2006) → StartBind()：有选中就用选中编号，没有就退回
+    第一个空编号；拾取后 g_unbound.erase(idx) 并 RefreshBindingList()
+  · 「解绑选中」(kIdUnbind=2007) → UnbindSelected()：g_binds.erase +
+    g_unbound.insert + 刷新列表/信息区，状态栏提示「N 号已解绑：它是空窗口…」
+  · g_unbound（std::set<int>）在 CollectTargets 里排在最前面：命中的 index 直接
+    推一个 hwnd=null 的 target 并 continue，所以解绑能压过谱面的 bindWindow
+  · 载入/重载谱面时 g_binds 和 g_unbound 一起清空（手动绑定只属于当次会话）
+  · 布局：窗口 520x394，g_info 232,12,272x176（信息面板原来会把「进度」那行
+    截掉，已加高）、列表 16,192、绑定/解绑按钮 16/268,226、倍速标签 266、
+    滑条 288、状态栏 328
+  · 真机验证（截图 + SendMessage 2007 模拟点击）：点解绑 1 号后信息区变成
+    「0→MoveTarget 1→(空) 2→(空)」，列表行变「1 → (空)」，状态栏文案正确
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。

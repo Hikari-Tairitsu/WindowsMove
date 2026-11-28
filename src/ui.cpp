@@ -14,6 +14,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <set>
 
 #include "chart.h"
 #include "move_window.h"
@@ -33,8 +34,9 @@ constexpr int kIdLoad   = 2001;
 constexpr int kIdReload = 2002;
 constexpr int kIdPlay   = 2003;
 constexpr int kIdStop   = 2004;
-constexpr int kIdPick   = 2005;
 constexpr int kIdBind   = 2006;
+constexpr int kIdUnbind = 2007;
+constexpr int kIdList   = 2008;
 constexpr int kIdSpeed  = 2010;
 
 HWND g_hwnd      = nullptr;
@@ -42,8 +44,9 @@ HWND g_btnLoad   = nullptr;
 HWND g_btnReload = nullptr;
 HWND g_btnPlay   = nullptr;
 HWND g_btnStop   = nullptr;
-HWND g_btnPick   = nullptr;
 HWND g_btnBind   = nullptr;
+HWND g_btnUnbind = nullptr;
+HWND g_list      = nullptr;
 HWND g_speedBar  = nullptr;
 HWND g_lblSpeed  = nullptr;
 HWND g_info      = nullptr;
@@ -57,6 +60,7 @@ HWND                g_target = nullptr;
 HWND                g_pick = nullptr;
 std::map<int, HWND> g_binds;       // manual bindings from the panel (index -> hwnd)
 int                 g_pendingBind = -1;   // index the picker will bind next
+std::set<int>       g_unbound;              // indexes the user explicitly left empty
 double              g_speedScale = 1.0;
 ULONGLONG           g_lastInfo = 0;
 int                 g_frames = 0;
@@ -155,6 +159,13 @@ std::vector<wmove::WindowTarget> CollectTargets() {
     std::vector<wmove::WindowTarget> out;
     for (const int idx : g_chart.NeededWindows()) {
         HWND h = nullptr;
+        if (g_unbound.count(idx)) {          // user asked for an empty window
+            wmove::WindowTarget t;
+            t.index = idx;
+            t.hwnd = nullptr;
+            out.push_back(t);
+            continue;
+        }
         const auto it = g_binds.find(idx);
         if (it != g_binds.end() && IsWindow(it->second)) {
             h = it->second;
@@ -174,6 +185,21 @@ std::vector<wmove::WindowTarget> CollectTargets() {
     return out;
 }
 
+// Which chart window the panel list currently points at (-1 = nothing selected).
+int SelectedBindIndex() {
+    if (!g_list) {
+        return -1;
+    }
+    const int sel = static_cast<int>(SendMessageW(g_list, CB_GETCURSEL, 0, 0));
+    if (sel < 0) {
+        return -1;
+    }
+    return static_cast<int>(SendMessageW(g_list, CB_GETITEMDATA, sel, 0));
+}
+
+// Rebuilds the "which index is bound to what" list after a load or a bind.
+void RefreshBindingList();
+
 std::wstring BindingSummary(const std::vector<wmove::WindowTarget>& targets) {
     std::wstring text;
     for (size_t i = 0; i < targets.size(); ++i) {
@@ -186,6 +212,31 @@ std::wstring BindingSummary(const std::vector<wmove::WindowTarget>& targets) {
         text += targets[i].hwnd ? WindowTitleOf(targets[i].hwnd) : std::wstring(L"(空)");
     }
     return text.empty() ? std::wstring(L"(无)") : text;
+}
+
+void RefreshBindingList() {
+    if (!g_list) {
+        return;
+    }
+    const int keep = SelectedBindIndex();
+    SendMessageW(g_list, CB_RESETCONTENT, 0, 0);
+
+    const std::vector<wmove::WindowTarget> targets = CollectTargets();
+    for (const wmove::WindowTarget& t : targets) {
+        std::wstring text = std::to_wstring(t.index) + L" → ";
+        text += t.hwnd ? WindowTitleOf(t.hwnd) : std::wstring(L"(空)");
+        const int pos = static_cast<int>(
+            SendMessageW(g_list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str())));
+        if (pos >= 0) {
+            SendMessageW(g_list, CB_SETITEMDATA, pos, static_cast<LPARAM>(t.index));
+            if (t.index == keep) {
+                SendMessageW(g_list, CB_SETCURSEL, pos, 0);
+            }
+        }
+    }
+    if (SendMessageW(g_list, CB_GETCURSEL, 0, 0) < 0 && !targets.empty()) {
+        SendMessageW(g_list, CB_SETCURSEL, 0, 0);
+    }
 }
 
 void RefreshInfo(bool force) {
@@ -306,6 +357,7 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
     g_chartPath = path;
     g_player.Stop();
     g_binds.clear();   // panel bindings belong to the chart that was loaded with them
+    g_unbound.clear();
 
     if (!g_chart.targetTitle.empty()) {
         HWND found = FindWindowByTitle(g_chart.targetTitle);
@@ -314,6 +366,7 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
         }
     }
 
+    RefreshBindingList();
     RefreshInfo(true);
     RefreshButtons();
 
@@ -402,10 +455,12 @@ LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (root && root != g_hwnd && root != hwnd) {
                 if (g_pendingBind >= 0) {
                     g_binds[g_pendingBind] = root;
+                    g_unbound.erase(g_pendingBind);
                     wchar_t bindBuf[200] = {0};
                     swprintf_s(bindBuf, L"已把 %d 号窗口绑定到：%s", g_pendingBind,
                                WindowTitleOf(root).c_str());
                     SetStatus(bindBuf);
+                    RefreshBindingList();
                     g_pendingBind = -1;
                 } else {
                     g_target = root;
@@ -442,10 +497,17 @@ LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void StartPick();
 
-// Binds the first window the chart needs but has no target for.
+// Binds the index picked in the panel list (or the first empty one when the
+// list has no selection).
 void StartBind() {
     if (g_chart.Empty()) {
         SetStatus(L"先载入一个谱面，才知道要绑几个窗口。");
+        return;
+    }
+    const int picked = SelectedBindIndex();
+    if (picked >= 0) {
+        g_pendingBind = picked;
+        StartPick();
         return;
     }
     const std::vector<wmove::WindowTarget> targets = CollectTargets();
@@ -456,7 +518,23 @@ void StartBind() {
             return;
         }
     }
-    SetStatus(L"谱面需要的窗口都已经绑好了。");
+    SetStatus(L"谱面需要的窗口都已经绑好了，在上面的列表里选一个再点「绑定选中」。");
+}
+
+// Leaves the selected index without a window: its moves are parsed but never shown.
+void UnbindSelected() {
+    const int picked = SelectedBindIndex();
+    if (picked < 0) {
+        SetStatus(L"先在列表里选一个窗口编号。");
+        return;
+    }
+    g_binds.erase(picked);
+    g_unbound.insert(picked);
+    wchar_t buf[200] = {0};
+    swprintf_s(buf, L"%d 号已解绑：它是空窗口，动作会照常解析但不会显示。", picked);
+    SetStatus(buf);
+    RefreshBindingList();
+    RefreshInfo(true);
 }
 
 void StartPick() {
@@ -514,15 +592,21 @@ void CreateControls(HWND parent) {
     g_btnReload = make(L"BUTTON", L"重新载入并播放", BS_PUSHBUTTON, 16, 48, 200, 30, kIdReload);
     g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 200, 30, kIdPlay);
     g_btnStop   = make(L"BUTTON", L"停止", BS_PUSHBUTTON, 16, 130, 200, 30, kIdStop);
-    g_btnPick   = make(L"BUTTON", L"选择目标窗口", BS_PUSHBUTTON, 16, 178, 200, 30, kIdPick);
-    g_btnBind   = make(L"BUTTON", L"绑定窗口", BS_PUSHBUTTON, 232, 178, 200, 30, kIdBind);
+    g_list      = CreateWindowExW(0, L"COMBOBOX", L"",
+                                  WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+                                  16, 192, 488, 200, parent,
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)),
+                                  inst, nullptr);
+    SendMessageW(g_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
+    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 226, 236, 30, kIdBind);
+    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 268, 226, 236, 30, kIdUnbind);
 
-    g_info = make(L"STATIC", L"", SS_LEFT, 232, 14, 272, 152, 0);
+    g_info = make(L"STATIC", L"", SS_LEFT, 232, 12, 272, 176, 0);
 
-    g_lblSpeed = make(L"STATIC", L"倍速：1.00x", SS_LEFT, 16, 222, 200, 20, 0);
+    g_lblSpeed = make(L"STATIC", L"倍速：1.00x", SS_LEFT, 16, 266, 200, 20, 0);
     g_speedBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
                                  WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
-                                 16, 244, 488, 30, parent,
+                                 16, 288, 488, 30, parent,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSpeed)),
                                  inst, nullptr);
     SendMessageW(g_speedBar, TBM_SETRANGE, TRUE, MAKELPARAM(25, 400));
@@ -531,7 +615,7 @@ void CreateControls(HWND parent) {
 
     g_status = make(L"STATIC",
                     L"把 .txt 谱面拖进这个窗口，或点「载入谱面…」。",
-                    SS_LEFT, 16, 284, 488, 50, 0);
+                    SS_LEFT, 16, 328, 488, 50, 0);
 }
 
 LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -561,12 +645,11 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case kIdStop:
                     StopAllInternal();
                     return 0;
-                case kIdPick:
-                    g_pendingBind = -1;
-                    StartPick();
-                    return 0;
                 case kIdBind:
                     StartBind();
+                    return 0;
+                case kIdUnbind:
+                    UnbindSelected();
                     return 0;
                 default:
                     break;
@@ -617,7 +700,7 @@ bool Init(HINSTANCE instance) {
     wc.lpszClassName = kPanelClass;
     RegisterClassExW(&wc);
 
-    RECT want{ 0, 0, 520, 348 };
+    RECT want{ 0, 0, 520, 394 };
     AdjustWindowRectEx(&want, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                        FALSE, 0);
 
