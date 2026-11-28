@@ -1081,6 +1081,52 @@ int RunSelfTest() {
             }
         }
 
+        // 13f) new block syntax: <window=(1), transform=(screen, window(0))>{ … }~>{ … }
+        {
+            const wchar_t* pairChart =
+                L"Units:ms\nDuration:4000\nCoordUnits:px\n"
+                L"addWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
+                L"addWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
+                L"tangent(group: 2, mod: transform)\n"
+                L"<window=(0), transform=(screen, window(1)), overlay=0.4, offset=0.5, group=2>{\n"
+                L"    movePosition(0, 4000, 300, 300, 900, 300)\n"
+                L"}~>{\n"
+                L"    movePosition(0, 4000, -100, 0, 0, 0)\n"
+                L"}\n";
+            wmove::Chart pc;
+            std::wstring err;
+            if (!wmove::ParseChartText(pairChart, pc, err)) {
+                printf("[FAIL] transform blocks (new syntax): ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else if (pc.transforms.size() != 1 || pc.transforms[0].group != 2 ||
+                       pc.transforms[0].coordA.kind != wmove::CoordKind::Screen ||
+                       pc.transforms[0].coordB.kind != wmove::CoordKind::Window ||
+                       pc.transforms[0].coordB.index != 1) {
+                printf("[FAIL] transform blocks (new syntax): %zu pair(s)\n",
+                       pc.transforms.size());
+                ++failures;
+            } else {
+                const wmove::ChartSample s0 = wmove::SampleChart(pc, 0.0, 0);
+                const wmove::ChartSample sm = wmove::SampleChart(pc, 2000.0, 0);
+                const wmove::ChartSample s1 = wmove::SampleChart(pc, 4000.0, 0);
+                const bool ok =
+                    s0.hasPosition && std::fabs(s0.x - 300.0) < 2.0 &&
+                    std::fabs(s0.y - 300.0) < 2.0 && sm.hasPosition &&
+                    std::fabs(sm.x - 775.0) < 30.0 && std::fabs(sm.y - 375.0) < 30.0 &&
+                    s1.hasPosition && std::fabs(s1.x - 1000.0) < 2.0 &&
+                    std::fabs(s1.y - 450.0) < 2.0;
+                if (!ok) {
+                    printf("[FAIL] transform blend (new syntax): (%.1f,%.1f) (%.1f,%.1f) (%.1f,%.1f)\n",
+                           s0.x, s0.y, sm.x, sm.y, s1.x, s1.y);
+                    ++failures;
+                } else {
+                    printf("[OK] transform blocks (new syntax): }~>{ switches screen -> window(1)\n");
+                }
+            }
+        }
+
         struct BindBad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const BindBad bindBad[] = {
             { L"Units:ms\nDuration:1000\nbindWindow(index: 0)\n",

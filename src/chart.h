@@ -207,18 +207,25 @@ struct Clock {
 
 // transform(overlay: o, offset: f [, group: N])
 //   { movePosition(…) <transform:(S,S)> }
-//   { movePosition(…) <transform:(T,T)> }
-// Two trajectories of the same window written in two coordinate systems. Over
-// the group's span the result leaves trajectory A and enters trajectory B: the
-// blend zone has width `overlay` (0 = hard switch at `offset`, 1 = the whole
-// span) and is centred at `offset` (0 = early, 1 = late). The blend curve is the
-// group's tangent mod (the GroupMod::Transform… family).
+// <window=(1), transform=(screen, window(0)), overlay=0.4, offset=0.5, group=2>{
+//     movePosition(…)          // first trajectory, written in the first system
+// }~>{
+//     movePosition(…)          // second trajectory, written in the second system
+// }
+// Two trajectories of the same window written in two coordinate systems. The
+// left block is read in `coordA`, the right block in `coordB`; no per-statement
+// <transform:(S,S)> is needed. Over the group's span the result leaves trajectory
+// A and enters trajectory B: the blend zone has width `overlay` (0 = hard switch
+// at `offset`, 1 = the whole span) and is centred at `offset` (0 = early, 1 =
+// late). The blend curve is the group's tangent mod (GroupMod::Transform… family).
 struct TransformSegment {
     size_t           line = 0;
     int              clock = 0;
     int              group = 0;
     double           overlay = 0.25;   // 0..1, width of the blend zone
     double           offset = 0.5;     // 0..1, where the zone sits
+    CoordSystem      coordA{};         // system of the left block
+    CoordSystem      coordB{};         // system of the right block
     bool             hasA = false;
     bool             hasB = false;
     MoveSegment      a;

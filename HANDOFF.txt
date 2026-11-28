@@ -1027,3 +1027,38 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   540/625/494/522/573/531/528/551/540（与解析式逐点吻合）；--diff 3002
   样本、2 窗口，位置与尺寸 0.00 px；charts 递归 --check 0 失败。
 * charts\README.md window 表新增一行。
+
+
+========================================================
+
+[2026-11-28] 语法改写：块级 transform 改成尖括号 + }~>{（新语法）
+* 用户截图要求：<window=(1),transform=(screen,window(0))>{ ... }~>{ ... }
+  —— transform 修饰两个 {} 块，左块按 A 坐标系、右块按 B 坐标系，
+  用 }~>{ 连接；overlay / offset / group 也放进同一个尖括号。
+* 实现：
+  - src\chart.h：TransformSegment 增加 coordA / coordB；
+  - src\chart.cpp：ClockMark 增加 hasOverlay/overlay、hasOffset/offset、
+    hasGroup/group；ParseMark 支持 overlay（blend）、offset（at/pos）、
+    group（g），范围 0~1 / 0~1 / 1~64；新增 ItemKind::TransformMid，
+    trim 后精确等于 }~>{ 的行生成该项；
+  - TransformMid 分支：要求当前块是 transform=(A,B) 块且块内恰好一条语句；
+    建 pair（coordA = A、coordB = B），强制 A 成员 fromCoord=toCoord=coordA，
+    再开 B 块并强制 fromCoord=toCoord=coordB；结束 } 复用原 pair 校验；
+  - 旧 transform(overlay, offset, group) 头 + 两个 {} 写法保留兼容，
+    成员仍可用 <transform:(S,S)> 声明坐标系。
+* 示例：charts\window	ransform-demo.txt 改成
+  <window=(1), transform=(screen, window(0)), overlay: 0.45, offset: 0.55,
+  group: 3>{...}~>{...}；charts\window\damped-transform.txt 改成
+  <window=(0), transform=(screen, window(1)), overlay: 0.25, offset: 0.5,
+  group: 2>{...}~>{...}，块内不再写 <transform:(S,S)>。
+* 验收：--selftest 90 条 [OK]、[PASS] 0 failure（新增 13f 新语法用例，
+  断言 pairs=1、group=2、coordA=screen、coordB=window(1)，采样 0/2000/4000ms）；
+  charts 递归 --check 全部通过；两个示例 --diff 均 3002 samples / 2 windows，
+  位置与尺寸 0.00 px；build.bat 重编通过。
+* 文档：SYNTAX.md 5.7 重写为新语法（含参数表、混合公式、约束、旧写法兼容），
+  5.3.1 增加“块后接 }~>{ 即成对过渡”的说明；9 章报错表改为 }~>{ 相关；
+  charts\README.md transform-demo 行同步；SYNTAX.pdf 重出，pypdf 校验 23 页，
+  目检第 11-12 页 5.7 排版正常。
+* 已知小缺口：}~>{ 目前只认 trim 后精确等值，不接受 } ~> { 这种带空格变体。
+  A/B 两块成员写 =<group:N> 现在都会被拦，提示组号写在尖括号 group= 里。
+* 状态：以上代码与文档均未 commit/push。

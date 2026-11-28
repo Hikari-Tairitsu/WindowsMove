@@ -290,6 +290,12 @@ struct ClockMark {
     bool             hasTransform = false;   // <transform:(A,B)>
     CoordSystem      fromCoord{};
     CoordSystem      toCoord{};
+    bool             hasOverlay = false;   // transform-pair blend width
+    double           overlay = 0.25;
+    bool             hasOffset = false;    // transform-pair blend position
+    double           offset = 0.5;
+    bool             hasGroup = false;     // transform-pair operation group
+    int              group = 0;
 };
 
 // "(window, 2)" / "(object, 5)" / "window(1)" / "object(3)" / "screen"
@@ -398,7 +404,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     Trim(t);
     if (t.empty()) {
         error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
-                            L"<transform:(…)>");
+                            L"<transform:(…)> / overlay / offset / group");
         return false;
     }
 
@@ -467,9 +473,34 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             mark.hasTransform = true;
             mark.fromCoord = from;
             mark.toCoord = to;
+        } else if (name == L"overlay" || name == L"blend") {
+            double number = 0.0;
+            if (!ParseNumber(value, number) || number < 0.0 || number > 1.0) {
+                error = AtLine(line, L"overlay 要是 0 到 1 之间的数字");
+                return false;
+            }
+            mark.overlay = number;
+            mark.hasOverlay = true;
+        } else if (name == L"offset" || name == L"at" || name == L"pos") {
+            double number = 0.0;
+            if (!ParseNumber(value, number) || number < 0.0 || number > 1.0) {
+                error = AtLine(line, L"offset 要是 0 到 1 之间的数字");
+                return false;
+            }
+            mark.offset = number;
+            mark.hasOffset = true;
+        } else if (name == L"group" || name == L"g") {
+            int number = 0;
+            if (!ParseInteger(value, number) || number < 1 || number > 64) {
+                error = AtLine(line, L"group 要是 1 到 64 的整数");
+                return false;
+            }
+            mark.group = number;
+            mark.hasGroup = true;
         } else {
             error = AtLine(line, L"尖括号里不认识 “" + name +
-                                                  L"”，目前只有 clock / window / reference / transform");
+                                                  L"”，目前只有 clock / window / reference / transform / "
+                                                  L"overlay / offset / group");
 
             return false;
         }
@@ -481,7 +512,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     }
     if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform) {
         error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
-                            L"<transform:(…)>");
+                            L"<transform:(…)> / overlay / offset / group");
         return false;
     }
     return true;
@@ -1280,7 +1311,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     };
     Header hTarget, hOffset, hUnits, hCoords, hBpm, hLoop, hDuration;
 
-    enum class ItemKind { Statement, Marker, OpenGroup, CloseGroup };
+    enum class ItemKind { Statement, Marker, OpenGroup, TransformMid, CloseGroup };
     struct Item {
         ItemKind         kind = ItemKind::Statement;
         size_t           line = 0;
@@ -1294,6 +1325,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         bool             hasTransform = false;   // <transform:(A,B)>
         CoordSystem      fromCoord{};
         CoordSystem      toCoord{};
+        bool             hasOverlay = false;
+        double           overlay = 0.25;
+        bool             hasOffset = false;
+        double           offset = 0.5;
+        bool             hasGroup = false;
+        int              group = 0;
     };
 
     std::vector<Item> items;
@@ -1320,9 +1357,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             it.hasTransform = mark.hasTransform;
             it.fromCoord = mark.fromCoord;
             it.toCoord = mark.toCoord;
+            it.hasOverlay = mark.hasOverlay;
+            it.overlay = mark.overlay;
+            it.hasOffset = mark.hasOffset;
+            it.offset = mark.offset;
+            it.hasGroup = mark.hasGroup;
+            it.group = mark.group;
             return it;
         };
 
+        if (t == L"}~>{") {
+            items.push_back(MakeItem(ItemKind::TransformMid, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            continue;
+        }
         if (IsCloseBrace(t)) {
             items.push_back(MakeItem(ItemKind::CloseGroup, line.number, ClockMark{},
                                      hasTag ? tag : GroupTag{}, L""));
@@ -1397,6 +1445,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         CoordSystem      toCoord{};
         int              transform = -1;   // transform block this brace belongs to
         int              transformSlot = 0;
+        size_t           line = 0;
+        bool             hasOverlay = false;
+        double           overlay = 0.25;
+        bool             hasOffset = false;
+        double           offset = 0.5;
+        bool             hasGroup = false;
+        int              group = 0;
     };
     std::vector<OpenBlock> blocks;
     std::vector<TransformSegment> pairs;   // transform(…) { … } { … } blocks
@@ -1471,6 +1526,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             pendingHasTransform = false;
             OpenBlock nb{ blockClock, blockWindows, calls.size(), blockReference,
                           blockHasTransform, blockFrom, blockTo };
+            nb.line = item.line;
+            nb.hasOverlay = item.hasOverlay;
+            nb.overlay = item.overlay;
+            nb.hasOffset = item.hasOffset;
+            nb.offset = item.offset;
+            nb.hasGroup = item.hasGroup;
+            nb.group = item.group;
             if (pairIndex >= 0 && blocks.empty()) {
                 nb.transform = pairIndex;
                 nb.transformSlot = pairBlocks;
@@ -1478,6 +1540,62 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 ++pairBlocks;
             }
             blocks.push_back(nb);
+            continue;
+        }
+        if (item.kind == ItemKind::TransformMid) {
+            if (blocks.empty()) {
+                error = AtLine(item.line, L"“}~>{”前面没有打开的 transform 块");
+                return false;
+            }
+            OpenBlock closed = blocks.back();
+            if (!closed.hasTransform || closed.transform >= 0) {
+                error = AtLine(item.line,
+                               L"“}~>{”只能接在以 <… transform=(A,B) …>{ 开头的块后面");
+                return false;
+            }
+            if (calls.size() - closed.firstCall != 1) {
+                error = AtLine(item.line, L"transform 的每个“{}”块里要有且只有一条语句");
+                return false;
+            }
+            Call& first = calls[closed.firstCall];
+            if (first.group != 0) {
+                error = AtLine(first.line,
+                               L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
+                return false;
+            }
+
+            TransformSegment tr{};
+            tr.line = closed.line;
+            tr.clock = closed.clock;
+            tr.windows = closed.windows.empty() ? std::vector<int>{ 0 } : closed.windows;
+            tr.overlay = closed.hasOverlay ? closed.overlay : 0.25;
+            tr.offset = closed.hasOffset ? closed.offset : 0.5;
+            tr.group = closed.hasGroup ? closed.group : 0;
+            tr.coordA = closed.fromCoord;
+            tr.coordB = closed.toCoord;
+            const int index = static_cast<int>(pairs.size());
+            pairs.push_back(tr);
+            first.transform = index;
+            first.transformSlot = 0;
+            first.hasTransform = true;
+            first.fromCoord = tr.coordA;
+            first.toCoord = tr.coordA;
+
+            blocks.pop_back();
+            OpenBlock second{};
+            second.clock = closed.clock;
+            second.windows = closed.windows;
+            second.firstCall = calls.size();
+            second.reference = closed.reference;
+            second.hasTransform = true;
+            second.fromCoord = tr.coordB;
+            second.toCoord = tr.coordB;
+            second.transform = index;
+            second.transformSlot = 1;
+            second.line = item.line;
+            pairIndex = index;
+            pairBlocks = 2;   // A is closed; the block being opened is B
+            blocks.push_back(second);
             continue;
         }
         if (item.kind == ItemKind::CloseGroup) {
@@ -1489,6 +1607,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 const size_t n = calls.size() - blocks.back().firstCall;
                 if (n != 1) {
                     error = AtLine(item.line, L"transform 的每个“{}”块里要有且只有一条语句");
+                    return false;
+                }
+                if (calls[blocks.back().firstCall].group != 0) {
+                    error = AtLine(calls[blocks.back().firstCall].line,
+                                   L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
                     return false;
                 }
                 if (pairBlocks >= 2) {
@@ -1728,7 +1851,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
             if (nc.group != 0) {
                 error = AtLine(firstLine,
-                               L"transform 块里的语句不要再写组标记，组号写在 transform(…) 里");
+                               L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
                 return false;
             }
         }
@@ -3526,7 +3649,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         if (call.transform >= 0) {
                 TransformSegment& tr = pairs[call.transform];
                 if (tr.group != 0 && seg.group != 0 && tr.group != seg.group) {
-                    error = AtLine(call.line, L"transform 的组号和块的组标记不一致");
+                    error = AtLine(call.line, L"transform 的组号和语句上的组标记不一致");
                     return false;
                 }
                 if (seg.hasTransform &&

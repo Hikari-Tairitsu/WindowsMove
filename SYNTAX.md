@@ -343,6 +343,7 @@ bindWindow(index: 1, target: self)
 - `A` 和 `B` 可以不同：这时原点随时间从 A 的坐标系滑到 B 的坐标系，一条语句就能「从屏幕上飞进某个窗口」。想要固定坐标系就写同一个（`(screen, screen)`）。
 - `transform` 和 `reference` **互斥**，一条语句只能选一种。`reference=N` 等价于 `transform:((window,N), (window,N))`，老谱子不用改。
 - 只能修饰位置（`movePosition` 的 x/y、`animateParameter` 的 x/y）；尺寸、`controlState`、`adjustClock` 不能带。
+- 如果这个块后面用 `}~>{` 再接一块，同样的 `transform=(A,B)` 就变成 5.7 的成对过渡：左块固定用 A、右块固定用 B，不再滑动原点。
 
 ---
 
@@ -407,43 +408,48 @@ animateParameter(1000, 6000,  object: obj(4), parameter: width, value: (0.16, 0.
 * 和窗口参数一样只在区间内生效、可以打组（`=<group:N>`）、同一对象的同一参数不能有重叠区间；`bpm` 不适用。
 * 对象动画和 `showObject` 互不干扰：动画改几何，出场段决定这一帧画不画、画在哪些窗口。所以可以让对象「一边走一边换窗」。
 
-## 5.7 两条轨迹的过渡：`transform(...) { … } { … }`
+## 5.7 两条轨迹的过渡：`<… transform=(A, B) …>{ … }~>{ … }`
 
-一个物件换坐标系时，直接改写法会「跳」一下。`transform` 的作用是**连接两条针对同一个物件、同一条坐标参数的轨迹**：一条写在坐标系 A，一条写在坐标系 B，播放时从 A 平滑地进入 B。
+一个物件换坐标系时，直接改写法会「跳」一下。`transform` 的作用是**连接两条针对同一个物件、同一条坐标参数的轨迹**：左块写在坐标系 A，右块写在坐标系 B，播放时从 A 平滑地进入 B。两块之间用 `}~>{` 连接。
 
 ```
 tangent(group: 2, mod: transform)
 
-transform(overlay: 0.4, offset: 0.5, group: 2)
-{
-    movePosition(0, 4000, 360, 320, 780, 320) <transform:(screen, screen)>
-}
-{
-    movePosition(0, 4000, -120, -40, 0, 0) <transform:((window,1), (window,1))>
+<window=(1), transform=(screen, window(0)), overlay: 0.4, offset: 0.5, group: 2>{
+    movePosition(0, 4000, 360, 320, 780, 320)
+}~>{
+    movePosition(0, 4000, -120, -40, 0, 0)
 }
 ```
+
+- `transform=(A, B)` 里的两个坐标系直接决定两块各自的读法：左块用 A，右块用 B；块内语句**不用再写** `<transform:(S,S)>`。
+- `}~>{` 必须单独一行，左边 `}` 收掉第一块，右边 `{` 开第二块。
+- 尖括号里的 `window=(…)` 指定这两条轨迹驱动哪些窗口；`clock=N` 照常可用。
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `overlay` | `0.25` | 交叠宽度，`0~1`。两条轨迹在这一段里同时有效、按比例混合；**越小切换越剧烈**（`0` 就是硬切），`1` 表示整个组区间都在渐变 |
 | `offset` | `0.5` | 交叠区落在组时间段的哪里，`0~1`。越大越靠后：`0.2` 早早切过去，`0.8` 拖到最后 |
-| `group` | 无 | 绑到 `=<group:N>`，用 `tangent(group:N, mod: transform)` 调切换的缓急；不写就是线性混合 |
+| `group` | 无 | 绑到操作组，用 `tangent(group:N, mod: transform)` 调切换的缓急；不写就是线性混合 |
+
+`overlay` / `offset` / `group` 也可以写成 `overlay=0.4` 这种等号形式，和 `transform=(…)` 一起放在同一个尖括号里。
 
 **怎么混**：
 
 - 组区间 `[start, end]` 上取进度 `p`，交叠区是 `p ∈ [offset - overlay/2, offset + overlay/2]`；区外取 `w = 0`（纯 A）或 `w = 1`（纯 B）。
-- 两条轨迹各自按当前时刻求值（A 用 A 的坐标系，B 用 B 的坐标系），结果按 `w` 线性插值。
+- 两条轨迹各自按当前时刻求值（左块用 A 的坐标系，右块用 B 的坐标系），结果按 `w` 线性插值。
 - `overlay = 0` 时在 `offset` 处瞬切；`overlay = 1` 时整个组区间都在混。
 - 切换曲线默认线性，`tangent(..., mod: transform)` 是平滑的 S 形；也可以写 `transform-in` / `transform-out` 只缓一侧。`transform` 家族之外的 `mod`（sine、cubic、back …）对混合权重不生效，仍按线性走。
 
 **约束**：
 
-- 两个 `{}` 块里**各一条 `movePosition`**，而且必须是同一批窗口（`<window=(…)>` 一致）、同一时间段。
-- 块里的每条语句都要**固定一个坐标系**：`<transform:(S, S)>` 两端相同；写成两端不同会报错（那是 5.3.1 的「原点滑动」，不属于成对过渡）。
-- 组号写在 `transform(...)` 里，块内语句不要再打 `=<group:N>`。
+- 两个 `{}` 块里**各一条 `movePosition`**，而且必须是同一批窗口、同一时间段。
+- 第一块一律按 `transform` 的第一个坐标系读，第二块按第二个；不要再给成员语句单独写 `<transform:(…)>`。
+- 组号写在尖括号的 `group=` 里，块内语句不要再打 `=<group:N>`。
 - 成对的轨迹**不再作为独立的移动段**播放，只由 `transform` 这一条轨道统一输出，所以不会出现「后一条覆盖前一条」。
 - 不写 `group` 时也合法：区间取两条轨迹的并集，线性混合，无法用 `tangent` 调。
 - `transform` 目前连接的是**窗口的位置轨迹**；对象的位置轨迹（`animateParameter(object: obj(N), parameter: x/y)`）还不支持成对过渡。
+- 旧的 `transform(overlay:…, offset:…, group:…)` 头 + 两个 `{}` 的写法仍能读（成员用 `<transform:(S,S)>` 声明各自坐标系），但新谱面统一用上面的尖括号 + `}~>{` 写法。
 
 ## 6. 计时器
 
@@ -715,7 +721,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `animateParameter` 写了不认识的参数（如 `rotation`） | 报错并列出可用参数 |
 | `<window=(…)>` 写了没声明过的编号（`0` 除外） | 报错，带行号 |
 | `<window=(…)>` 挂在 `addClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
-| 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window / reference / transform" |
+| 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window / reference / transform / overlay / offset / group" |
 | `<reference=N>` 的窗口没声明（`0` 之外） | 报错，带行号 |
 | `<reference=N>` 的 N 同时出现在 `window=(…)` 里 | 报错："不能是这个语句自己动的窗口" |
 | 只写 `<reference=0>` 动默认 0 号窗口 | 报错："自己参考自己" |
@@ -725,11 +731,13 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `<transform:(…)>` 里的窗口 / 对象没声明 | 报错，带行号 |
 | `<transform:(…)>` 写在 `controlSize` / `controlState` / `adjustClock` 上 | 报错："只给位置轨迹用" |
 | `<transform:(…)>` 让语句参考自己驱动的窗口 / 对象 | 报错："不能当坐标原点" |
-| `transform(...)` 后面不是两个 `{}` 块、或块里不只有一条语句 | 报错："每个块里一条轨迹" |
+| `}~>{` 前面没有以 `transform=(A,B)` 开头的块 | 报错："只能接在 transform 块后面" |
+| `}~>{` 连接的两块里不是各一条语句 | 报错："每个块里要有且只有一条语句" |
+| `}~>{` 用在普通块 / 旧 `transform(...)` 块后面 | 报错："只能接在 transform=(A,B) 块后面" |
 | `transform` 的 `overlay` / `offset` 不在 0~1、`group` 不在 1~64 | 报错 |
 | `transform` 的两条轨迹窗口 / 时间段不一致 | 报错"要一致" |
-| `transform` 块里的语句两端坐标系不同（如 `(screen, (window,1))`） | 报错"要固定在一个坐标系里" |
-| `transform` 块里的语句又打了 `=<group:N>` | 报错"组号写在 transform 里" |
+| `transform` 块里的语句又打了 `=<group:N>` | 报错"组号写在尖括号的 group= 里" |
+| 旧 `transform(...)` 块里的语句两端坐标系不同（如 `(screen, (window,1))`） | 报错"要固定在一个坐标系里" |
 | `window=(…)` 列表为空 / 有不是 1~255 的项 | 报错 |
 | `bindWindow` 缺 `target` / 标题为空串 | 报错 |
 | `bindWindow` 同一个 `index` 写两次 | 报错，指出前一次的行号 |
