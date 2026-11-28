@@ -641,3 +641,34 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
 复制时排除了 .vs、obj、bin\Debug、*.obj 等构建中间产物。
 以后再改这个项目，只认本目录（D:\Sort - Disk D\Works\Projects\Mine\WindowsMove）。
 ========================================================
+
+[2026-11-28] 面板：去掉「停止」，换成进度滑条（.wmb 随机访问）
+* 面板不再有「停止」按钮；「播放」恢复整行宽（16,96,200x30），
+  播放/暂停/继续三态不变。停止的语义只留在内部 StopAllInternal()。
+* 新增控件：进度标签（kIdProgress=2011 的 trackbar，0..1000 归一化）
+  与「进度：x / y s」静态文本；面板高度 394 → 430，列表/绑定/倍速/
+  状态栏整体下移（列表 224、绑定 258、倍速 296/318、状态栏 358）。
+* WindowPlayer::Seek(double ms)：钳到 [0,duration_]，暂停时改 pausedMs_，
+  播放时重定 startTick_ 后立刻 Apply(ms)。播放器同时服务 .txt/.wmb。
+* 拖动语义（ui.cpp SeekTo）：没播放 → StartPlay + Pause + Seek（预览一帧，
+  按钮变「继续」）；播放中 → 跳过去继续；暂停中 → 跳过去仍暂停；
+  拖到最左 = 回到开头。RefreshInfo 每 200ms 回写滑条，g_scrubbing
+  在 TB_THUMBTRACK 期间屏蔽回写，避免手指被拽回去。
+* 修掉一个真 bug：WindowPlayer::Stop() 只清 chart_、没清 compiled_，
+  所以播完 .wmb 后 Active() 永远为真、duration_ 变 0，Tick 每帧
+  “endclamp 0” 空转、进度显示 0.00、按钮卡在「暂停」。现已补
+  compiled_ = nullptr。
+* selftest 84 → 85 条（新增 seek：暂停→Seek(1500)→窗口中心 x≈700→
+  Resume 后位置不回 0）。Debug + Release 均通过；16 个样例 --check 全过，
+  --diff 仍全部 0.00 px。
+* 文档：SYNTAX.md 10.4 重写（三态表 + 进度滑条四种拖动场景），
+  SYNTAX.pdf 重出为 18 页。README 没有提到停止按钮，无需改。
+* 真机验证：demo.txt 播到 2.00 s 停下（窗口停在对应帧），继续 1.2 s 到
+  3.0 s；播放中拖到 25% 会立刻跳过去再往前走；拖到 0 = 回开头。
+  截图见 %TEMP%\panel_prog.png。
+
+调试插曲：本轮一度在 player.cpp / ui.cpp 里加过写 wmdbg.log 的临时日志，
+定位完已全部删除并重编；C 盘当时 0 可用空间，连工具的命令脚本都写不进
+（system_error=28），腾出空间后才继续。
+
+========================================================

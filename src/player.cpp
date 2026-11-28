@@ -163,6 +163,8 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
 
     chart_ = chart;
     compiled_ = nullptr;
+    paused_ = false;
+    pausedMs_ = 0.0;
     duration_ = std::max(chart->durationMs, 0.001);
     loop_ = chart->loop;
     if (!Begin(targets, speedScale, keepAbove)) {
@@ -183,6 +185,8 @@ bool WindowPlayer::Start(const CompiledChart& chart, const std::vector<WindowTar
     compiledStore_ = chart;
     compiled_ = &compiledStore_;
     chart_ = nullptr;
+    paused_ = false;
+    pausedMs_ = 0.0;
     duration_ = std::max(compiledStore_.durationMs, 0.001);
     loop_ = compiledStore_.loop;
     if (!Begin(targets, speedScale, keepAbove)) {
@@ -279,9 +283,44 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
 
 void WindowPlayer::Stop() {
     chart_ = nullptr;
+    compiled_ = nullptr;
     wins_.clear();
     duration_ = 0.0;
     loop_ = false;
+    paused_ = false;
+    pausedMs_ = 0.0;
+}
+
+void WindowPlayer::Pause() {
+    if (!Active() || paused_) {
+        return;
+    }
+    pausedMs_ = PositionMs();
+    paused_ = true;
+}
+
+void WindowPlayer::Seek(double ms) {
+    if (!Active()) {
+        return;
+    }
+    const double target = std::clamp(ms, 0.0, duration_);
+    pausedMs_ = target;
+    if (!paused_) {
+        const double elapsedNeeded = (target + AudioOffsetMs()) / speed_;
+        startTick_ = PerfNow() - MsToTicks(elapsedNeeded);
+    }
+    Apply(target);
+}
+
+void WindowPlayer::Resume() {
+    if (!Active() || !paused_) {
+        return;
+    }
+    paused_ = false;
+    // Re-base the clock on the frozen instant so nothing jumps backwards.
+    const double elapsedNeeded = (pausedMs_ + AudioOffsetMs()) / speed_;
+    startTick_ = PerfNow() - MsToTicks(elapsedNeeded);
+    Apply(pausedMs_);
 }
 
 void WindowPlayer::SetSpeedScale(double scale) {
@@ -306,6 +345,9 @@ double WindowPlayer::RealPositionMs() const {
     if (!chart_ && !compiled_) {
         return 0.0;
     }
+    if (paused_) {
+        return pausedMs_;
+    }
     const double elapsed = TicksToMs(PerfNow() - startTick_);
     double pos = elapsed * speed_ - AudioOffsetMs();
     if (pos < 0.0) {
@@ -323,6 +365,9 @@ double WindowPlayer::PositionMs() const {
 
 void WindowPlayer::Tick() {
     if (!chart_ && !compiled_) {
+        return;
+    }
+    if (paused_) {
         return;
     }
 

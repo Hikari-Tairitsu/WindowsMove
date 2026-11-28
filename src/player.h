@@ -43,6 +43,13 @@ public:
     void Stop();
 
     bool Active() const { return chart_ != nullptr || compiled_ != nullptr; }
+    // Pause freezes the clock where it is; Resume continues from that instant
+    // instead of restarting the score. Stop is still the one that rewinds.
+    bool Paused() const { return paused_; }
+    void Pause();
+    void Resume();
+    // Jump the timeline to an absolute millisecond, playing or paused.
+    void Seek(double ms);
     void Tick();
 
     double PositionMs() const;
@@ -88,6 +95,8 @@ private:
     double                speed_ = 1.0;
     double                duration_ = 0.0;
     bool                  loop_ = false;
+    bool                  paused_ = false;
+    double                pausedMs_ = 0.0;
     std::vector<int>      zApplied_;   // last stacking order pushed, bottom first
     HWND                  keepAbove_ = nullptr;
 };

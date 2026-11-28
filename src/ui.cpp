@@ -40,17 +40,21 @@ constexpr int kIdBind   = 2006;
 constexpr int kIdUnbind = 2007;
 constexpr int kIdList   = 2008;
 constexpr int kIdSpeed  = 2010;
+constexpr int kIdProgress = 2011;
 
 HWND g_hwnd      = nullptr;
 HWND g_btnLoad   = nullptr;
 HWND g_btnReload = nullptr;
 HWND g_btnPlay   = nullptr;
-HWND g_btnStop   = nullptr;
+
 HWND g_btnCompile = nullptr;
 HWND g_btnBind   = nullptr;
 HWND g_btnUnbind = nullptr;
 HWND g_list      = nullptr;
 HWND g_speedBar  = nullptr;
+HWND g_progBar   = nullptr;
+HWND g_lblProgress = nullptr;
+bool g_scrubbing = false;
 HWND g_lblSpeed  = nullptr;
 HWND g_info      = nullptr;
 HWND g_status    = nullptr;
@@ -149,14 +153,15 @@ HWND FindWindowByTitle(const std::wstring& needle, bool exact = false) {
 void RefreshButtons() {
     const bool has = !g_chart.Empty();
     if (g_btnPlay) {
-        SetWindowTextW(g_btnPlay, g_player.Active() ? L"暂停" : L"播放");
+        SetWindowTextW(g_btnPlay,
+                       g_player.Active() ? (g_player.Paused() ? L"继续" : L"暂停") : L"播放");
         EnableWindow(g_btnPlay, has ? TRUE : FALSE);
-    }
-    if (g_btnStop) {
-        EnableWindow(g_btnStop, g_player.Active() ? TRUE : FALSE);
     }
     if (g_btnReload) {
         EnableWindow(g_btnReload, g_chartPath.empty() ? FALSE : TRUE);
+    }
+    if (g_progBar) {
+        EnableWindow(g_progBar, g_chartPath.empty() ? FALSE : TRUE);
     }
     if (g_btnCompile) {
         const size_t n = g_chartPath.size();
@@ -281,15 +286,33 @@ void RefreshInfo(bool force) {
         info += buf;
         info += L"绑定：" + BindingSummary(CollectTargets()) + L"\n";
 
+        const double total = g_compiledActive ? g_compiled.durationMs : g_chart.durationMs;
         const double pos = g_player.Active() ? g_player.PositionMs() : 0.0;
         if (g_player.Active()) {
             swprintf_s(buf, L"进度：%.2f / %.2f s　倍速 %.2fx　帧率 %.0f",
-                       pos / 1000.0, g_chart.durationMs / 1000.0, g_speedScale, g_fps);
+                       pos / 1000.0, total / 1000.0, g_speedScale, g_fps);
         } else {
             swprintf_s(buf, L"进度：%.2f / %.2f s　倍速 %.2fx",
-                       pos / 1000.0, g_chart.durationMs / 1000.0, g_speedScale);
+                       pos / 1000.0, total / 1000.0, g_speedScale);
         }
         info += buf;
+
+        if (g_lblProgress && g_progBar) {
+            wchar_t pb[96] = {0};
+            swprintf_s(pb, L"进度：%.2f / %.2f s", pos / 1000.0, total / 1000.0);
+            SetWindowTextW(g_lblProgress, pb);
+            if (total > 0.0 && !g_scrubbing) {
+                double f = pos / total;
+                f = f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);
+                SendMessageW(g_progBar, TBM_SETPOS, TRUE,
+                             static_cast<LPARAM>(static_cast<int>(f * 1000.0 + 0.5)));
+            }
+        }
+    }
+
+    if (g_lblProgress && g_progBar && !g_compiledActive && g_chart.Empty()) {
+        SetWindowTextW(g_lblProgress, L"进度：-- / --");
+        SendMessageW(g_progBar, TBM_SETPOS, TRUE, 0);
     }
 
     SetWindowTextW(g_info, info.c_str());
@@ -348,11 +371,19 @@ bool StartPlay() {
 }
 
 void TogglePlay() {
-    if (g_player.Active()) {
-        StopPlay();
-    } else {
+    if (!g_player.Active()) {
         StartPlay();
+        return;
     }
+    if (g_player.Paused()) {
+        g_player.Resume();
+        SetStatus(L"继续播放。");
+    } else {
+        g_player.Pause();
+        SetStatus(L"已暂停：再点一次「继续」接着走；把进度条拖回 0 就是回到开头。");
+    }
+    RefreshButtons();
+    RefreshInfo(true);
 }
 
 // ---------------- chart loading ----------------
@@ -529,6 +560,26 @@ void HandleDroppedFiles(HDROP drop) {
     DragFinish(drop);
 }
 
+// Progress scrubbing: with nothing playing it binds the windows and pauses at
+// that instant (a still frame to look at); once running it just jumps.
+void SeekTo(double fraction) {
+    const double total = g_compiledActive ? g_compiled.durationMs : g_chart.durationMs;
+    const double ms = std::clamp(fraction, 0.0, 1.0) * total;
+    if (!g_player.Active()) {
+        if (!StartPlay()) {
+            return;
+        }
+        g_player.Pause();
+        g_player.Seek(ms);
+        SetStatus(L"已定位，点「继续」从这里播。");
+    } else {
+        g_player.Seek(ms);
+        SetStatus(g_player.Paused() ? L"已定位（暂停中）。" : L"已跳到这里。");
+    }
+    RefreshButtons();
+    RefreshInfo(true);
+}
+
 void ApplySpeed(double scale) {
     g_speedScale = scale;
     g_player.SetSpeedScale(scale);
@@ -697,25 +748,35 @@ void CreateControls(HWND parent) {
 
     g_btnLoad   = make(L"BUTTON", L"载入谱面…", BS_PUSHBUTTON, 16, 14, 200, 30, kIdLoad);
     g_btnReload = make(L"BUTTON", L"重新载入并播放", BS_PUSHBUTTON, 16, 48, 200, 30, kIdReload);
-    g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 96, 30, kIdPlay);
-    g_btnStop   = make(L"BUTTON", L"停止", BS_PUSHBUTTON, 120, 96, 96, 30, kIdStop);
+    g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 200, 30, kIdPlay);
     g_btnCompile = make(L"BUTTON", L"编译为 .wmb", BS_PUSHBUTTON, 16, 130, 200, 30,
                         kIdCompile);
+
+    g_lblProgress = make(L"STATIC", L"进度：-- / --", SS_LEFT, 16, 168, 200, 18, 0);
+    g_progBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
+                                WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
+                                16, 188, 200, 26, parent,
+                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdProgress)),
+                                inst, nullptr);
+    SendMessageW(g_progBar, TBM_SETRANGE, TRUE, MAKELPARAM(0, 1000));
+    SendMessageW(g_progBar, TBM_SETTICFREQ, 100, 0);
+    SendMessageW(g_progBar, TBM_SETPOS, TRUE, 0);
+
     g_list      = CreateWindowExW(0, L"COMBOBOX", L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                  16, 192, 488, 200, parent,
+                                  16, 224, 488, 200, parent,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)),
                                   inst, nullptr);
     SendMessageW(g_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
-    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 226, 236, 30, kIdBind);
-    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 268, 226, 236, 30, kIdUnbind);
+    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 258, 236, 30, kIdBind);
+    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 268, 258, 236, 30, kIdUnbind);
 
     g_info = make(L"STATIC", L"", SS_LEFT, 232, 12, 272, 176, 0);
 
-    g_lblSpeed = make(L"STATIC", L"倍速：1.00x", SS_LEFT, 16, 266, 200, 20, 0);
+    g_lblSpeed = make(L"STATIC", L"倍速：1.00x", SS_LEFT, 16, 296, 200, 20, 0);
     g_speedBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
                                  WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
-                                 16, 288, 488, 30, parent,
+                                 16, 318, 488, 30, parent,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSpeed)),
                                  inst, nullptr);
     SendMessageW(g_speedBar, TBM_SETRANGE, TRUE, MAKELPARAM(25, 400));
@@ -724,7 +785,7 @@ void CreateControls(HWND parent) {
 
     g_status = make(L"STATIC",
                     L"把 .txt 谱面拖进这个窗口，或点「载入谱面…」。",
-                    SS_LEFT, 16, 328, 488, 50, 0);
+                    SS_LEFT, 16, 358, 488, 64, 0);
 }
 
 LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -769,6 +830,17 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
 
         case WM_HSCROLL:
+            if (reinterpret_cast<HWND>(lp) == g_progBar) {
+                const int code = LOWORD(wp);
+                if (code == TB_THUMBTRACK) {
+                    g_scrubbing = true;
+                } else if (code == TB_ENDTRACK) {
+                    g_scrubbing = false;
+                }
+                const int pos = static_cast<int>(SendMessageW(g_progBar, TBM_GETPOS, 0, 0));
+                SeekTo(static_cast<double>(pos) / 1000.0);
+                return 0;
+            }
             if (reinterpret_cast<HWND>(lp) == g_speedBar) {
                 const int pos = static_cast<int>(SendMessageW(g_speedBar, TBM_GETPOS, 0, 0));
                 ApplySpeed(static_cast<double>(pos) / 100.0);
@@ -812,7 +884,7 @@ bool Init(HINSTANCE instance) {
     wc.lpszClassName = kPanelClass;
     RegisterClassExW(&wc);
 
-    RECT want{ 0, 0, 520, 394 };
+    RECT want{ 0, 0, 520, 430 };
     AdjustWindowRectEx(&want, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                        FALSE, 0);
 

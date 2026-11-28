@@ -1568,6 +1568,54 @@ int RunSelfTest() {
         }
     }
 
+    // Seek: pause, jump, resume must keep the timeline where we put it.
+    {
+        const wchar_t* seekChart =
+            L"Units:ms\n"
+            L"movePosition(0, 2000, 100, 500, 900, 500)\n";
+        wmove::Chart c;
+        std::wstring seekErr;
+        if (!wmove::ParseChartText(seekChart, c, seekErr)) {
+            printf("[FAIL] seek chart: ");
+            PrintW(seekErr);
+            printf("\n");
+            ++failures;
+        } else {
+            wmove::WindowPlayer player;
+            if (!player.Start(&c, {{0, probe}}, 1.0)) {
+                printf("[FAIL] player did not start on the seek chart\n");
+                ++failures;
+            } else {
+                player.Pause();
+                player.Seek(1500.0);
+                GetWindowRect(probe, &r);
+                const long cx = (r.left + r.right) / 2;
+                const double p1 = player.PositionMs();
+                if (!player.Paused() || std::fabs(p1 - 1500.0) > 3.0) {
+                    printf("[FAIL] seek while paused landed at %.1f ms (paused=%d)\n", p1,
+                           player.Paused() ? 1 : 0);
+                    ++failures;
+                } else if (cx < 690 || cx > 710) {
+                    printf("[FAIL] seek did not move the window to x=%ld\n", cx);
+                    ++failures;
+                } else {
+                    player.Resume();
+                    Sleep(120);
+                    player.Tick();
+                    const double p2 = player.PositionMs();
+                    if (p2 < 1500.0 || p2 > 1700.0) {
+                        printf("[FAIL] resume restarted at %.1f ms instead of 1500\n", p2);
+                        ++failures;
+                    } else {
+                        printf("[OK] seek jumped to %.0f ms and resume continued from there\n",
+                               p1);
+                    }
+                }
+                player.Stop();
+            }
+        }
+    }
+
     // <reference=N>: coordinates live in the reference window's rect.
     {
         const wchar_t* refChart =
