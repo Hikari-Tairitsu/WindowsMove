@@ -672,3 +672,15 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
 （system_error=28），腾出空间后才继续。
 
 ========================================================
+
+[2026-11-28] 环境：C 盘告急，临时产物改放 E 盘
+* C 盘只剩 ~1.45 GB（总 200 GB），中途曾 0 可用导致工具连命令脚本都写不进
+  （system_error=28）。D 盘 6.1 GB，E 盘 33.4 GB。
+* 新建 E:\DoubaoScratch\（tmp / chrome-pdf / shots / build 四个子目录），
+  以后的临时脚本、截图、Chrome headless 的 user-data-dir、中间 HTML 都放这里；
+  验收用的探针窗口 target_test.exe 也移到了 E:\DoubaoScratch\tmp\。
+* 代码与构建产物仍只在 D:\...\WindowsMove（bin、obj 不动）。
+* 出 PDF 时给 Chrome 加 --user-data-dir=E:\DoubaoScratch\chrome-pdf，
+  避免往 C 的 Chrome 配置里写缓存。
+
+========================================================
