@@ -199,6 +199,8 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error);
 // Collects the statements of every clock that exists at timeline position t (ms)
 // and lets later clocks override earlier ones. Statements longer than a clock's
 // lifetime are simply cut where the clock stops existing.
-ChartSample SampleChart(const Chart& chart, double tMs);
+// windowIndex picks whose geometry to sample: statements only speak for the
+// windows they target, so each window gets its own timeline.
+ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex = 0);
 
 } // namespace wmove

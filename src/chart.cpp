@@ -1711,21 +1711,47 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
 
         if (fn == L"animateparameter" || fn == L"animate_parameter" || fn == L"animateparam") {
-            // animateParameter(t1, t2, window: (1, 2), x: (a, b), …) ramps one property
-            // of the given windows; animateParameter(t1, t2, clock: 2, bpm: (a, b))
-            // ramps a clock's bpm. Values are written like the other statements
-            // (window coords/sizes follow CoordUnits, bpm is plain beats per minute).
+            // Two spellings share one implementation:
+            //   animateParameter(0, 500, object: window(0), parameter: x, value: (0.2, 0.8))
+            //   animateParameter(0, 500, object: clock(2), parameter: bpm, value: (120, 300))
+            //   animateParameter(0, 500, x: (0.2, 0.8))     // shorthand, window 0 by default
+            // Window values follow CoordUnits (x/y are the window centre), bpm is plain
+            // beats per minute. Only the properties listed are animated; the rest of the
+            // window state stays where the other statements put it.
             double t1 = 0.0;
             double t2 = 0.0;
             size_t positional = 0;
-            bool   hasClockTarget = false;
-            bool   hasWindowTarget = false;
-            int    clockTarget = -1;
-            std::vector<int> windowTargets;
 
-            // 0 x, 1 y, 2 width, 3 height, 4 bpm
-            bool   seen[5] = { false, false, false, false, false };
+            bool hasObject = false;
+            bool objectIsClock = false;
+            std::vector<int> objectWindows;
+            int  objectClock = -1;
+
+            std::wstring paramName;   // x / y / width / height / bpm
+            bool   seen[5] = { false, false, false, false, false };   // 0 x, 1 y, 2 w, 3 h, 4 bpm
             double pairValue[5][2] = {};
+
+            bool   hasValue = false;
+            double valueFrom = 0.0;
+            double valueTo = 0.0;
+            bool   hasFrom = false;
+            bool   hasTo = false;
+            double fromOnly = 0.0;
+            double toOnly = 0.0;
+
+            bool hasWindowTarget = false;
+            std::vector<int> windowTargets;
+            bool hasClockTarget = false;
+            int  clockTarget = -1;
+
+            auto SlotOf = [](const std::wstring& n) -> int {
+                if (n == L"x" || n == L"left") { return 0; }
+                if (n == L"y" || n == L"top") { return 1; }
+                if (n == L"width" || n == L"w") { return 2; }
+                if (n == L"height" || n == L"h") { return 3; }
+                if (n == L"bpm" || n == L"speed") { return 4; }
+                return -1;
+            };
 
             for (const std::wstring& arg : parts) {
                 std::wstring name;
@@ -1742,16 +1768,135 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         t2 = n;
                     } else {
                         error = AtLine(call.line, L"animateParameter 前两个参数是时间，之后要写成 "
-                                                      L"x: (from, to) 这种形式");
+                                                      L"object: window(0), parameter: x, value: (from, to)");
                         return false;
                     }
                     ++positional;
                     continue;
                 }
 
-                if (name == L"window" || name == L"windows" || name == L"win") {
+                std::wstring lowerName = Lower(name);
+
+                if (lowerName == L"object" || lowerName == L"obj") {
+                    if (hasObject) {
+                        error = AtLine(call.line, L"animateParameter 的 object 只能写一次");
+                        return false;
+                    }
+                    std::wstring kind;
+                    std::wstring inner;
+                    if (value.size() < 3 || value.back() != L')' ||
+                        value.find(L'(') == std::wstring::npos) {
+                        error = AtLine(call.line, L"animateParameter 的 object 要写成 "
+                                                      L"window(0) 或 clock(2)");
+                        return false;
+                    }
+                    const size_t lp = value.find(L'(');
+                    kind = Lower(value.substr(0, lp));
+                    Trim(kind);
+                    inner = value.substr(lp + 1, value.size() - lp - 2);
+                    if (kind == L"window" || kind == L"windows" || kind == L"win") {
+                        for (const std::wstring& piece : SplitArgs(inner)) {
+                            if (piece.empty()) {
+                                continue;
+                            }
+                            int index = 0;
+                            if (!ParseInteger(piece, index) || index < 0 || index > 255) {
+                                error = AtLine(call.line, L"animateParameter 的 object 里窗口编号"
+                                                              L"要是 0 到 255 的整数");
+                                return false;
+                            }
+                            objectWindows.push_back(index);
+                        }
+                        if (objectWindows.empty()) {
+                            error = AtLine(call.line, L"animateParameter 的 object 里至少要写一个窗口编号");
+                            return false;
+                        }
+                        objectIsClock = false;
+                    } else if (kind == L"clock" || kind == L"c" || kind == L"timer" || kind == L"t") {
+                        if (!ParseInteger(inner, objectClock) || objectClock < 0 || objectClock > 64) {
+                            error = AtLine(call.line, L"animateParameter 的 object 里计时器编号要在 0 到 64 之间");
+                            return false;
+                        }
+                        objectIsClock = true;
+                    } else {
+                        error = AtLine(call.line, L"animateParameter 的 object 只能是 window(…) 或 clock(…)");
+                        return false;
+                    }
+                    hasObject = true;
+                    continue;
+                }
+
+                if (lowerName == L"parameter" || lowerName == L"param" || lowerName == L"prop") {
+                    if (!paramName.empty()) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 只能写一次");
+                        return false;
+                    }
+                    std::wstring key = Lower(value);
+                    Trim(key);
+                    if (SlotOf(key) < 0) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 只能是 "
+                                                      L"x / y / width / height / bpm，不认识 “" + value + L"”");
+                        return false;
+                    }
+                    paramName = key;
+                    continue;
+                }
+
+                if (lowerName == L"value") {
+                    if (hasValue) {
+                        error = AtLine(call.line, L"animateParameter 的 value 只能写一次");
+                        return false;
+                    }
+                    if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+                        error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值)");
+                        return false;
+                    }
+                    std::vector<double> nums;
+                    for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
+                        if (piece.empty()) {
+                            continue;
+                        }
+                        double n = 0.0;
+                        if (!ParseNumber(piece, n)) {
+                            error = AtLine(call.line, L"animateParameter 的 value 里有不是数字的 “" +
+                                                          piece + L"”");
+                            return false;
+                        }
+                        nums.push_back(n);
+                    }
+                    if (nums.size() != 2) {
+                        error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值) 两个数");
+                        return false;
+                    }
+                    valueFrom = nums[0];
+                    valueTo = nums[1];
+                    hasValue = true;
+                    continue;
+                }
+
+                if (lowerName == L"from" || lowerName == L"to") {
+                    double n = 0.0;
+                    if (!ParseNumber(value, n)) {
+                        error = AtLine(call.line, L"animateParameter 的 " + name + L" 不是数字");
+                        return false;
+                    }
+                    if (lowerName == L"from") {
+                        fromOnly = n;
+                        hasFrom = true;
+                    } else {
+                        toOnly = n;
+                        hasTo = true;
+                    }
+                    continue;
+                }
+
+                if (lowerName == L"window" || lowerName == L"windows" || lowerName == L"win") {
                     if (hasWindowTarget) {
                         error = AtLine(call.line, L"animateParameter 的 window 只能写一次");
+                        return false;
+                    }
+                    if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+                        error = AtLine(call.line, L"animateParameter 的 window 要写成 (1, 2)");
                         return false;
                     }
                     hasWindowTarget = true;
@@ -1773,7 +1918,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     continue;
                 }
-                if (name == L"clock" || name == L"c" || name == L"timer" || name == L"t") {
+                if (lowerName == L"clock" || lowerName == L"c" || lowerName == L"timer" ||
+                    lowerName == L"t") {
                     if (hasClockTarget) {
                         error = AtLine(call.line, L"animateParameter 的 clock 只能写一次");
                         return false;
@@ -1791,21 +1937,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     return false;
                 }
 
-                int slot = -1;
-                if (name == L"x" || name == L"left") {
-                    slot = 0;
-                } else if (name == L"y" || name == L"top") {
-                    slot = 1;
-                } else if (name == L"width" || name == L"w") {
-                    slot = 2;
-                } else if (name == L"height" || name == L"h") {
-                    slot = 3;
-                } else if (name == L"bpm" || name == L"speed") {
-                    slot = 4;
-                } else {
+                const int slot = SlotOf(lowerName);
+                if (slot < 0) {
                     error = AtLine(call.line, L"animateParameter 不支持参数 “" + name +
-                                                  L"”（可用 x / y / width / height / bpm，"
-                                                  L"以及 window / clock）");
+                                                  L"”（可用 x / y / width / height / bpm）");
                     return false;
                 }
                 if (seen[slot]) {
@@ -1837,17 +1972,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
             if (positional < 2) {
                 error = AtLine(call.line, L"animateParameter 需要写成 "
-                                              L"animateParameter(t1, t2, x: (from, to))");
+                                              L"animateParameter(t1, t2, object: window(0), "
+                                              L"parameter: x, value: (from, to))");
                 return false;
-            }
-            if (hasClockTarget && hasWindowTarget) {
-                error = AtLine(call.line, L"animateParameter 的 window 和 clock 只能二选一");
-                return false;
-            }
-            if (!hasClockTarget && !hasWindowTarget) {
-                // No explicit target: follow the <window=(…)> scope, else window 0.
-                hasWindowTarget = true;
-                windowTargets = call.windows;
             }
 
             const double startMs = t1 * timeScale;
@@ -1857,27 +1984,99 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
 
-            if (hasClockTarget) {
-                if (!seen[4]) {
-                    error = AtLine(call.line, L"animateParameter 指向计时器时要写 bpm: (from, to)");
-                    return false;
+            if (hasWindowTarget && hasClockTarget) {
+                error = AtLine(call.line, L"animateParameter 的 window 和 clock 只能二选一");
+                return false;
+            }
+            if (hasObject && (hasWindowTarget || hasClockTarget)) {
+                error = AtLine(call.line, L"animateParameter 的 object 和 window / clock 只能写一种");
+                return false;
+            }
+            if (!paramName.empty()) {
+                const int slot = SlotOf(paramName);
+                for (int other = 0; other < 5; ++other) {
+                    if (other != slot && seen[other]) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 和 x: / y: / … "
+                                                      L"只能写一种");
+                        return false;
+                    }
                 }
-                if (seen[0] || seen[1] || seen[2] || seen[3]) {
-                    error = AtLine(call.line, L"animateParameter 指向计时器时只能改 bpm");
+            }
+
+            // Target: object(...) wins, then window/clock, then the <window=(…)> scope
+            // in front of the line, then the main window (index 0).
+            bool targetIsClock = false;
+            std::vector<int> targets;
+            if (hasObject) {
+                targetIsClock = objectIsClock;
+                if (objectIsClock) {
+                    clockTarget = objectClock;
+                } else {
+                    targets = objectWindows;
+                }
+            } else if (hasClockTarget) {
+                targetIsClock = true;
+            } else {
+                targets = hasWindowTarget ? windowTargets : call.windows;
+                if (targets.empty()) {
+                    targets.push_back(0);
+                }
+            }
+
+            // Which properties to animate.
+            std::vector<int> slots;
+            if (!paramName.empty()) {
+                slots.push_back(SlotOf(paramName));
+            } else {
+                for (int slot = 0; slot < 5; ++slot) {
+                    if (seen[slot]) {
+                        slots.push_back(slot);
+                    }
+                }
+            }
+            if (slots.empty()) {
+                error = AtLine(call.line, L"animateParameter 至少要改一个参数"
+                                              L"（x / y / width / height / bpm）");
+                return false;
+            }
+
+            if (targetIsClock) {
+                for (const int slot : slots) {
+                    if (slot != 4) {
+                        error = AtLine(call.line, L"animateParameter 指向计时器时只能改 bpm");
+                        return false;
+                    }
+                }
+                if (!hasObject && !hasClockTarget) {
+                    error = AtLine(call.line, L"animateParameter 改 bpm 要写 object: clock(N)");
                     return false;
                 }
                 if (call.clockNumber != 0) {
                     error = AtLine(call.line, L"animateParameter 改 bpm 只能写在顶层，不能挂在 <clock=N> 上");
                     return false;
                 }
-                const double fromBpm = pairValue[4][0];
-                const double toBpm = pairValue[4][1];
-                if (fromBpm <= 0.0 || fromBpm > 1000.0 || toBpm <= 0.0 || toBpm > 1000.0) {
-                    error = AtLine(call.line, L"animateParameter 的 bpm 要在 0 到 1000 之间");
-                    return false;
-                }
                 if (clockTarget == 0) {
                     error = AtLine(call.line, L"0 是主计时器，它的参数是基准，不能用 animateParameter 改");
+                    return false;
+                }
+
+                double fromBpm = 0.0;
+                double toBpm = 0.0;
+                if (seen[4]) {
+                    fromBpm = pairValue[4][0];
+                    toBpm = pairValue[4][1];
+                } else if (hasValue) {
+                    fromBpm = valueFrom;
+                    toBpm = valueTo;
+                } else if (hasFrom && hasTo) {
+                    fromBpm = fromOnly;
+                    toBpm = toOnly;
+                } else {
+                    error = AtLine(call.line, L"animateParameter 改 bpm 要给初末值，写 value: (from, to)");
+                    return false;
+                }
+                if (fromBpm <= 0.0 || fromBpm > 1000.0 || toBpm <= 0.0 || toBpm > 1000.0) {
+                    error = AtLine(call.line, L"animateParameter 的 bpm 要在 0 到 1000 之间");
                     return false;
                 }
                 Clock* target = nullptr;
@@ -1903,40 +2102,55 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 continue;
             }
 
-            if (seen[4]) {
+            const bool wantsBpm = std::find(slots.begin(), slots.end(), 4) != slots.end();
+            if (wantsBpm) {
                 error = AtLine(call.line, L"animateParameter 指向窗口时不支持 bpm");
                 return false;
             }
-            if (!seen[0] && !seen[1] && !seen[2] && !seen[3]) {
-                error = AtLine(call.line, L"animateParameter 至少要改 x / y / width / height 其中一项");
+            for (const int index : targets) {
+                if (chart.FindWindow(index) != nullptr) {
+                    continue;
+                }
+                if (index == 0) {
+                    error = AtLine(call.line, L"0 号窗口（主窗口）还没用 addWindow 声明初始状态，"
+                                                  L"例如 addWindow(index: 0, x: 0.2, y: 0.2, "
+                                                  L"width: 0.4, height: 0.3, layer: 0)");
+                } else {
+                    error = AtLine(call.line, L"animateParameter 的 " + std::to_wstring(index) +
+                                                  L" 号窗口还没有用 addWindow 声明");
+                }
                 return false;
             }
 
-            std::vector<int> targets = windowTargets;
-            if (targets.empty()) {
-                targets = call.windows;   // fall back to <window=(…)> in front of the line
-            }
-            if (targets.empty()) {
-                targets.push_back(0);     // no window anywhere = the default window
-            }
-            for (const int index : targets) {
-                if (index == 0) {
-                    continue;
+            for (const int slot : slots) {
+                double from = 0.0;
+                double to = 0.0;
+                bool have = false;
+                if (slot == SlotOf(paramName) && !paramName.empty()) {
+                    if (hasValue) {
+                        from = valueFrom;
+                        to = valueTo;
+                        have = true;
+                    } else if (hasFrom && hasTo) {
+                        from = fromOnly;
+                        to = toOnly;
+                        have = true;
+                    } else if (seen[slot]) {
+                        from = pairValue[slot][0];
+                        to = pairValue[slot][1];
+                        have = true;
+                    }
+                    if (!have) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter: " + paramName +
+                                                      L" 要给初末值，写 value: (from, to)");
+                        return false;
+                    }
+                } else {
+                    from = pairValue[slot][0];
+                    to = pairValue[slot][1];
                 }
-                if (chart.FindWindow(index) == nullptr) {
-                    error = AtLine(call.line, L"animateParameter 的 " + std::to_wstring(index) +
-                                                  L" 号窗口还没有用 addWindow 声明");
-                    return false;
-                }
-            }
 
-            for (int slot = 0; slot < 4; ++slot) {
-                if (!seen[slot]) {
-                    continue;
-                }
                 WindowParamProp prop = WindowParamProp::X;
-                double from = pairValue[slot][0];
-                double to = pairValue[slot][1];
                 if (slot == 0) {
                     prop = WindowParamProp::X;
                     from = toX(from);
@@ -2339,6 +2553,32 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     chart.durationMs = masterMs;
     chart.clocks[0].endMs = masterMs;
 
+    // Two segments on the same clock may run at the same time as long as they
+    // drive different windows; only a shared window turns it into a clash.
+    const auto TrackClash = [](const auto& segs, size_t i) -> bool {
+        for (size_t j = 0; j < i; ++j) {
+            if (segs[i].startMs >= segs[j].endMs || segs[i].endMs <= segs[j].startMs) {
+                continue;
+            }
+            std::vector<int> a = segs[i].windows;
+            std::vector<int> b = segs[j].windows;
+            if (a.empty()) {
+                a.push_back(0);
+            }
+            if (b.empty()) {
+                b.push_back(0);
+            }
+            for (const int x : a) {
+                for (const int y : b) {
+                    if (x == y) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
     for (size_t ci = 1; ci < chart.clocks.size(); ++ci) {
         Clock& c = chart.clocks[ci];
         std::stable_sort(c.moves.begin(), c.moves.end(), byStart);
@@ -2349,14 +2589,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                          });
 
         for (size_t i = 1; i < c.moves.size(); ++i) {
-            if (c.moves[i].startMs < c.moves[i - 1].endMs) {
-                error = AtLine(c.moves[i].line, L"movePosition 的时间段和前一段重叠了");
+            if (TrackClash(c.moves, i)) {
+                error = AtLine(c.moves[i].line,
+                               L"movePosition 和同一个窗口的上一段时段重叠了");
                 return false;
             }
         }
         for (size_t i = 1; i < c.sizes.size(); ++i) {
-            if (c.sizes[i].startMs < c.sizes[i - 1].endMs) {
-                error = AtLine(c.sizes[i].line, L"controlSize 的时间段和前一段重叠了");
+            if (TrackClash(c.sizes, i)) {
+                error = AtLine(c.sizes[i].line,
+                               L"controlSize 和同一个窗口的上一段时段重叠了");
                 return false;
             }
         }
@@ -2382,14 +2624,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     std::stable_sort(chart.clocks[0].moves.begin(), chart.clocks[0].moves.end(), byStart);
     std::stable_sort(chart.clocks[0].sizes.begin(), chart.clocks[0].sizes.end(), byStart);
     for (size_t i = 1; i < chart.clocks[0].moves.size(); ++i) {
-        if (chart.clocks[0].moves[i].startMs < chart.clocks[0].moves[i - 1].endMs) {
-            error = AtLine(chart.clocks[0].moves[i].line, L"movePosition 的时间段和前一段重叠了");
+        if (TrackClash(chart.clocks[0].moves, i)) {
+            error = AtLine(chart.clocks[0].moves[i].line,
+                           L"movePosition 和同一个窗口的上一段时段重叠了");
             return false;
         }
     }
     for (size_t i = 1; i < chart.clocks[0].sizes.size(); ++i) {
-        if (chart.clocks[0].sizes[i].startMs < chart.clocks[0].sizes[i - 1].endMs) {
-            error = AtLine(chart.clocks[0].sizes[i].line, L"controlSize 的时间段和前一段重叠了");
+        if (TrackClash(chart.clocks[0].sizes, i)) {
+            error = AtLine(chart.clocks[0].sizes[i].line,
+                           L"controlSize 和同一个窗口的上一段时段重叠了");
             return false;
         }
     }
@@ -2504,8 +2748,22 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
     return true;
 }
 
-ChartSample SampleChart(const Chart& chart, double tMs) {
+ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
     ChartSample out{};
+
+    // Statements speak only for the windows they target; an empty list means
+    // the main window (index 0).
+    const auto TargetsWindow = [windowIndex](const std::vector<int>& ws) {
+        if (ws.empty()) {
+            return windowIndex == 0;
+        }
+        for (const int w : ws) {
+            if (w == windowIndex) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     // Clocks are applied from the lowest priority up, so a higher priority clock
     // overwrites whatever the lower ones produced. Equal priorities keep the
@@ -2550,7 +2808,11 @@ ChartSample SampleChart(const Chart& chart, double tMs) {
 
         // Position: inside a segment follow the Bezier curve, otherwise hold the
         // last point that was reached.
+        bool wrotePosition = false;
         for (const MoveSegment& m : c.moves) {
+            if (!TargetsWindow(m.windows)) {
+                continue;
+            }
             const Group* g = (m.group != 0) ? chart.FindGroup(m.group) : nullptr;
             double lt = local;
             if (g) {
@@ -2558,6 +2820,7 @@ ChartSample SampleChart(const Chart& chart, double tMs) {
                     continue;   // the group has not begun
                 }
                 out.hasPosition = true;
+                wrotePosition = true;
                 if (tMs >= g->endMs) {
                     out.center = m.points.back();
                     continue;
@@ -2568,6 +2831,7 @@ ChartSample SampleChart(const Chart& chart, double tMs) {
                     break;
                 }
                 out.hasPosition = true;
+                wrotePosition = true;
                 if (local >= m.endMs) {
                     out.center = m.points.back();
                     continue;
@@ -2587,12 +2851,16 @@ ChartSample SampleChart(const Chart& chart, double tMs) {
             double x = 0.0;
             double y = 0.0;
             EvaluateBezier(m.points, u, x, y);
+            wrotePosition = true;
             out.center.x = static_cast<LONG>(std::llround(x));
             out.center.y = static_cast<LONG>(std::llround(y));
         }
 
         // Size: linear between the two declared sizes, held afterwards.
         for (const SizeSegment& s : c.sizes) {
+            if (!TargetsWindow(s.windows)) {
+                continue;
+            }
             const Group* g = (s.group != 0) ? chart.FindGroup(s.group) : nullptr;
             double lt = local;
             if (g) {
@@ -2631,7 +2899,10 @@ ChartSample SampleChart(const Chart& chart, double tMs) {
                 static_cast<double>(s.from.cy) +
                 (static_cast<double>(s.to.cy) - s.from.cy) * u));
         }
-        if (out.hasPosition) {
+        // Mirror this clock's centre into the per-axis fields only when this clock
+        // actually produced a position; a later clock that only tweaks bpm must not
+        // wipe what an animateParameter track put into x / y.
+        if (wrotePosition) {
             out.hasX = true;
             out.hasY = true;
             out.x = static_cast<double>(out.center.x);
@@ -2641,8 +2912,8 @@ ChartSample SampleChart(const Chart& chart, double tMs) {
         // animateParameter tracks override the property they animate, but only
         // while they are running; outside their span move/size speak again.
         for (const WindowParamSegment& p : c.winParams) {
-            if (p.window != 0) {
-                continue;   // playback still drives the single bound window
+            if (p.window != windowIndex) {
+                continue;
             }
             const Group* pg = (p.group != 0) ? chart.FindGroup(p.group) : nullptr;
             double lt = local;

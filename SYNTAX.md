@@ -94,37 +94,44 @@ controlState(0, 400,
 
 ## 4.2 通用参数动画：`animateParameter`
 
-前面的语句各管一件事（`movePosition` 管位置、`controlSize` 管尺寸、`adjustClock` 管 bpm）。`animateParameter` 把它们统一成一个入口：**给定时间区间、一个参数、初末值**，让这个参数在区间内线性变化。
+一个入口管所有可动的参数：**时间区间 + 操控对象 + 参数名 + 初末值**。
 
 ```
-animateParameter(0, 800, x: (0.20, 0.80))                       # 只动 x
-animateParameter(800, 1600, y: (0.20, 0.70))                    # 只动 y
-animateParameter(0, 2000, window: (2), width: (0.25, 0.10))     # 2 号窗口的宽度
-animateParameter(0, 2000, window: (1, 3), height: (0.20, 0.30))
-animateParameter(0, 2000, clock: 2, bpm: (120, 300))            # 2 号计时器的 bpm
+animateParameter(0, 800, object: window(0), parameter: x, value: (0.20, 0.80))
+animateParameter(800, 1600, object: window(0), parameter: y, value: (0.20, 0.70))
+animateParameter(0, 2000, object: window(2), parameter: width, value: (0.25, 0.10))
+animateParameter(0, 2000, object: window(1, 3), parameter: height, value: (0.20, 0.30))
+animateParameter(0, 2000, object: clock(2), parameter: bpm, value: (120, 300))
 ```
 
-| 参数 | 别名 | 说明 |
+| 键 | 别名 | 说明 |
 | --- | --- | --- |
 | 第 1、2 个位置参数 | — | 时间区间 `t1, t2`，`t2 > t1`，相对所在计时器 |
-| `window` | `windows` / `win` | 目标窗口编号列表，`0` 是默认窗口；不写就用行首 `<window=(…)>`，再没有就是 `0` |
-| `clock` | `c` / `timer` / `t` | 目标计时器编号（只用来改 `bpm`） |
-| `x` | `left` | 窗口中心的 x（按 `CoordUnits`），值写成 `(初值, 末值)` |
-| `y` | `top` | 窗口中心的 y |
-| `width` | `w` | 窗口宽度，`(初值, 末值)` 都要大于 0 |
-| `height` | `h` | 窗口高度 |
-| `bpm` | `speed` | 计时器的 bpm，`(初值, 末值)` 都要在 0~1000 之间 |
+| `object` | `obj` | **操控对象**：`window(N)`（也可以 `window(1, 2)` 一次给多个）或 `clock(N)`，二选一 |
+| `parameter` | `param` / `prop` | **被控参数**：`x` / `y` / `width` / `height` / `bpm`（别名 `left` / `top` / `w` / `h` / `speed`） |
+| `value` | — | 初末值 `(初值, 末值)`；也可以拆成 `from: a, to: b` |
 
 规则：
 
-- `window` 和 `clock` **只能二选一**；两个都不写时按「行首标记 → 默认窗口 0」处理
-- 一条语句里可以同时给多个参数（例如 `x: (…)` 加 `y: (…)`），它们共享同一个时间区间
-- **x 和 y 是各自独立的**：只写 `x` 时 y 保持窗口当前位置，只写 `y` 时 x 保持不变
-- 参数只在区间内生效，区间之外「不说话」——窗口停在那儿，交给别的语句（`movePosition` 等）接管
-- 指向计时器时只能改 `bpm`，而且要写在顶层（不能挂在 `<clock=N>` 里）；主计时器 `clock=0` 的 bpm 是基准，不能改
-- 指向窗口时可以带 `=<group:N>`：这个参数动画作为操作组成员，和其他成员共用组的时间轴与缓动
+- `object: window(N)` 的 `N` 是 `addWindow` 声明的编号；**主窗口就是 0 号**，同样要先声明初始状态
+- `object: clock(N)` 只能配 `parameter: bpm`，并且要写在顶层（不能挂在 `<clock=N>` 里）；主计时器 0 是基准，不能改
+- 窗口参数里 `x` / `y` 是**窗口中心**（按 `CoordUnits`），`width` / `height` 是尺寸，都要大于 0
+- **x 和 y 各自独立**：只动 x 时 y 保持窗口当前位置，只动 y 时 x 保持不变
+- 参数只在区间内生效，区间外「不说话」——窗口停在那儿，交给别的语句（`movePosition` 等）接管
+- 可以带 `=<group:N>`：这个参数动画作为操作组成员，和其他成员共用组的时间轴与缓动
 - 同一个窗口的同一个参数，在同一计时器里**不能有重叠的区间**（会报错并指出行号）
-- 播放层目前只驱动绑定的那一个窗口，所以其它窗口（例如 `window: (2)`）的参数动画只是被记录下来，等窗口绑定功能接上才会真正动
+- 采样按窗口分开进行：每条语句只对 `window=(…)` 里点到的窗口说话，所以不同窗口可以有各自的时间轴
+- 播放层目前只驱动 0 号窗口，`window(2)` 之类的动作只被记录下来，等窗口绑定接上才真正动
+
+**简写**（`object` / `parameter` 都省略时，用参数名直接带初末值）：
+
+```
+animateParameter(0, 500, x: (0.2, 0.8))                      等价于 window(0) 的 x
+animateParameter(0, 500, window: (2), width: (0.2, 0.6))      旧写法，仍然支持
+animateParameter(0, 500, clock: 2, bpm: (120, 360))          旧写法，仍然支持
+```
+
+简写里的 `window` / `clock` 与 `object` 不能混用；`parameter: x` 与 `x: (…)` 也不能混用（两者同时出现会报错）。
 
 ---
 
@@ -138,13 +145,14 @@ addWindow(index: 2, x: 0.55, y: 0.60, width: 0.20, height: 0.15, layer: 1.0)
 addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 ```
 
-- `index` 取 0~255，谱面内唯一；`0` 是默认窗口（不声明也能用，所有没写 `window` 的语句都打给它）
+- `index` 取 0~255，谱面内唯一
+- **`0` 号就是 `Target:` 那个主窗口**，它被当成一条普通的 `addWindow`：写 `addWindow(index: 0, …)` 就表态了它的初始位置/尺寸/图层，播放开始时窗口会先被摆到这个状态；不写则沿用窗口当前的状态（但用 `animateParameter` 驱动它时必须写）
 - `x` / `y` 是初始左上角（按 `CoordUnits` 解释，百分比就是虚拟桌面的 0~1）
 - `width` / `height` 是初始尺寸（同样按 `CoordUnits`），必须大于 0
 - `layer` **必须写**，是浮点数，相当于 z 轴：**layer 大的画在上面；layer 相同的，index 小的在上面**
 - `layer` 可以负数、可以小数（例如 `1.5` 插在 1 和 2 之间）
 - 目前 `addWindow` 只做声明＋登记：窗口怎么和真实窗口绑定，后面再加
-- 给 `index: 0` 声明一次也可以，用来给默认窗口补初值/图层；不声明就当作「就是那个 `Target:` 窗口」
+- 给 `index: 0` 声明一次也可以，用来给主窗口定初值/图层；不声明就当作「本来就是那个 `Target:` 窗口」
 - 不能挂在 `<clock=N>` / `<window=(…)>` 上，也不能带 `=<group:N>`
 - 同一个 `index` 声明两次会报错，并指出前一次的行号
 
@@ -177,7 +185,7 @@ controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       # 什么都不写 → 默认窗口
 
 - 尖括号里用逗号分隔多个键，键名和值之间用 `=` 或 `:` 都行；
   目前只认两个键：`clock`（别名 `c` / `timer` / `t`）和 `window`（别名 `windows` / `win` / `w`）
-- `window=(…)` 里写 `index`，逗号分隔；每一项是 0~255 的整数，`0` 不用 `addWindow` 声明，其余必须声明过
+- `window=(…)` 里写 `index`，逗号分隔；每一项是 0~255 的整数，`0` 是主窗口，其余必须声明过（0 号被 `animateParameter` 直接点名时要先声明它的初始状态）
 - **作用域只到「下一条语句」或「下一个块」**：单条语句写法管下一行语句，`<…>{` 写法管到配对的 `}`
 - 优先级：语句自己那行的标记 > 所在块的标记 > 更外层块的标记 > 默认窗口 `0`
 - **不给 `window` 就等于对 `index` 为 `0` 的默认窗口操作**
@@ -366,7 +374,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 
 | 情况 | 结果 |
 | --- | --- |
-| 同一轨道（位置/尺寸）时间段重叠 | 报错，指出前一段的行号 |
+| 同一轨道（位置/尺寸）时间段重叠，且打给了**同一个窗口** | 报错，指出前一段的行号；不同窗口同时各动各的没问题 |
 | `controlSize` 参数不是 6 个 | 报错 |
 | 括号没闭合 | 报错，指出从哪行开始 |
 | `t2 <= t1` | 报错 |
@@ -399,6 +407,12 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
 | `addWindow` 带 `=<group:N>` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
 | `animateParameter` 的 `window` 与 `clock` 同时出现 | 报错："只能二选一" |
+| `animateParameter` 的 `object` 与 `window` / `clock` 混写 | 报错："只能写一种" |
+| `animateParameter` 的 `object` 不是 `window(…)` / `clock(…)` | 报错 |
+| `animateParameter` 的 `parameter` 不是 x / y / width / height / bpm | 报错"不认识" |
+| `animateParameter` 的 `parameter` 与 `x: (…)` 之类混写 | 报错"只能写一种" |
+| `animateParameter` 用 `parameter: x` 却漏了 `value: (from, to)` | 报错"要给初末值" |
+| `animateParameter` 驱动 0 号窗口但没写 `addWindow(index: 0, …)` | 报错，提示主窗口缺初始状态 |
 | `animateParameter` 指向窗口却写了 `bpm` | 报错 |
 | `animateParameter` 的 `bpm` 写成非数字/越界/改主计时器 | 报错 |
 | `animateParameter` 的值不是恰好两个数 | 报错："要写成 (初值, 末值) 两个数" |

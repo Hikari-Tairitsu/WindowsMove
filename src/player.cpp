@@ -81,6 +81,22 @@ bool WindowPlayer::Start(HWND target, const Chart* chart, double speedScale) {
     loop_ = chart->loop;
     curW_ = static_cast<int>(wr.right - wr.left);
     curH_ = static_cast<int>(wr.bottom - wr.top);
+
+    // The target window is window 0 and is declared like any other window.
+    // When the chart states its initial state, snap the window there before
+    // the first frame, so charts start from a known geometry.
+    if (const ChartWindow* w0 = chart->FindWindow(0)) {
+        const int w = static_cast<int>(std::lround(w0->width));
+        const int h = static_cast<int>(std::lround(w0->height));
+        if (w > 0 && h > 0 && (w0->x != wr.left || w0->y != wr.top ||
+                               w != static_cast<int>(wr.right - wr.left) ||
+                               h != static_cast<int>(wr.bottom - wr.top))) {
+            SetWindowPos(target, nullptr, w0->x, w0->y, w, h,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            curW_ = w;
+            curH_ = h;
+        }
+    }
     hasApplied_ = false;
     startTick_ = PerfNow();
 

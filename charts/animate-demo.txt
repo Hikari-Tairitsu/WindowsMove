@@ -5,17 +5,20 @@ CoordUnits:percent
 Duration:2000
 Loop:off
 
+// 主窗口就是 index 0，它是一个普通 addWindow，只是不必起标题——初始状态照样要写
+addWindow(index: 0, x: 0.05, y: 0.075, width: 0.30, height: 0.25, layer: 0)
 addWindow(index: 2, x: 0.55, y: 0.15, width: 0.25, height: 0.20, layer: 1)
 
 // 1) 只动 x：没有写 y，y 就保持窗口当前的位置
-animateParameter(0, 800, x: (0.20, 0.80))
+animateParameter(0, 800, object: window(0), parameter: x, value: (0.20, 0.80))
 
 // 2) 只动 y：x 同理保持不变
-animateParameter(800, 1600, y: (0.20, 0.70))
+animateParameter(800, 1600, object: window(0), parameter: y, value: (0.20, 0.70))
 
-// 3) 宽高也能单独动，顺手指定 2 号窗口（播放层目前只驱动绑定的那个窗口）
-animateParameter(0, 2000, window: (2), width: (0.25, 0.10), height: (0.20, 0.30))
+// 3) 宽高也能单独动，顺手指定 2 号窗口（播放层目前只驱动 0 号）
+animateParameter(0, 2000, object: window(2), parameter: width, value: (0.25, 0.10))
+animateParameter(0, 2000, object: window(2), parameter: height, value: (0.20, 0.30))
 
 // 4) 子计时器的 bpm 也用同一个函数改
 addClock(number: 2, bpm: 120)
-animateParameter(0, 2000, clock: 2, bpm: (120, 300))
+animateParameter(0, 2000, object: clock(2), parameter: bpm, value: (120, 300))

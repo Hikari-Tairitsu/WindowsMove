@@ -1,0 +1,69 @@
+// showcase-15s：15 秒语法总览
+// 依次演示：addWindow（含 0 号主窗口）、计时器 + priority、操作组与 tangent 缓动、
+// controlState、movePosition（贝塞尔抛物线）、controlSize、animateParameter（单轴 / 宽高 / bpm）、
+// <window=(…)> 作用域与块嵌套
+Target:无标题 - 记事本
+Units:ms
+CoordUnits:percent
+Duration:15000
+Loop:off
+
+// ---- 窗口：主窗口是 0 号，同样要声明初始状态（x/y 是左上角，其它语句的 x/y 是中心） ----
+addWindow(index: 0, x: 0.075, y: 0.06, width: 0.25, height: 0.20, layer: 0)
+addWindow(index: 1, x: 0.70, y: 0.12, width: 0.18, height: 0.18, layer: 2)
+addWindow(index: 2, x: 0.70, y: 0.66, width: 0.18, height: 0.18, layer: 1)
+
+// ---- 计时器：2 号晚 2 秒出生、priority 2；3 号 priority -1，说话比主计时器小声 ----
+addClock(number: 2, start: 2000, duration: 13500, bpm: 140, priority: 2)
+addClock(number: 3, start: 0, duration: 5000, bpm: 90, priority: -1)
+
+// 0–2000 主窗口一句同时改位置和尺寸，挂到组 1，用 sine 缓动
+controlState(0, 2000, position: (0.20, 0.20, 0.50, 0.45), size: (0.25, 0.20, 0.40, 0.35)) =<group:1>
+tangent(group: 1, mod: sineOut)
+
+// 2000–4000 平抛：二次贝塞尔控制点取「起终点水平中点、起点高度」就是精确抛物线
+movePosition(2000, 4000, 0.50, 0.45, 0.50, 0.20, 0.85, 0.80)
+
+// 4000–4300 摔扁（quadIn 砸下去），4300–5200 用 elasticOut 弹回来
+controlSize(4000, 4300, 0.40, 0.35, 0.40, 0.08) =<group:2>
+tangent(group: 2, mod: quadIn)
+controlSize(4300, 5200, 0.40, 0.08, 0.40, 0.35) =<group:3>
+tangent(group: 3, mod: elasticOut)
+
+// ---- 2 号窗口：0–5000 两条计时器都在动它，priority 高的（主计时器 0 > 3 号）说话 ----
+<clock=3, window=(2)>{
+movePosition(0, 5000, 0.79, 0.75, 0.79, 0.95)
+}
+
+<clock=0, window=(2)>{
+movePosition(0, 5000, 0.79, 0.75, 0.79, 0.60)
+}
+
+// 5000–7000 只动尺寸：宽度和高度各走各的（animateParameter 单参数）
+animateParameter(5000, 7000, object: window(2), parameter: width, value: (0.18, 0.30))
+animateParameter(5000, 7000, object: window(2), parameter: height, value: (0.18, 0.10))
+
+// 3000–6000 1 号窗口往下掉，组 4 用 bounceOut 砸出弹跳感
+<window=(1)>
+movePosition(3000, 6000, 0.79, 0.21, 0.79, 0.68) =<group:4>
+tangent(group: 4, mod: bounceOut)
+
+// ---- 7000–9000 作用域嵌套：外层打 1 号，内层只打 2 号（clock 继承 0） ----
+<window=(1)>{
+movePosition(7000, 9000, 0.79, 0.68, 0.60, 0.45)
+<window=(2)>{
+controlSize(7000, 9000, 0.30, 0.10, 0.15, 0.15) =<group:5>
+}
+}
+
+// ---- 9000 之后回到主窗口：x / y 分两段单独走，互不干扰 ----
+// 参数只在区间内说话，所以区间尾部正好由 13000 的 controlState 接手，不会跳回旧位置
+animateParameter(9000, 13000, object: window(0), parameter: x, value: (0.85, 0.35))
+animateParameter(10500, 13000, object: window(0), parameter: y, value: (0.80, 0.30))
+
+// 11 秒开始把 2 号计时器的 bpm 从 140 推到 300
+animateParameter(11000, 13000, object: clock(2), parameter: bpm, value: (140, 300))
+
+// ---- 13000–15000 收尾：组区间写在尖括号里，backOut 可以过冲 ----
+controlState(13000, 15000, position: (0.35, 0.30, 0.50, 0.45), size: (0.40, 0.35, 0.30, 0.25)) =<group:6, 13000, 15000>
+tangent(group: 6, mod: backOut)

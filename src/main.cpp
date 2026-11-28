@@ -1009,11 +1009,12 @@ int RunSelfTest() {
         {
             const wchar_t* animChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"animateParameter(0, 500, x: (0.2, 0.8))\n"
+                L"addWindow(index: 0, x: 0.2, y: 0.2, width: 0.2, height: 0.2, layer: 0)\n"
                 L"addWindow(index: 2, x: 0.5, y: 0.5, width: 0.2, height: 0.2, layer: 1)\n"
+                L"animateParameter(0, 500, object: window(0), parameter: x, value: (0.2, 0.8))\n"
                 L"animateParameter(500, 1000, window: (2), width: (0.2, 0.6))\n"
                 L"addClock(number: 2, bpm: 120)\n"
-                L"animateParameter(0, 1000, clock: 2, bpm: (120, 360))\n";
+                L"animateParameter(0, 1000, object: clock(2), parameter: bpm, value: (120, 360))\n";
             wmove::Chart ac;
             if (!wmove::ParseChartText(animChart, ac, error)) {
                 printf("[FAIL] animateParameter chart: ");
@@ -1028,7 +1029,8 @@ int RunSelfTest() {
                 const bool okHold = !after.hasX && !after.hasY;
                 const bool okParam = ac.ParamAnimCount() == 2 && ac.clocks[1].params.size() == 1 &&
                                      ac.clocks[1].params[0].from == 120.0 &&
-                                     ac.clocks[1].params[0].to == 360.0;
+                                     ac.clocks[1].params[0].to == 360.0 &&
+                                     ac.FindWindow(0) != nullptr;
                 if (!okX || !okHold || !okParam) {
                     printf("[FAIL] animateParameter: x=%.0f hasX=%d hasY=%d params=%zu\n", mid.x,
                            mid.hasX ? 1 : 0, mid.hasY ? 1 : 0, ac.ParamAnimCount());
@@ -1046,16 +1048,33 @@ int RunSelfTest() {
               L"两个数", "animateParameter arity" },
             { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, window: (9), x: (0, 1))\n",
               L"还没有用 addWindow 声明", "animateParameter undeclared window" },
+            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, x: (0, 1))\n",
+              L"0 号窗口（主窗口）", "animateParameter undeclared main window" },
             { L"Units:ms\nDuration:1000\naddClock(number: 2)\n"
-              L"animateParameter(0, 500, clock: 0, bpm: (120, 240))\n",
+              L"animateParameter(0, 500, object: clock(0), parameter: bpm, value: (120, 240))\n",
               L"主计时器", "animateParameter master bpm" },
             { L"Units:ms\nDuration:1000\naddWindow(index: 2, x: 0, y: 0, width: 10, height: 10, "
               L"layer: 1)\nanimateParameter(0, 500, window: (2), clock: 2, x: (0, 1))\n",
               L"只能二选一", "animateParameter both targets" },
-            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, window: (0), bpm: (120, 240))\n",
+            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\nanimateParameter(0, 500, object: window(0), parameter: bpm, "
+              L"value: (120, 240))\n",
               L"指向窗口时不支持 bpm", "animateParameter bpm on window" },
-            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, x: (0, 1))\n"
-              L"animateParameter(200, 700, x: (1, 2))\n",
+            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\nanimateParameter(0, 500, object: window(0), parameter: rotation, "
+              L"value: (0, 90))\n",
+              L"不认识", "animateParameter unknown parameter" },
+            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\nanimateParameter(0, 500, object: window(0), window: (0), "
+              L"parameter: x, value: (0, 1))\n",
+              L"只能写一种", "animateParameter object plus window" },
+            { L"Units:ms\nDuration:1000\naddClock(number: 2)\nanimateParameter(0, 500, "
+              L"object: clock(2), parameter: bpm)\n",
+              L"要给初末值", "animateParameter clock without values" },
+            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\nanimateParameter(0, 500, object: window(0), parameter: x, "
+              L"value: (0, 1))\nanimateParameter(200, 700, object: window(0), parameter: x, "
+              L"value: (1, 2))\n",
               L"时段重叠了", "animateParameter overlap" },
             { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, rotation: (0, 90))\n",
               L"不支持参数", "animateParameter unknown key" },

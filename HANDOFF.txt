@@ -21,7 +21,7 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
 --------------------------------------------------------
 * Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
 * Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
-* 自测：--selftest 全部 [PASS]（0 failure），共 63 条 [OK]
+* 自测：--selftest 全部 [PASS]（0 failure），共 67 条 [OK]
 * 谱面校验：--check charts\ 下全部示例均通过（含 window-scope-demo.txt）
 * README.md 已精简为"项目定位 + 编译运行 + 最小谱面 + 文档索引"，并加了一节
   灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
@@ -77,6 +77,34 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
     和每段 animateParameter 明细（含 win= / 参数名 / from -> to / group）
   · 播放层目前只驱动绑定的那个窗口，window:2 之类的参数动画只记录、不实际生效
   · 自测 1 正（x 单轴 250 ms = 960，500 ms 停）+ 7 条报错；示例 charts\animate-demo.txt
+* 改写 animateParameter 的寻址方式（2026-11-28 第二轮）：
+  animateParameter(t1, t2, object: window(0), parameter: x, value: (0.2, 0.8))
+  · object 支持 window(N) / window(1,2) / clock(N)；parameter 支持 x/y/width/height/bpm
+  · value: (from, to) 给初末值，也可以拆成 from: a, to: b；三者都省略时退回简写
+    x: (…) / window: (…) + x: (…) / clock: N + bpm: (…)（旧写法继续可用）
+  · object 与 window/clock 混写报错；parameter 与同名之外的属性键混写报错
+* 主窗口 = 0 号窗口（2026-11-28 第二轮）：
+  · 0 号现在按普通 addWindow 对待，初始状态写
+    addWindow(index: 0, x: 0.05, y: 0.075, width: 0.30, height: 0.25, layer: 0)
+  · addWindow 的 x/y 是左上角，animateParameter 的 x/y 是窗口中心，写 0 号初值时
+    记得把中心值减半个宽高
+  · WindowPlayer::Start 会把窗口先摆到 0 号声明的状态（尺寸也一起），再播第一帧；
+    不声明 0 号则沿用窗口当前状态
+  · 用 animateParameter 打 0 号却没声明 → 报错提示补 addWindow(index: 0, …)
+  · 自测 67 条全 PASS，新增窗口 0 相关正/负用例（object 写错、parameter 不认识、
+    object 与 window 混写、clock 缺 value、0 号未声明）
+* 多窗口语义修正 + 15 秒总览谱面（2026-11-28 第三轮）：
+  · 轨道重叠检查改为「按窗口」判断：同一个计时器里，不同窗口同时各动各的不再报
+    「时间段重叠」；同一窗口仍报错。TrackClash 用 windows 集合求交（空 = 0 号）
+  · SampleChart 新增 windowIndex 参数（默认 0）：每条 move/size/param 语句只对
+    自己点名的窗口说话，因此每个窗口有独立时间轴；--check 的时间表看的是 0 号
+  · 修掉一个真 bug：每个时钟体末尾都会把 center 同步进 x/y，导致后面只改 bpm 的
+    时钟把 animateParameter 写好的 x/y 覆盖回旧中心。现在用 wrotePosition 标记，
+    只有本时钟真的产出位置时才同步
+  · 新增 charts\showcase-15s.txt：15 秒把现有一整套语法串起来（addWindow 0 号、
+    priority、组 + tangent、controlState、抛物线、宽高、单轴 x/y、clock bpm、
+    作用域嵌套、组区间过冲）
+  · 新增 charts\README.md：所有示例的时长与用途表
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
@@ -160,9 +188,10 @@ Loop:     on | off
 Duration: 总时长
 
 -- 动作 --
-animateParameter(t1, t2, x: (from, to) / y: … / width: … / height: …)
-                    通用参数动画；window: (…) 指定窗口，clock: N + bpm: (…) 改 bpm
-                    一次可给多个参数，x/y 各自独立，只在区间内生效
+animateParameter(t1, t2, object: window(0), parameter: x, value: (from, to))
+                    通用参数动画：object 是 window(N) 或 clock(N)，parameter 是
+                    x/y/width/height/bpm，value 是初末值；x/y 各自独立，只在区间内生效
+                    简写仍是 x: (from, to) / window: (…) / clock: N + bpm: (…)
 movePosition(t1, t2, x0, y0, x1, y1 [, cx, cy ...])   通用贝塞尔，点数>=2，多点可贴曲线
 controlSize(t1, t2, w0, h0, w1, h1)                  尺寸，起点/终点各一组，宽高必须成对
 controlState(t1, t2, position: (x0,y0,x1,y1[,..]), size: (w0,h0,w1,h1))
@@ -238,7 +267,7 @@ groups 一行：组号(成员数,切线名, 组区间)。
 
 
 --------------------------------------------------------
-六、自测覆盖（--selftest，63 条）
+六、自测覆盖（--selftest，67 条）
 --------------------------------------------------------
 线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
 超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
@@ -318,7 +347,8 @@ WindowsMove\
                                第二句只改尺寸（600-1000 ms，cubic-out）
     window-demo.txt             addWindow 示例：三个窗口、layer 0/0/1.5
 window-scope-demo.txt       <clock=N, window=(…)> 示例：单条 / 块级 / 嵌套 / 默认 0
-animate-demo.txt            animateParameter 示例：x / y 单轴、宽高、计时器 bpm
+animate-demo.txt            animateParameter 示例：object/parameter/value 写法、x / y 单轴、宽高、计时器 bpm
+showcase-15s.txt            15 秒语法总览：窗口 / 计时器 priority / 组 / 缓动 / 参数动画 / 作用域嵌套
 clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、负优先级被盖住
 
 
