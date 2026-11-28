@@ -105,11 +105,39 @@ addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 - `index` 取 1~255，谱面内唯一；后面所有动作都靠它指认窗口
 - `x` / `y` 是初始左上角（按 `CoordUnits` 解释，百分比就是虚拟桌面的 0~1）
 - `width` / `height` 是初始尺寸（同样按 `CoordUnits`），必须大于 0
-- `layer` **必须写**，是浮点数，相当于 z 轴：**layer 大的画在上面；layer 相同的，index 大的在上面**
+- `layer` **必须写**，是浮点数，相当于 z 轴：**layer 大的画在上面；layer 相同的，index 小的在上面**
 - `layer` 可以负数、可以小数（例如 `1.5` 插在 1 和 2 之间）
-- 目前 `addWindow` 只做声明＋登记：窗口怎么和真实窗口绑定、动作怎么指定窗口，后面再加
-- 不能挂在 `<clock=N>` 上，也不能带 `=<group:N>`
+- 目前 `addWindow` 只做声明＋登记：窗口怎么和真实窗口绑定，后面再加
+- 不能挂在 `<clock=N>` / `<window=(…)>` 上，也不能带 `=<group:N>`
 - 同一个 `index` 声明两次会报错，并指出前一次的行号
+
+---
+
+## 5.1 动作打向哪些窗口：`<clock=N, window=(A, B, …)>`
+
+`<clock=N>` 原本只管计时器。现在尖括号里可以再加一个 `window=(…)`，表示「接下来的操作针对这些窗口」：
+
+```
+<clock=0, window=(1, 2)>
+movePosition(0, 2000, 0.1, 0.1, 0.5, 0.5)     # 1 号和 2 号窗口一起动
+
+<window=(2)>{                                 # 只写 window 也可以，时钟默认为 0
+movePosition(0, 1000, 0.2, 0.2, 0.6, 0.6)
+controlSize(0, 1000, 0.2, 0.2, 0.3, 0.3)
+}
+```
+
+规则：
+
+- 尖括号里用逗号分隔多个键，键名和值之间用 `=` 或 `:` 都行；
+  目前只认两个键：`clock`（别名 `c` / `timer` / `t`）和 `window`（别名 `windows` / `win` / `w`）
+- `window=(…)` 里写 `addWindow` 声明过的 `index`，逗号分隔；每一项必须是 1~255 的整数
+- **作用域只到「下一条语句」或「下一个块」**：单条语句写法管下一行语句，`<…>{` 写法管到配对的 `}`
+- 优先级：语句自己那行的标记 > 所在块的标记 > 什么都没有（空 = 不带窗口限定）
+- 块里允许再写一个标记去覆盖，例如块头是 `(1, 2)`，块内某行前写 `<window=(2)>` 就只打 2 号
+- 句法糖 `controlState` 展开出来的两条动作，共享同一个窗口列表
+- `addWindow` / `addClock` / `adjustClock` / `tangent` 这些声明类语句不能用 `<window=(…)>`，会报错
+- 编号必须是已经声明的窗口，否则报错并带行号
 
 ---
 
@@ -316,7 +344,11 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | 同一个 `index` 声明两次 | 报错，指出前一次的行号 |
 | `addWindow` 少了 `layer` | 报错："必须指定 layer" |
 | `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
-| `addWindow` 带 `=<group:N>` 或挂 `<clock=N>` | 报错 |
+| `addWindow` 带 `=<group:N>` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
+| `<window=(…)>` 写了没声明过的编号 | 报错，带行号 |
+| `<window=(…)>` 挂在 `addClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
+| 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window" |
+| `window=(…)` 列表为空 / 有不是 1~255 的项 | 报错 |
 
 ---
 

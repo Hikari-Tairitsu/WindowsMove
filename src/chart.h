@@ -69,6 +69,7 @@ struct MoveSegment {
     double            masterStartMs = 0.0;  // same span on the master clock
     double            masterEndMs = 0.0;
     int               group = 0;     // =<group:N> it belongs to, 0 = none
+    std::vector<int>  windows;  // <window=(A,B,…)> targets; empty = not specified
     std::vector<POINT> points;  // >= 2
 };
 
@@ -81,6 +82,7 @@ struct SizeSegment {
     double masterStartMs = 0.0;  // same span on the master clock
     double masterEndMs = 0.0;
     int    group = 0;       // =<group:N> it belongs to, 0 = none
+    std::vector<int> windows;   // <window=(A,B,…)> targets; empty = not specified
     SIZE   from{};
     SIZE   to{};
 };
@@ -117,7 +119,7 @@ struct Clock {
 // addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)
 // A window that the chart may drive, declared with its initial geometry and its
 // layer (a float z axis: bigger layer draws on top; equal layers are ordered by
-// index, bigger index on top). Units follow CoordUnits.
+// index, smaller index on top). Units follow CoordUnits.
 struct ChartWindow {
     int    index = 0;     // 1..255, unique within the chart
     size_t line = 0;

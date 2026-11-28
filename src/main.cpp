@@ -290,6 +290,12 @@ int RunCheck(const std::wstring& file) {
             if (m.group != 0) {
                 printf("  group=%d", m.group);
             }
+            if (!m.windows.empty()) {
+                printf("  win=");
+                for (size_t k = 0; k < m.windows.size(); ++k) {
+                    printf("%s%d", (k == 0) ? "" : ",", m.windows[k]);
+                }
+            }
             printf("\n");
         }
 
@@ -300,6 +306,12 @@ int RunCheck(const std::wstring& file) {
                    static_cast<long>(s.to.cx), static_cast<long>(s.to.cy));
             if (s.group != 0) {
                 printf("  group=%d", s.group);
+            }
+            if (!s.windows.empty()) {
+                printf("  win=");
+                for (size_t k = 0; k < s.windows.size(); ++k) {
+                    printf("%s%d", (k == 0) ? "" : ",", s.windows[k]);
+                }
             }
             printf("\n");
         }
@@ -857,6 +869,38 @@ int RunSelfTest() {
             }
         }
 
+        // 10) <clock=N, window=(A,B)> scopes the next statement / block.
+        {
+            const wchar_t* scopeChart =
+                L"Units:ms\nDuration:1000\n"
+                L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"addWindow(index: 2, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"<clock=0, window=(1, 2)>\n"
+                L"movePosition(0, 500, 100, 100, 200, 100)\n"
+                L"<window=(2)>{\n"
+                L"movePosition(500, 1000, 100, 100, 300, 100)\n"
+                L"controlSize(500, 1000, 100, 100, 200, 200)\n"
+                L"}\n";
+            wmove::Chart tc;
+            if (!wmove::ParseChartText(scopeChart, tc, error)) {
+                printf("[FAIL] window scope chart: ");
+                PrintW(error);
+                printf("\n");
+                ++failures;
+            } else if (tc.MoveCount() != 2 || tc.SizeCount() != 1 ||
+                       tc.clocks[0].moves[0].windows.size() != 2 ||
+                       tc.clocks[0].moves[0].windows[0] != 1 ||
+                       tc.clocks[0].moves[0].windows[1] != 2 ||
+                       tc.clocks[0].moves[1].windows.size() != 1 ||
+                       tc.clocks[0].moves[1].windows[0] != 2 ||
+                       tc.clocks[0].sizes[0].windows.size() != 1 ||
+                       tc.clocks[0].sizes[0].windows[0] != 2) {
+                fail("<clock=N, window=(...)> should tag the next statement and the block");
+            } else {
+                printf("[OK] window scope: statement gets (1,2), block members get (2)\n");
+            }
+        }
+
         struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const Bad bad[] = {
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
@@ -899,6 +943,20 @@ int RunSelfTest() {
               L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "
               L"title: notepad)\n",
               L"只接受 index", "addWindow unknown parameter" },
+            { L"Units:ms\nDuration:1000\n"
+              L"<clock=0, window=(9)>\n"
+              L"movePosition(0, 1000, 100, 500, 500, 500)\n",
+              L"还没有用 addWindow 声明", "window scope unknown index" },
+            { L"Units:ms\nDuration:1000\n"
+              L"<window=(1)>\n"
+              L"addClock(number: 1, start: 300)\n",
+              L"只能给排动作的语句用", "window scope on addClock" },
+            { L"Units:ms\nDuration:1000\n<clock=0, windows=(1, x)>\n"
+              L"movePosition(0, 1000, 100, 500, 500, 500)\n",
+              L"1 到 255", "window list non-numeric" },
+            { L"Units:ms\nDuration:1000\n<clock=0, layers=(1)>\n"
+              L"movePosition(0, 1000, 100, 500, 500, 500)\n",
+              L"只有 clock / window", "mark unknown key" },
         };
         for (const Bad& b : bad) {
             wmove::Chart bc;

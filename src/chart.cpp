@@ -269,27 +269,100 @@ bool IsClockStart(const std::wstring& text) {
 }
 
 // "<clock=2>" -> 2
-bool ParseClockMark(const std::wstring& inside, int& number, size_t line, std::wstring& error) {
+// "<clock=N>" or "<clock=N, window=(A,B,C)>": scopes the next statement (or the
+// next block) to a clock and to a set of addWindow indices.
+struct ClockMark {
+    int              clock = 0;
+    bool             hasClock = false;
+    std::vector<int> windows;     // as written; empty when the mark has none
+};
+
+// Splits "key=value" (also accepts "key: value"), at the first separator that
+// is not inside parentheses.
+bool SplitMarkPart(const std::wstring& part, std::wstring& name, std::wstring& value) {
+    int depth = 0;
+    for (size_t i = 0; i < part.size(); ++i) {
+        const wchar_t ch = part[i];
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if ((ch == L'=' || ch == L':') && depth == 0) {
+            name = Lower(part.substr(0, i));
+            Trim(name);
+            value = part.substr(i + 1);
+            Trim(value);
+            return !name.empty();
+        }
+    }
+    return false;
+}
+
+bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::wstring& error) {
     std::wstring t = inside;
     Trim(t);
-    std::wstring low = Lower(t);
-    size_t p = 0;
-    SkipSpaces(low, p);
-    if (low.size() < 5 || low.compare(0, 5, L"clock") != 0) {
-        error = AtLine(line, L"尖括号里要写 <clock=N>，N 是计时器编号");
+    if (t.empty()) {
+        error = AtLine(line, L"尖括号里要写 <clock=N> 或 <clock=N, window=(A,B,…)>");
         return false;
     }
-    p = 5;
-    SkipSpaces(low, p);
-    if (p >= low.size() || low[p] != L'=') {
-        error = AtLine(line, L"尖括号里要写 <clock=N>，N 是计时器编号");
-        return false;
+
+    for (const std::wstring& part : SplitArgs(t)) {
+        if (part.empty()) {
+            continue;
+        }
+        std::wstring name;
+        std::wstring value;
+        if (!SplitMarkPart(part, name, value)) {
+            error = AtLine(line, L"尖括号里要写 name=value，例如 <clock=1, window=(2,3)>");
+            return false;
+        }
+        if (name == L"clock" || name == L"c" || name == L"timer" || name == L"t") {
+            int number = 0;
+            if (!ParseInteger(value, number) || number < 0 || number > 64) {
+                error = AtLine(line, L"<clock=N> 的 N 要在 0 到 64 之间");
+                return false;
+            }
+            mark.clock = number;
+            mark.hasClock = true;
+        } else if (name == L"window" || name == L"windows" || name == L"win" || name == L"w") {
+            std::vector<std::wstring> items;
+            std::wstring list = value;
+            if (!list.empty() && list.front() == L'(') {
+                if (list.back() != L')') {
+                    error = AtLine(line, L"window=(…) 的括号没有闭合");
+                    return false;
+                }
+                items = SplitArgs(list.substr(1, list.size() - 2));
+            } else {
+                items.push_back(list);
+            }
+            std::vector<int> numbers;
+            for (const std::wstring& piece : items) {
+                if (piece.empty()) {
+                    continue;
+                }
+                int index = 0;
+                if (!ParseInteger(piece, index) || index < 1 || index > 255) {
+                    error = AtLine(line, L"window=(…) 里的每一项都要是 1 到 255 的整数");
+                    return false;
+                }
+                numbers.push_back(index);
+            }
+            if (numbers.empty()) {
+                error = AtLine(line, L"window=(…) 里至少要写一个窗口编号");
+                return false;
+            }
+            mark.windows = numbers;
+        } else {
+            error = AtLine(line, L"尖括号里不认识 “" + name + L"”，目前只有 clock / window");
+            return false;
+        }
     }
-    ++p;
-    std::wstring num = low.substr(p);
-    Trim(num);
-    if (!ParseInteger(num, number) || number < 0 || number > 64) {
-        error = AtLine(line, L"<clock=N> 的 N 要在 0 到 64 之间");
+
+    if (!mark.hasClock && mark.windows.empty()) {
+        error = AtLine(line, L"尖括号里要写 <clock=N> 或 <clock=N, window=(A,B,…)>");
         return false;
     }
     return true;
@@ -886,6 +959,7 @@ struct Call {
     int          clockNumber = 0;
     int          group = 0;     // =<group:N>, 0 = none
     GroupTag     tag;           // the full tag, including an optional group range
+    std::vector<int> windows;   // <clock=N, window=(…)> targets, may be empty
     std::wstring name;    // as written
     std::wstring args;
 };
@@ -955,11 +1029,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
     enum class ItemKind { Statement, Marker, OpenGroup, CloseGroup };
     struct Item {
-        ItemKind     kind = ItemKind::Statement;
-        size_t       line = 0;
-        int          clock = 0;
-        GroupTag     tag;           // =<group:N> written on this item
-        std::wstring text;
+        ItemKind         kind = ItemKind::Statement;
+        size_t           line = 0;
+        int              clock = 0;
+        std::vector<int> windows;   // <clock=N, window=(…)> targets, may be empty
+        GroupTag         tag;       // =<group:N> written on this item
+        std::wstring     text;
     };
 
     std::vector<Item> items;
@@ -972,7 +1047,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
 
         if (IsCloseBrace(t)) {
-            items.push_back(Item{ ItemKind::CloseGroup, line.number, 0,
+            items.push_back(Item{ ItemKind::CloseGroup, line.number, 0, {},
                                   hasTag ? tag : GroupTag{}, L"" });
             continue;
         }
@@ -986,48 +1061,53 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 error = AtLine(line.number, L"“<”没有对应的“>”");
                 return false;
             }
-            int number = 0;
-            if (!ParseClockMark(t.substr(1, gt - 1), number, line.number, error)) {
+            ClockMark mark;
+            if (!ParseMark(t.substr(1, gt - 1), mark, line.number, error)) {
                 return false;
             }
             std::wstring rest = t.substr(gt + 1);
             Trim(rest);
             if (rest.empty()) {
-                items.push_back(Item{ ItemKind::Marker, line.number, number, GroupTag{}, L"" });
+                items.push_back(Item{ ItemKind::Marker, line.number, mark.clock, mark.windows,
+                                      GroupTag{}, L"" });
             } else if (rest == L"{") {
                 if (hasTag) {
                     error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=<group:2>");
                     return false;
                 }
-                items.push_back(Item{ ItemKind::OpenGroup, line.number, number,
+                items.push_back(Item{ ItemKind::OpenGroup, line.number, mark.clock, mark.windows,
                                       GroupTag{}, L"" });
             } else if (IsCloseBrace(rest)) {
                 error = AtLine(line.number, L"<clock=N> 后面不要直接写“}”");
                 return false;
             } else {
-                items.push_back(Item{ ItemKind::Marker, line.number, number, GroupTag{}, L"" });
-                items.push_back(Item{ ItemKind::Statement, line.number, 0,
+                items.push_back(Item{ ItemKind::Marker, line.number, mark.clock, mark.windows,
+                                      GroupTag{}, L"" });
+                items.push_back(Item{ ItemKind::Statement, line.number, 0, {},
                                       hasTag ? tag : GroupTag{}, rest });
             }
             continue;
         }
-        items.push_back(Item{ ItemKind::Statement, line.number, 0,
+        items.push_back(Item{ ItemKind::Statement, line.number, 0, {},
                               hasTag ? tag : GroupTag{}, t });
     }
 
     std::vector<Call> calls;
 
     struct OpenBlock {
-        int    clock = 0;
-        size_t firstCall = 0;
+        int              clock = 0;
+        std::vector<int> windows;
+        size_t           firstCall = 0;
     };
     std::vector<OpenBlock> blocks;
-    int pending = -1;   // clock of the next single statement
+    int pending = -1;                    // clock of the next single statement
+    std::vector<int> pendingWindows;     // windows of the next single statement
 
     for (size_t i = 0; i < items.size(); ++i) {
         Item& item = items[i];
         if (item.kind == ItemKind::Marker) {
             pending = item.clock;
+            pendingWindows = item.windows;
             continue;
         }
         if (item.kind == ItemKind::OpenGroup) {
@@ -1035,7 +1115,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 error = AtLine(item.line, L"块不能嵌套，先写“}”关掉上一个");
                 return false;
             }
-            blocks.push_back(OpenBlock{ item.clock, calls.size() });
+            blocks.push_back(OpenBlock{ item.clock, item.windows, calls.size() });
             continue;
         }
         if (item.kind == ItemKind::CloseGroup) {
@@ -1058,7 +1138,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
 
         const int clockNumber = (pending >= 0) ? pending : (blocks.empty() ? 0 : blocks.back().clock);
+        std::vector<int> callWindows = pendingWindows;
+        if (callWindows.empty() && !blocks.empty()) {
+            callWindows = blocks.back().windows;
+        }
         pending = -1;
+        pendingWindows.clear();
 
         std::wstring statement = item.text;
         const size_t firstLine = item.line;
@@ -1078,9 +1163,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             statement += items[i].text;
         }
 
-        size_t open = statement.find(L'(');
+        std::size_t open = statement.find(L'(');
         if (open == std::wstring::npos) {
-            if (clockNumber != 0) {
+            if (clockNumber != 0 || !callWindows.empty()) {
                 error = AtLine(firstLine, L"指令（Key:Value）只能写在顶层，不能挂在 <clock=N> 上");
                 return false;
             }
@@ -1131,7 +1216,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (!args.empty() && args.back() == L')') {
             args.pop_back();
         }
-        calls.push_back(Call{ firstLine, clockNumber, item.tag.number, item.tag, rawName, args });
+        calls.push_back(Call{ firstLine, clockNumber, item.tag.number, item.tag, callWindows,
+                              rawName, args });
     }
 
     if (!blocks.empty()) {
@@ -1274,8 +1360,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (fn != L"addwindow" && fn != L"add_window" && fn != L"window") {
             continue;
         }
-        if (call.clockNumber != 0) {
-            error = AtLine(call.line, L"addWindow 只能写在顶层，不能挂在 <clock=N> 上");
+        if (call.clockNumber != 0 || !call.windows.empty()) {
+            error = AtLine(call.line, L"addWindow 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
             return false;
         }
         if (call.group != 0) {
@@ -1487,6 +1573,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (fn == L"addwindow" || fn == L"add_window" || fn == L"window") {
             continue;   // declarations were collected above
         }
+        if (!call.windows.empty() &&
+            (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
+             fn == L"adjustclock" || fn == L"adjust")) {
+            error = AtLine(call.line, L"<window=(…)> 只能给排动作的语句用（movePosition / "
+                                      L"controlSize / controlState），声明类语句不能用");
+            return false;
+        }
         if (fn == L"addclock" || fn == L"add_clock" || fn == L"add") {
             if (call.group != 0) {
                 error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
@@ -1562,6 +1655,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(call.line, L"<clock=" + std::to_wstring(call.clockNumber) +
                                           L"> 指向的计时器还没用 addClock 定义");
             return false;
+        }
+        for (const int index : call.windows) {
+            if (chart.FindWindow(index) == nullptr) {
+                error = AtLine(call.line, L"<window=(…)> 里的 " + std::to_wstring(index) +
+                                              L" 号窗口还没有用 addWindow 声明");
+                return false;
+            }
         }
 
         std::vector<std::wstring> parts = SplitArgs(call.args);
@@ -1664,6 +1764,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 MoveSegment seg{};
                 seg.line = call.line;
                 seg.group = call.group;
+            seg.windows = call.windows;
                 seg.startMs = startMs;
                 seg.endMs = endMs;
                 for (size_t k = 0; k + 1 < posNums.size(); k += 2) {
@@ -1682,6 +1783,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 SizeSegment seg{};
                 seg.line = call.line;
                 seg.group = call.group;
+            seg.windows = call.windows;
                 seg.startMs = startMs;
                 seg.endMs = endMs;
                 seg.from.cx = toW(sizeNums[0]);
@@ -1713,6 +1815,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             MoveSegment seg{};
             seg.line = call.line;
             seg.group = call.group;
+            seg.windows = call.windows;
             seg.startMs = v[0] * timeScale;
             seg.endMs = v[1] * timeScale;
             if (seg.endMs <= seg.startMs) {
@@ -1747,6 +1850,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             SizeSegment seg{};
             seg.line = call.line;
             seg.group = call.group;
+            seg.windows = call.windows;
             seg.startMs = v[0] * timeScale;
             seg.endMs = v[1] * timeScale;
             if (seg.endMs <= seg.startMs) {

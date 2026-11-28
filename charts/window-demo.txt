@@ -1,6 +1,6 @@
 // addWindow：声明谱面要驱动的窗口（编号 + 初始位置/尺寸 + 图层）
-// 图层是 z 轴：layer 大的在上，layer 相同的 index 大的在上
-// 目前只做声明与登记，具体绑定真实窗口、动作指定窗口后面再加
+// 图层是 z 轴：layer 大的在上，layer 相同的 index 小的在上
+// 目前只做声明与登记，具体绑定真实窗口后面再加
 Target:无标题 - 记事本
 Units:ms
 CoordUnits:percent

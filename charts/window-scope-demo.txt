@@ -1,0 +1,30 @@
+// <clock=N, window=(A, B)>：把接下来的动作打向指定的窗口
+// 作用域只到下一条语句或下一个块；layer 相同时 index 小的在上面
+Target:无标题 - 记事本
+Units:ms
+CoordUnits:percent
+Duration:2000
+Loop:off
+
+addWindow(index: 1, x: 0.08, y: 0.10, width: 0.28, height: 0.22, layer: 0)
+addWindow(index: 2, x: 0.58, y: 0.10, width: 0.28, height: 0.22, layer: 0)
+addWindow(index: 3, x: 0.34, y: 0.55, width: 0.30, height: 0.25, layer: 1.0)
+
+// 一条语句打给两个窗口
+<clock=0, window=(1, 2)>
+movePosition(0, 700, 0.08, 0.10, 0.30, 0.30)
+
+// 块级作用域：只写 window 也行，时钟默认 0
+<window=(3)>{
+movePosition(700, 1200, 0.34, 0.55, 0.50, 0.40)
+controlSize(700, 1200, 0.30, 0.25, 0.20, 0.20)
+}
+
+// 块内单条覆盖：这个块整体打给 1，块里第二行单独打给 3
+<window=(1)>{
+movePosition(1200, 1600, 0.30, 0.30, 0.12, 0.70)=<group:1, 1200, 1600>
+<window=(3)>
+controlSize(1600, 2000, 0.20, 0.20, 0.36, 0.30)
+}
+
+tangent(group: 1, mod: sine)
