@@ -217,6 +217,25 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
     翻倍。真机 trace：大窗 cx 摆幅 615..1383（半径 384 = 0.20 屏宽 ✓），
     x 峰值间隔从 ~4000ms 缩到 2365ms（变速生效）
   · SYNTAX.md 新增 6.4「转速交给计时器」；SYNTAX.pdf 重出（15 页）
+* 窗口层级真正落到桌面（2026-11-28，第八轮）：
+  · 之前 layer 只是解析、存着，播放时完全没执行 —— 所有窗口 z 序保持原样，
+    这就是「层级没实现」的根因
+  · player.h/.cpp：新增 StackOrder(chart, indices)（自底向上排序：
+    layer 升序，同层 index 降序 → 同层 index 小的在上面）与
+    WindowPlayer::ApplyZOrder(force)；WorldState 里缓存 zApplied_，顺序没变就
+    不重复 SetWindowPos
+  · 关键坑：SetWindowPos 的 hwndInsertAfter 是「插到这个窗口**下面**」，第一版
+    从下往上串链结果整条链反了（selftest 直接抓到 FAIL），改成从顶往下：
+    最上面的先 HWND_TOP，其余依次插到前一个后面（= 前一个的下方）
+  · 置顶窗口（WS_EX_TOPMOST）单独一条链，用 HWND_TOPMOST 起头；这样分层管不到
+    置顶窗口，但也不会把两档混在一起
+  · Start 多了 keepAbove 参数（默认 nullptr）：ui.cpp 把自己的面板 hwnd 传进去，
+    链的顶端插在面板之下 → 面板不会被动画窗口盖住（真机验证：MoveTarget 之上
+    依次是 WindowsMove 面板，再往上才是系统窗口）
+  · selftest 新增 2 条（82 → 84）：StackOrder 纯逻辑（layer 0/1/1/2.5 + 同层
+    index 5 3 0 7 → {5,3,0,7}）；真实窗口三层 probe/probe2/probe3 在 0<1<2 的
+    层里，走 GW_HWNDPREV 链断言 2 在 1 之上、1 在 0 之上
+  · SYNTAX.pdf 重出 16 页；SYNTAX.md 5 节补了层级执行规则、面板压在链顶、置顶窗口例外、重排时机
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。

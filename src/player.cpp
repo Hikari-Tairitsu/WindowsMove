@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 
 namespace wmove {
 namespace {
@@ -61,8 +62,82 @@ void TraceFrame(double positionMs, int index, int x, int y, int w, int h, bool h
 
 } // namespace
 
+std::vector<int> StackOrder(const Chart& chart, const std::vector<int>& indices) {
+    std::vector<std::pair<std::pair<double, int>, int>> keyed;
+    keyed.reserve(indices.size());
+    for (int idx : indices) {
+        double layer = 0.0;
+        if (const ChartWindow* w = chart.FindWindow(idx)) {
+            layer = w->layer;
+        }
+        // Sort keys: layer ascending (bottom first), then -index so that a
+        // bigger index ends up lower and a smaller index higher.
+        keyed.emplace_back(std::pair<double, int>(layer, -idx), idx);
+    }
+    std::sort(keyed.begin(), keyed.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<int> out;
+    out.reserve(keyed.size());
+    for (const auto& k : keyed) {
+        out.push_back(k.second);
+    }
+    return out;
+}
+
+void WindowPlayer::ApplyZOrder(bool force) {
+    if (!chart_) {
+        return;
+    }
+
+    std::vector<int> normal;
+    std::vector<int> topmost;
+    for (const WindowState& st : wins_) {
+        if (!st.hwnd || !IsWindow(st.hwnd)) {
+            continue;
+        }
+        const LONG_PTR ex = GetWindowLongPtrW(st.hwnd, GWL_EXSTYLE);
+        ((ex & WS_EX_TOPMOST) != 0 ? topmost : normal).push_back(st.index);
+    }
+    normal = StackOrder(*chart_, normal);
+    topmost = StackOrder(*chart_, topmost);
+
+    std::vector<int> want = normal;
+    want.insert(want.end(), topmost.begin(), topmost.end());
+    if (!force && want == zApplied_) {
+        return;
+    }
+
+    auto hwndOf = [this](int idx) -> HWND {
+        for (const WindowState& st : wins_) {
+            if (st.index == idx) {
+                return st.hwnd;
+            }
+        }
+        return nullptr;
+    };
+    // Build the chain from the top down: the highest window goes to the top of
+    // its band, and every next one is inserted *behind* the one just placed
+    // (SetWindowPos takes hwndInsertAfter = the window it should sit below).
+    auto chain = [&](const std::vector<int>& list, HWND first) {
+        HWND prev = nullptr;
+        for (auto it = list.rbegin(); it != list.rend(); ++it) {
+            HWND h = hwndOf(*it);
+            if (!h) {
+                continue;
+            }
+            SetWindowPos(h, prev ? prev : first, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
+                             SWP_NOSENDCHANGING);
+            prev = h;
+        }
+    };
+    chain(normal, keepAbove_ ? keepAbove_ : HWND_TOP);
+    chain(topmost, HWND_TOPMOST);
+    zApplied_ = want;
+}
+
 bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& targets,
-                         double speedScale) {
+                         double speedScale, HWND keepAbove) {
     Stop();
 
     if (!chart || chart->Empty()) {
@@ -70,6 +145,7 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
     }
 
     speed_ = std::clamp(speedScale > 0.0 ? speedScale : 1.0, kMinSpeed, kMaxSpeed);
+    keepAbove_ = keepAbove;
     duration_ = std::max(chart->durationMs, 0.001);
     loop_ = chart->loop;
     chart_ = chart;
@@ -114,6 +190,7 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
     }
 
     startTick_ = PerfNow();
+    ApplyZOrder(true);
     Apply(0.0);
     return true;
 }
@@ -186,6 +263,7 @@ void WindowPlayer::Tick() {
 }
 
 void WindowPlayer::Apply(double positionMs) {
+    ApplyZOrder(false);
     for (WindowState& st : wins_) {
         if (!IsWindow(st.hwnd)) {
             continue;

@@ -320,7 +320,7 @@ bool StartPlay() {
         SetStatus(L"没有任何窗口被绑定：在谱面里写 bindWindow，或者点「绑定窗口」手动绑一个。");
         return false;
     }
-    if (!g_player.Start(&g_chart, targets, g_speedScale)) {
+    if (!g_player.Start(&g_chart, targets, g_speedScale, g_hwnd)) {
         SetStatus(L"播放启动失败：绑定的窗口已经不在，或者谱面里没有可播的动作。");
         return false;
     }

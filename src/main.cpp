@@ -1489,14 +1489,55 @@ int RunSelfTest() {
         }
     }
 
+    // Layer stacking: bottom first, bigger layer on top, equal layers by index
+    // (the smaller index sits higher).
+    {
+        const wchar_t* layerChart =
+            L"Units:ms\nDuration:500\n"
+            L"addWindow(index: 0, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
+            L"addWindow(index: 3, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
+            L"addWindow(index: 5, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+            L"addWindow(index: 7, x: 0, y: 0, width: 100, height: 100, layer: 2.5)\n"
+            L"movePosition(0, 500, 0, 0, 10, 10)\n";
+        wmove::Chart lc;
+        std::wstring lerr;
+        if (!wmove::ParseChartText(layerChart, lc, lerr)) {
+            printf("[FAIL] layer chart: ");
+            PrintW(lerr);
+            printf("\n");
+            ++failures;
+        } else {
+            const std::vector<int> order = wmove::StackOrder(lc, {7, 3, 0, 5});
+            const std::vector<int> want = {5, 3, 0, 7};
+            if (order != want) {
+                printf("[FAIL] stack order:");
+                for (int i : order) {
+                    printf(" %d", i);
+                }
+                printf(", expected 5 3 0 7\n");
+                ++failures;
+            } else {
+                printf("[OK] stack order: layer 0 < 1 < 2.5, equal layer by index (5 3 0 7)\n");
+            }
+        }
+    }
+
     // Two real windows at once: one chart, two bindings, each window follows its
     // own track; an extra window in the chart that nobody is bound to is ignored.
     {
         HWND probe2 = CreateWindowExW(0, wc.lpszClassName, L"probe2", WS_OVERLAPPEDWINDOW,
                                       800, 500, 400, 300, nullptr, nullptr, wc.hInstance, nullptr);
-        if (!probe2) {
-            printf("[FAIL] second probe window: %lu\n", GetLastError());
+        HWND probe3 = CreateWindowExW(0, wc.lpszClassName, L"probe3", WS_OVERLAPPEDWINDOW,
+                                      1000, 600, 400, 300, nullptr, nullptr, wc.hInstance, nullptr);
+        if (!probe2 || !probe3) {
+            printf("[FAIL] extra probe window: %lu\n", GetLastError());
             ++failures;
+            if (probe2) {
+                DestroyWindow(probe2);
+            }
+            if (probe3) {
+                DestroyWindow(probe3);
+            }
         } else {
             const wchar_t* twoChart =
                 L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
@@ -1504,10 +1545,13 @@ int RunSelfTest() {
                 L"addWindow(index: 1, x: 0.70, y: 0.15, width: 0.15, height: 0.15, layer: 1)\n"
                 L"addWindow(index: 2, x: 0.40, y: 0.60, width: 0.15, height: 0.15, layer: 2)\n"
                 L"bindWindow(index: 0, target: \"probe\")\n"
+                L"addWindow(index: 3, x: 0.20, y: 0.30, width: 0.15, height: 0.15, layer: 2)\n"
                 L"bindWindow(index: 1, target: \"probe2\")\n"
+                L"bindWindow(index: 3, target: \"probe3\")\n"
                 L"<window=(0)>\nmovePosition(0, 1200, 0.10, 0.15, 0.50, 0.15)\n"
                 L"<window=(1)>\nmovePosition(0, 1200, 0.70, 0.15, 0.20, 0.70)\n"
-                L"<window=(2)>\nmovePosition(0, 1200, 0.40, 0.60, 0.90, 0.90)\n";
+                L"<window=(2)>\nmovePosition(0, 1200, 0.40, 0.60, 0.90, 0.90)\n"
+                L"<window=(3)>\nmovePosition(0, 1200, 0.20, 0.30, 0.60, 0.50)\n";
             wmove::Chart c;
             std::wstring twoErr;
             if (!wmove::ParseChartText(twoChart, c, twoErr)) {
@@ -1520,14 +1564,45 @@ int RunSelfTest() {
                 GetWindowRect(probe, &a0);
                 GetWindowRect(probe2, &b0);
                 wmove::WindowPlayer player;
-                if (!player.Start(&c, {{0, probe}, {1, probe2}}, 8.0)) {
+                if (!player.Start(&c, {{0, probe}, {1, probe2}, {3, probe3}}, 8.0)) {
                     printf("[FAIL] player did not start on the two-window chart\n");
                     ++failures;
-                } else if (player.BoundCount() != 2) {
-                    printf("[FAIL] two-window chart bound %zu windows, expected 2\n",
+                } else if (player.BoundCount() != 3) {
+                    printf("[FAIL] two-window chart bound %zu windows, expected 3\n",
                            player.BoundCount());
                     ++failures;
                 } else {
+                    // Real z-order must read probe (layer 0) -> probe2 (layer 1)
+                    // -> probe3 (layer 2) from bottom to top.
+                    int seen2 = -1;
+                    int seen3 = -1;
+                    int step = 0;
+                    for (HWND h = GetWindow(probe, GW_HWNDPREV); h;
+                         h = GetWindow(h, GW_HWNDPREV)) {
+                        ++step;
+                        if (h == probe2) {
+                            seen2 = step;
+                        }
+                        if (h == probe3) {
+                            seen3 = step;
+                        }
+                    }
+                    const bool above = seen2 > 0 && seen3 > seen2;
+                    if (!above) {
+                        printf("[FAIL] z-order: probe2/probe3 are not stacked above probe "
+                               "(pos %d/%d)\n",
+                               seen2, seen3);
+                        int k = 0;
+                        for (HWND h = probe; h && k < 12; h = GetWindow(h, GW_HWNDPREV), ++k) {
+                            wchar_t title[128]{};
+                            GetWindowTextW(h, title, 128);
+                            printf("   chain[%d] %p '%ls'%s\n", k, static_cast<void*>(h), title,
+                                   IsWindowVisible(h) ? "" : " (hidden)");
+                        }
+                        ++failures;
+                    } else {
+                        printf("[OK] z-order: real windows stacked 0 < 1 < 2 by layer\n");
+                    }
                     while (player.Active()) {
                         player.Tick();
                         Sleep(3);
@@ -1550,6 +1625,7 @@ int RunSelfTest() {
                 }
             }
             DestroyWindow(probe2);
+            DestroyWindow(probe3);
         }
     }
 

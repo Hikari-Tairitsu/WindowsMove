@@ -23,10 +23,18 @@ struct WindowTarget {
 //
 // The player owns no timer: the host loop calls Tick() once per displayed
 // frame (right after DwmFlush), and position comes from a QPC clock.
+// Stacking order of chart windows, bottom first: a bigger layer sits higher,
+// and for equal layers the smaller index sits higher (that is the order the
+// score asks for). Indices whose window is not declared count as layer 0.
+std::vector<int> StackOrder(const Chart& chart, const std::vector<int>& indices);
+
 class WindowPlayer {
 public:
+    // `keepAbove` is a window the chart's windows must stay under (the control
+    // panel, so the panel does not disappear behind them); null means "no
+    // ceiling", and the top of the stack goes to the top of the desktop.
     bool Start(const Chart* chart, const std::vector<WindowTarget>& targets,
-               double speedScale = 1.0);
+               double speedScale = 1.0, HWND keepAbove = nullptr);
     void Stop();
 
     bool Active() const { return chart_ != nullptr; }
@@ -57,6 +65,9 @@ private:
 
     void   Apply(double positionMs);
     void   ApplyTo(WindowState& st, double positionMs);
+    // Push the real windows into the chart's stacking order. Cheap no-op while
+    // the order is already in place.
+    void   ApplyZOrder(bool force);
     double RealPositionMs() const;
 
     const Chart*          chart_ = nullptr;
@@ -65,6 +76,8 @@ private:
     double                speed_ = 1.0;
     double                duration_ = 0.0;
     bool                  loop_ = false;
+    std::vector<int>      zApplied_;   // last stacking order pushed, bottom first
+    HWND                  keepAbove_ = nullptr;
 };
 
 } // namespace wmove
