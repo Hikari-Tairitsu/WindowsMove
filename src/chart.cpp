@@ -1636,6 +1636,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     title = title.substr(1, title.size() - 2);
                     Trim(title);
                 }
+                const std::wstring lowerTitle = Lower(title);
+                if (lowerTitle == L"self" || lowerTitle == L"own" || lowerTitle == L"generated" ||
+                    title == L"自行生成" || title == L"自绘") {
+                    bind.self = true;
+                    bind.title.clear();
+                    hasTitle = true;
+                    continue;
+                }
                 if (title.empty()) {
                     error = AtLine(call.line, L"bindWindow 的 target 不能是空标题");
                     return false;

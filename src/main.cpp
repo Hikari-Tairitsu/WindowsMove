@@ -244,9 +244,14 @@ void PrintChartSummary(const wmove::Chart& chart) {
     if (!chart.bindings.empty()) {
         printf("binds   :");
         for (const wmove::WindowBinding& b : chart.bindings) {
-            printf("  #%d \"", b.index);
-            PrintW(b.title);
-            printf("\"%s", b.exact ? " exact" : "");
+            printf("  #%d ", b.index);
+            if (b.self) {
+                printf("self");
+            } else {
+                printf("\"");
+                PrintW(b.title);
+                printf("\"%s", b.exact ? " exact" : "");
+            }
         }
         printf("\n");
     }
@@ -893,6 +898,31 @@ int RunSelfTest() {
                     ++failures;
                 } else {
                     printf("[OK] bindWindow: titles + exact flag parsed, needs 0,1\n");
+                }
+            }
+        }
+
+        // 13b) bindWindow target: self — the player spawns its own window.
+        {
+            const wchar_t* selfChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.1, height: 0.1, layer: 0)\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
+            wmove::Chart sc;
+            std::wstring err;
+            if (!wmove::ParseChartText(selfChart, sc, err)) {
+                printf("[FAIL] bindWindow self: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::WindowBinding* b = sc.FindBinding(0);
+                if (!b || !b->self || !b->title.empty()) {
+                    printf("[FAIL] bindWindow self: flag not set\n");
+                    ++failures;
+                } else {
+                    printf("[OK] bindWindow self: player-generated window flag parsed\n");
                 }
             }
         }

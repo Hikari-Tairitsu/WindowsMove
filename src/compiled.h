@@ -41,6 +41,7 @@ struct CompiledWindow {
     RECT rect{};
     std::wstring bindingTitle;   // bindWindow target (empty = none)
     bool bindingExact = false;
+    bool bindingSelf = false;    // bindWindow asked the player to spawn this window
 };
 
 struct CompiledChart {

@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -130,6 +130,7 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         if (const WindowBinding* b = chart.FindBinding(idx)) {
             w.bindingTitle = b->title;
             w.bindingExact = b->exact;
+            w.bindingSelf = b->self;
         }
         out.windows.push_back(w);
     }
@@ -216,6 +217,7 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutI32(out, w.rect.right - w.rect.left);
         PutI32(out, w.rect.bottom - w.rect.top);
         PutI32(out, w.bindingExact ? 1 : 0);
+        PutI32(out, w.bindingSelf ? 1 : 0);
         PutWString(out, w.bindingTitle);
         const std::vector<CompiledSample>& row = chart.samples[i];
         PutU32(out, static_cast<uint32_t>(row.size()));
@@ -297,6 +299,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         CompiledWindow w;
         int32_t hasRect = 0;
         int32_t exact = 0;
+        int32_t self = 0;
         int32_t left = 0;
         int32_t top = 0;
         int32_t width = 0;
@@ -308,12 +311,17 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             error = L"编译文件的窗口表损坏";
             return false;
         }
+        if (version >= 2 && !ReaderI32(in, pos, self)) {
+            error = L"编译文件的窗口表损坏";
+            return false;
+        }
         w.hasRect = hasRect != 0;
         w.rect.left = left;
         w.rect.top = top;
         w.rect.right = left + width;
         w.rect.bottom = top + height;
         w.bindingExact = exact != 0;
+        w.bindingSelf = self != 0;
         if (!ReaderWString(in, pos, w.bindingTitle)) {
             error = L"编译文件的窗口表损坏";
             return false;

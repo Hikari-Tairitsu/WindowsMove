@@ -16,6 +16,9 @@ namespace wmove {
 struct WindowTarget {
     int  index = 0;      // chart window index (addWindow / bindWindow)
     HWND hwnd = nullptr; // real top-level window
+    // The chart said `bindWindow(target: self)`: the player spawns a stage
+    // window for this index and destroys it when playback ends.
+    bool selfHosted = false;
 };
 
 // Plays a chart across its bound windows: every frame is reached at its exact
@@ -99,6 +102,7 @@ private:
     double                pausedMs_ = 0.0;
     std::vector<int>      zApplied_;   // last stacking order pushed, bottom first
     HWND                  keepAbove_ = nullptr;
+    std::vector<HWND>     owned_;      // stage windows this player created
 };
 
 } // namespace wmove

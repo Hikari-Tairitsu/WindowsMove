@@ -737,3 +737,35 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   (960,486) 尺寸 845/653/461/269、24-30 s 三窗 x 往返 ±115 px、主窗
   999x455 收尾到 653x281。
 * charts\README.md 根目录表新增 showcase-30s 一行。
+
+========================================================
+
+[2026-11-28] 窗口来源第三种：自行生成（target: self）
+* 谱面语法：bindWindow(index: N, target: self)。self / own / generated /
+  “自行生成” / “自绘” 都等价，不加引号也认；标题留空，match 无意义。
+* 解析：WindowBinding 新增 bool self；target 里识别关键字，其余照旧。
+* 编译层：CompiledWindow 新增 bindingSelf，WMB 版本 1 → 2；
+  LoadCompiled 兼容旧 v1（version>=2 才读 self 字段）。
+* 播放器：WindowTarget 新增 selfHosted。Begin() 里遇到 selfHosted 就
+  CreateWindowExW 自建舞台窗（class WindowsMoveStage，WS_POPUP +
+  WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE，深色底、居中画编号，
+  WM_NCHITTEST=HTTRANSPARENT），初始矩形取 addWindow 声明，
+  没有声明就落在虚拟屏中心 200x120；Stop() 统一 DestroyWindow。
+  自建窗和真窗口一样吃 layer 层级、倍速、进度条、暂停/继续。
+* 面板：新增第三个按钮「自行生成」(id 2009)，绑/解绑/自行生成三个按钮
+  改成同一行：绑定选中(16,258,150)、解绑选中(174,258,150)、
+  自行生成(332,258,172)。g_self 集合；列表/信息区显示 (自行生成)。
+  优先级：面板解绑 > 面板自行生成 > 面板手动绑定 > 谱面 bindWindow >
+  Target 头（仅 0 号）> 空。载入谱面时 g_self 一并清空。
+  播放门槛改为“至少一个可播”（绑上的或自建的）。
+* 新示例 charts\window\self-demo.txt（5 s，三窗全 self，7 段位移 / 2 段尺寸 /
+  1 条 animateParameter）：不用开任何窗口，点播放直接演。
+* 验收：selftest 88 条全 OK（新增 bindWindow self 用例）；
+  17 个 txt 递归 --check 0 失败；递归 --diff 全 0.00 px；
+  self-demo 编译出 .wmb（v2）后再播放，面板仍显示 (自行生成)；
+  面板按钮实测：demo.txt（无 bindWindow）选中 0 号点「自行生成」后播放，
+  出现 1 个带编号的自建窗，状态“播放中…1 个窗口”。
+* 文档：SYNTAX.md 5.2 增加“三种窗口来源”表 + target: self 规则，
+  5.2.1 改名为“手动绑定 / 自行生成”；WMB 格式说明补 self 字段；
+  README.md 功能行、charts\README.md window 表同步；SYNTAX.pdf 重出 19 页
+  （比之前多一页，因为新增表格与说明）。

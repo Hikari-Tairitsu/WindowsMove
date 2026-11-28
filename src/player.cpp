@@ -16,6 +16,68 @@ namespace {
 
 constexpr double kMinSpeed = 0.1;
 constexpr double kMaxSpeed = 10.0;
+constexpr wchar_t kStageClass[] = L"WindowsMoveStage";
+
+// The self-hosted windows are plain dark stages: no title bar, no chrome, just
+// a number so it is obvious which chart window a rectangle belongs to.
+LRESULT CALLBACK StageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(RGB(28, 28, 34));
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+
+        HBRUSH edge = CreateSolidBrush(RGB(96, 96, 112));
+        FrameRect(dc, &rc, edge);
+        DeleteObject(edge);
+
+        const int index = static_cast<int>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        wchar_t text[32] = {0};
+        swprintf_s(text, L"%d", index);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(220, 220, 235));
+        HFONT font = CreateFontW(-MulDiv(28, GetDeviceCaps(dc, LOGPIXELSY), 72), 0, 0, 0,
+                                 FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                 DEFAULT_PITCH, L"Segoe UI");
+        HGDIOBJ old = SelectObject(dc, font);
+        DrawTextW(dc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, old);
+        DeleteObject(font);
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;   // clicks fall through to whatever is underneath
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void EnsureStageClass() {
+    static bool done = false;
+    if (done) {
+        return;
+    }
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = StageProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));   // IDC_ARROW
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = kStageClass;
+    RegisterClassExW(&wc);
+    done = true;
+}
 
 // QPC ticks -> milliseconds for the whole process.
 LONGLONG PerfFreq() {
@@ -237,20 +299,49 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
     keepAbove_ = keepAbove;
 
     wins_.clear();
+    owned_.clear();
+    EnsureStageClass();
     for (const WindowTarget& t : targets) {
-        if (!t.hwnd || !IsWindow(t.hwnd)) {
+        HWND hwnd = t.hwnd;
+        if (t.selfHosted) {
+            // Player-made window: the chart's addWindow rect is the first frame,
+            // so spawn it already at that spot.
+            RECT want{};
+            if (!InitialRect(t.index, want)) {
+                const RECT vs = VirtualScreenBounds();
+                const LONG w = 200;
+                const LONG h = 120;
+                want.left = (vs.left + vs.right) / 2 - w / 2;
+                want.top = (vs.top + vs.bottom) / 2 - h / 2;
+                want.right = want.left + w;
+                want.bottom = want.top + h;
+            }
+            wchar_t title[64] = {0};
+            swprintf_s(title, L"WindowsMove #%d", t.index);
+            hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStageClass, title,
+                WS_POPUP | WS_CLIPCHILDREN, want.left, want.top,
+                static_cast<int>(want.right - want.left), static_cast<int>(want.bottom - want.top),
+                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            if (!hwnd) {
+                continue;
+            }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, static_cast<LONG_PTR>(t.index));
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            owned_.push_back(hwnd);
+        } else if (!hwnd || !IsWindow(hwnd)) {
             continue;   // empty window: the chart may talk about it, nothing answers
         }
-        RestoreIfMaximized(t.hwnd);
+        RestoreIfMaximized(hwnd);
 
         RECT wr{};
-        if (!GetWindowRect(t.hwnd, &wr)) {
+        if (!GetWindowRect(hwnd, &wr)) {
             continue;
         }
 
         WindowState st{};
         st.index = t.index;
-        st.hwnd = t.hwnd;
+        st.hwnd = hwnd;
         st.curW = static_cast<int>(wr.right - wr.left);
         st.curH = static_cast<int>(wr.bottom - wr.top);
 
@@ -262,7 +353,7 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
             const int h = static_cast<int>(want.bottom - want.top);
             if (w > 0 && h > 0 &&
                 (want.left != wr.left || want.top != wr.top || w != st.curW || h != st.curH)) {
-                SetWindowPos(t.hwnd, nullptr, want.left, want.top, w, h,
+                SetWindowPos(hwnd, nullptr, want.left, want.top, w, h,
                              SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 st.curW = w;
                 st.curH = h;
@@ -285,6 +376,12 @@ void WindowPlayer::Stop() {
     chart_ = nullptr;
     compiled_ = nullptr;
     wins_.clear();
+    for (HWND h : owned_) {
+        if (IsWindow(h)) {
+            DestroyWindow(h);
+        }
+    }
+    owned_.clear();
     duration_ = 0.0;
     loop_ = false;
     paused_ = false;

@@ -155,11 +155,14 @@ struct ChartWindow {
 // bindWindow(index: N, target: "窗口标题" [, match: fuzzy|exact])
 // Ties a chart window to a real top-level window by title. Without a binding the
 // window simply stays empty: its statements are parsed but never played.
+// `target: self` (or 自行生成) asks the player to spawn a window of its own for
+// this index instead of borrowing one from the desktop.
 struct WindowBinding {
     int          index = -1;
     size_t       line = 0;
     std::wstring title;
     bool         exact = false;   // false = title contains the text
+    bool         self = false;    // player-generated window, title ignored
 };
 
 struct Chart {

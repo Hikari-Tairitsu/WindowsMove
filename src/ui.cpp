@@ -39,6 +39,7 @@ constexpr int kIdCompile = 2005;
 constexpr int kIdBind   = 2006;
 constexpr int kIdUnbind = 2007;
 constexpr int kIdList   = 2008;
+constexpr int kIdSpawn  = 2009;
 constexpr int kIdSpeed  = 2010;
 constexpr int kIdProgress = 2011;
 
@@ -50,6 +51,7 @@ HWND g_btnPlay   = nullptr;
 HWND g_btnCompile = nullptr;
 HWND g_btnBind   = nullptr;
 HWND g_btnUnbind = nullptr;
+HWND g_btnSpawn  = nullptr;
 HWND g_list      = nullptr;
 HWND g_speedBar  = nullptr;
 HWND g_progBar   = nullptr;
@@ -70,6 +72,7 @@ HWND                g_pick = nullptr;
 std::map<int, HWND> g_binds;       // manual bindings from the panel (index -> hwnd)
 int                 g_pendingBind = -1;   // index the picker will bind next
 std::set<int>       g_unbound;              // indexes the user explicitly left empty
+std::set<int>       g_self;                 // indexes the player spawns itself
 double              g_speedScale = 1.0;
 ULONGLONG           g_lastInfo = 0;
 int                 g_frames = 0;
@@ -184,13 +187,26 @@ std::vector<wmove::WindowTarget> CollectTargets() {
             out.push_back(t);
             continue;
         }
+        if (g_self.count(idx)) {             // user asked the player to spawn it
+            wmove::WindowTarget t;
+            t.index = idx;
+            t.hwnd = nullptr;
+            t.selfHosted = true;
+            out.push_back(t);
+            continue;
+        }
         const auto it = g_binds.find(idx);
         if (it != g_binds.end() && IsWindow(it->second)) {
             h = it->second;
         }
+        bool selfHosted = false;
         if (!h) {
             if (const wmove::WindowBinding* b = g_chart.FindBinding(idx)) {
-                h = FindWindowByTitle(b->title, b->exact);
+                if (b->self) {
+                    selfHosted = true;
+                } else {
+                    h = FindWindowByTitle(b->title, b->exact);
+                }
             } else if (idx == 0 && !g_chart.targetTitle.empty()) {
                 h = FindWindowByTitle(g_chart.targetTitle, false);
             }
@@ -198,6 +214,7 @@ std::vector<wmove::WindowTarget> CollectTargets() {
         wmove::WindowTarget t;
         t.index = idx;
         t.hwnd = h;
+        t.selfHosted = selfHosted;
         out.push_back(t);
     }
     return out;
@@ -227,7 +244,11 @@ std::wstring BindingSummary(const std::vector<wmove::WindowTarget>& targets) {
         wchar_t buf[80] = {0};
         swprintf_s(buf, L"%d→", targets[i].index);
         text += buf;
-        text += targets[i].hwnd ? WindowTitleOf(targets[i].hwnd) : std::wstring(L"(空)");
+        if (targets[i].hwnd) {
+            text += WindowTitleOf(targets[i].hwnd);
+        } else {
+            text += targets[i].selfHosted ? L"(自行生成)" : L"(空)";
+        }
     }
     return text.empty() ? std::wstring(L"(无)") : text;
 }
@@ -242,7 +263,11 @@ void RefreshBindingList() {
     const std::vector<wmove::WindowTarget> targets = CollectTargets();
     for (const wmove::WindowTarget& t : targets) {
         std::wstring text = std::to_wstring(t.index) + L" → ";
-        text += t.hwnd ? WindowTitleOf(t.hwnd) : std::wstring(L"(空)");
+        if (t.hwnd) {
+            text += WindowTitleOf(t.hwnd);
+        } else {
+            text += t.selfHosted ? L"(自行生成)" : L"(空)";
+        }
         const int pos = static_cast<int>(
             SendMessageW(g_list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str())));
         if (pos >= 0) {
@@ -348,12 +373,12 @@ bool StartPlay() {
     const std::vector<wmove::WindowTarget> targets = CollectTargets();
     size_t bound = 0;
     for (const wmove::WindowTarget& t : targets) {
-        if (t.hwnd) {
+        if (t.hwnd || t.selfHosted) {
             ++bound;
         }
     }
     if (bound == 0) {
-        SetStatus(L"没有任何窗口被绑定：在谱面里写 bindWindow，或者点「绑定窗口」手动绑一个。");
+        SetStatus(L"没有任何窗口可播：在谱面里写 bindWindow，或者点「绑定选中」「自行生成」。");
         return false;
     }
     const bool started = g_compiledActive
@@ -425,11 +450,12 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
                 cw.height = static_cast<double>(w.rect.bottom - w.rect.top);
             }
             synth.windows.push_back(cw);
-            if (!w.bindingTitle.empty()) {
+            if (!w.bindingTitle.empty() || w.bindingSelf) {
                 wmove::WindowBinding b{};
                 b.index = w.index;
                 b.title = w.bindingTitle;
                 b.exact = w.bindingExact;
+                b.self = w.bindingSelf;
                 synth.bindings.push_back(b);
             }
         }
@@ -451,6 +477,7 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
     g_player.Stop();
     g_binds.clear();   // panel bindings belong to the chart that was loaded with them
     g_unbound.clear();
+    g_self.clear();
 
     if (!g_chart.targetTitle.empty()) {
         HWND found = FindWindowByTitle(g_chart.targetTitle);
@@ -614,6 +641,7 @@ LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_pendingBind >= 0) {
                     g_binds[g_pendingBind] = root;
                     g_unbound.erase(g_pendingBind);
+                    g_self.erase(g_pendingBind);
                     wchar_t bindBuf[200] = {0};
                     swprintf_s(bindBuf, L"已把 %d 号窗口绑定到：%s", g_pendingBind,
                                WindowTitleOf(root).c_str());
@@ -687,9 +715,27 @@ void UnbindSelected() {
         return;
     }
     g_binds.erase(picked);
+    g_self.erase(picked);
     g_unbound.insert(picked);
     wchar_t buf[200] = {0};
     swprintf_s(buf, L"%d 号已解绑：它是空窗口，动作会照常解析但不会显示。", picked);
+    SetStatus(buf);
+    RefreshBindingList();
+}
+
+// The player spawns its own stage window for the selected index instead of
+// borrowing one from the desktop.
+void SpawnSelected() {
+    const int picked = SelectedBindIndex();
+    if (picked < 0) {
+        SetStatus(L"先在列表里选一个窗口编号。");
+        return;
+    }
+    g_binds.erase(picked);
+    g_unbound.erase(picked);
+    g_self.insert(picked);
+    wchar_t buf[220] = {0};
+    swprintf_s(buf, L"%d 号改为「自行生成」：播放时程序会自己开一个窗口来演。", picked);
     SetStatus(buf);
     RefreshBindingList();
     RefreshInfo(true);
@@ -768,8 +814,9 @@ void CreateControls(HWND parent) {
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)),
                                   inst, nullptr);
     SendMessageW(g_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
-    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 258, 236, 30, kIdBind);
-    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 268, 258, 236, 30, kIdUnbind);
+    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 258, 150, 30, kIdBind);
+    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 174, 258, 150, 30, kIdUnbind);
+    g_btnSpawn  = make(L"BUTTON", L"自行生成", BS_PUSHBUTTON, 332, 258, 172, 30, kIdSpawn);
 
     g_info = make(L"STATIC", L"", SS_LEFT, 232, 12, 272, 176, 0);
 
@@ -823,6 +870,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 case kIdUnbind:
                     UnbindSelected();
+                    return 0;
+                case kIdSpawn:
+                    SpawnSelected();
                     return 0;
                 default:
                     break;

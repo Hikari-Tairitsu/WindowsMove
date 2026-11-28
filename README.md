@@ -42,6 +42,6 @@ controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
 
 ## 文档
 
-- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、窗口绑定 `bindWindow`、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
+- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、窗口绑定 `bindWindow`（绑定真实窗口 / `target: self` 自行生成 / 留空）、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
 - `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单和每个文件的用途见 `charts\README.md`；想一次看全语法就从 `charts\showcase-15s.txt` 开始
 - `HANDOFF.txt` —— 交接文档：源码结构、构建陷阱、常见坑、待办。
