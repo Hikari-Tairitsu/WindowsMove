@@ -1,0 +1,26 @@
+// transform-demo：同一条位置轨迹，从「屏幕坐标」过渡到「相对 0 号窗口」。
+// 1 号窗先在屏幕上从左上滑到中央，再逐渐改成跟着 0 号窗走；
+// overlay 决定这段交叠有多宽（越小切得越猛），offset 决定交叠落在组时间轴的哪里。
+Units:ms
+CoordUnits:percent
+Duration:6000
+Loop:off
+
+addWindow(index: 0, x: 0.420, y: 0.440, width: 0.16, height: 0.16, layer: 0)
+addWindow(index: 1, x: 0.060, y: 0.100, width: 0.14, height: 0.12, layer: 1)
+bindWindow(index: 0, target: self)
+bindWindow(index: 1, target: self)
+
+// 0 号当锚点，自己也在慢慢漂
+movePosition(0, 6000, 0.420, 0.440, 0.580, 0.560) =<group:1>
+tangent(group: 1, mod: sine)
+
+// 两条轨迹：A 是屏幕绝对坐标，B 是「相对 0 号窗口中心」的偏移
+transform(overlay: 0.45, offset: 0.55, group: 3)
+{
+    movePosition(0, 5000, 0.060, 0.100, 0.300, 0.460) <window=(1), transform:(screen, screen)>
+}
+{
+    movePosition(0, 5000, -0.120, 0.020, 0.120, 0.060) <window=(1), transform:((window,0), (window,0))>
+}
+tangent(group: 3, mod: transform)

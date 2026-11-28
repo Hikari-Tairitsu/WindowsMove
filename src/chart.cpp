@@ -1,4 +1,4 @@
-#ifndef _WIN32_WINNT
+﻿#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
 
@@ -287,7 +287,88 @@ struct ClockMark {
     std::vector<int> windows;     // as written; empty when the mark has none
     int              reference = 0;      // <reference=N>: local frame of window N
     bool             hasReference = false;
+    bool             hasTransform = false;   // <transform:(A,B)>
+    CoordSystem      fromCoord{};
+    CoordSystem      toCoord{};
 };
+
+// "(window, 2)" / "(object, 5)" / "window(1)" / "object(3)" / "screen"
+bool ParseCoordSystem(const std::wstring& text, CoordSystem& out) {
+    std::wstring t = text;
+    Trim(t);
+    const std::wstring low = Lower(t);
+    if (low == L"screen" || low == L"abs" || low == L"absolute" || low == L"world") {
+        out = CoordSystem{};
+        return true;
+    }
+
+    std::wstring kind;
+    std::wstring inner;
+    if (!t.empty() && t.front() == L'(') {
+        if (t.back() != L')') {
+            return false;
+        }
+        const std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+        if (parts.size() != 2) {
+            return false;
+        }
+        kind = Lower(parts[0]);
+        Trim(kind);
+        inner = parts[1];
+    } else {
+        const size_t lp = t.find(L'(');
+        if (lp == std::wstring::npos || t.back() != L')') {
+            return false;
+        }
+        kind = Lower(t.substr(0, lp));
+        Trim(kind);
+        inner = t.substr(lp + 1, t.size() - lp - 2);
+    }
+
+    int number = 0;
+    if (!ParseInteger(inner, number)) {
+        return false;
+    }
+    if (kind == L"window" || kind == L"win" || kind == L"w") {
+        if (number < 0 || number > 255) {
+            return false;
+        }
+        out.kind = CoordKind::Window;
+        out.index = number;
+        return true;
+    }
+    if (kind == L"object" || kind == L"obj" || kind == L"shape" || kind == L"o") {
+        if (number < 0 || number > 65535) {
+            return false;
+        }
+        out.kind = CoordKind::Object;
+        out.index = number;
+        return true;
+    }
+    return false;
+}
+
+// "transform: (screen, (window,1))" -> two coordinate systems.
+bool ParseTransformPair(const std::wstring& value, CoordSystem& from, CoordSystem& to,
+                        size_t line, std::wstring& error) {
+    std::wstring t = value;
+    Trim(t);
+    if (t.size() < 3 || t.front() != L'(' || t.back() != L')') {
+        error = AtLine(line, L"<transform:(…)> 要写成 <transform:(起点坐标系, 终点坐标系)>");
+        return false;
+    }
+    const std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+    if (parts.size() != 2) {
+        error = AtLine(line, L"<transform:(…)> 里要正好写两个坐标系，例如 (screen, (window,1))");
+
+        return false;
+    }
+    if (!ParseCoordSystem(parts[0], from) || !ParseCoordSystem(parts[1], to)) {
+        error = AtLine(line, L"坐标系要写成 screen / (window,N) / (object,N)");
+        return false;
+    }
+    return true;
+}
 
 // Splits "key=value" (also accepts "key: value"), at the first separator that
 // is not inside parentheses.
@@ -316,7 +397,8 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     std::wstring t = inside;
     Trim(t);
     if (t.empty()) {
-        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N>");
+        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
+                            L"<transform:(…)>");
         return false;
     }
 
@@ -375,15 +457,31 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             }
             mark.reference = number;
             mark.hasReference = true;
+        } else if (name == L"transform" || name == L"coord" || name == L"coords" ||
+                   name == L"space") {
+            CoordSystem from{};
+            CoordSystem to{};
+            if (!ParseTransformPair(value, from, to, line, error)) {
+                return false;
+            }
+            mark.hasTransform = true;
+            mark.fromCoord = from;
+            mark.toCoord = to;
         } else {
             error = AtLine(line, L"尖括号里不认识 “" + name +
-                                                  L"”，目前只有 clock / window / reference");
+                                                  L"”，目前只有 clock / window / reference / transform");
+
             return false;
         }
     }
 
-    if (!mark.hasClock && mark.windows.empty() && !mark.hasReference) {
-        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N>");
+    if (mark.hasTransform && mark.hasReference) {
+        error = AtLine(line, L"<transform:(…)> 和 <reference=N> 只能二选一");
+        return false;
+    }
+    if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform) {
+        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
+                            L"<transform:(…)>");
         return false;
     }
     return true;
@@ -664,6 +762,9 @@ double BounceInOut(double t) {
 // purpose (back / elastic overshoot).
 double EaseProgress(GroupMod mod, double u) {    const double t = std::clamp(u, 0.0, 1.0);
     switch (mod) {
+    case GroupMod::TransformIn:    return t * t;
+    case GroupMod::TransformOut:   return 1.0 - (1.0 - t) * (1.0 - t);
+    case GroupMod::TransformInOut: return t * t * (3.0 - 2.0 * t);
     case GroupMod::SineIn:    return SineIn(t);
     case GroupMod::SineOut:   return SineOut(t);
     case GroupMod::SineInOut: return EaseInOut(SineIn, SineOut, t);
@@ -702,6 +803,9 @@ double EaseProgress(GroupMod mod, double u) {    const double t = std::clamp(u, 
 
 const char* GroupModNameText(GroupMod mod) {
     switch (mod) {
+    case GroupMod::TransformIn:    return "transform-in";
+    case GroupMod::TransformOut:   return "transform-out";
+    case GroupMod::TransformInOut: return "transform";
     case GroupMod::SineIn:    return "sine-in";
     case GroupMod::SineOut:   return "sine-out";
     case GroupMod::SineInOut: return "sine";
@@ -804,6 +908,12 @@ GroupMod ParseGroupMod(const std::wstring& raw, bool* ok) {
         { "bouncein",      GroupMod::BounceIn },
         { "bounceout",     GroupMod::BounceOut },
         { "bounceinout",   GroupMod::BounceInOut },
+        { "transform",     GroupMod::TransformInOut },
+        { "transformin",   GroupMod::TransformIn },
+        { "transformout",  GroupMod::TransformOut },
+        { "transforminout", GroupMod::TransformInOut },
+        { "cross",         GroupMod::TransformInOut },
+        { "crossfade",     GroupMod::TransformInOut },
     };
 
     for (const Entry& e : table) {
@@ -907,6 +1017,17 @@ const wchar_t* UnitsName(ChartUnits units) {
 
 const wchar_t* CoordUnitsName(CoordUnits units) {
     return units == CoordUnits::Percent ? L"percent" : L"px";
+}
+
+std::wstring CoordSystemText(const CoordSystem& system) {
+    switch (system.kind) {
+    case CoordKind::Window:
+        return L"(window," + std::to_wstring(system.index) + L")";
+    case CoordKind::Object:
+        return L"(object," + std::to_wstring(system.index) + L")";
+    default:
+        return L"screen";
+    }
 }
 
 bool Chart::Empty() const {
@@ -1066,6 +1187,13 @@ std::vector<int> Chart::NeededWindows() const {
             indexes.push_back(p.window);
         }
     }
+    for (const TransformSegment& tr : transforms) {
+        if (tr.windows.empty()) {
+            indexes.push_back(0);
+        } else {
+            indexes.insert(indexes.end(), tr.windows.begin(), tr.windows.end());
+        }
+    }
     std::sort(indexes.begin(), indexes.end());
     indexes.erase(std::unique(indexes.begin(), indexes.end()), indexes.end());
     return indexes;
@@ -1082,6 +1210,11 @@ struct Call {
     std::wstring name;    // as written
     std::wstring args;
     int          reference = -1;   // <reference=N>: coordinates live in window N's frame
+    bool         hasTransform = false;   // <transform:(A,B)>
+    CoordSystem  fromCoord{};
+    CoordSystem  toCoord{};
+    int          transform = -1;   // member of a transform(…) { } { } block
+    int          transformSlot = 0;   // 0 = first block (A), 1 = second block (B)
 };
 
 struct Tangent {
@@ -1158,6 +1291,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         std::wstring     text;
         int              reference = 0;      // <reference=N>, valid only with hasReference
         bool             hasReference = false;
+        bool             hasTransform = false;   // <transform:(A,B)>
+        CoordSystem      fromCoord{};
+        CoordSystem      toCoord{};
     };
 
     std::vector<Item> items;
@@ -1169,14 +1305,50 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
 
+        auto MakeItem = [](ItemKind kind, size_t line, ClockMark mark, GroupTag tg,
+                           std::wstring text) {
+            Item it{};
+            it.kind = kind;
+            it.line = line;
+            it.clock = mark.clock;
+            it.hasClock = mark.hasClock;
+            it.windows = mark.windows;
+            it.tag = tg;
+            it.text = std::move(text);
+            it.reference = mark.hasReference ? mark.reference : 0;
+            it.hasReference = mark.hasReference;
+            it.hasTransform = mark.hasTransform;
+            it.fromCoord = mark.fromCoord;
+            it.toCoord = mark.toCoord;
+            return it;
+        };
+
         if (IsCloseBrace(t)) {
-            items.push_back(Item{ ItemKind::CloseGroup, line.number, 0, false, {},
-                                  hasTag ? tag : GroupTag{}, L"" });
+            items.push_back(MakeItem(ItemKind::CloseGroup, line.number, ClockMark{},
+                                     hasTag ? tag : GroupTag{}, L""));
             continue;
         }
         if (t.empty()) {
             error = AtLine(line.number, L"只有一个组标记，前面没有语句");
             return false;
+        }
+        // A bare "{" opens a plain block, and "{ statement }" on one line is a
+        // whole block; transform(…) pairs are written either way.
+        if (t == L"{") {
+            items.push_back(MakeItem(ItemKind::OpenGroup, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            continue;
+        }
+        if (t.size() > 2 && t.front() == L'{' && t.back() == L'}') {
+            std::wstring inner = t.substr(1, t.size() - 2);
+            Trim(inner);
+            items.push_back(MakeItem(ItemKind::OpenGroup, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{}, GroupTag{},
+                                     inner));
+            items.push_back(MakeItem(ItemKind::CloseGroup, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            continue;
         }
         if (t.front() == L'<') {
             size_t gt = t.find(L'>');
@@ -1191,31 +1363,25 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring rest = t.substr(gt + 1);
             Trim(rest);
             if (rest.empty()) {
-                items.push_back(Item{ ItemKind::Marker, line.number, mark.clock, mark.hasClock,
-                                      mark.windows, GroupTag{}, L"", mark.reference,
-                                      mark.hasReference });
+                items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
             } else if (rest == L"{") {
                 if (hasTag) {
                     error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=<group:2>");
                     return false;
                 }
-                items.push_back(Item{ ItemKind::OpenGroup, line.number, mark.clock, mark.hasClock,
-                                      mark.windows, GroupTag{}, L"", mark.reference,
-                                      mark.hasReference });
+                items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark, GroupTag{}, L""));
             } else if (IsCloseBrace(rest)) {
                 error = AtLine(line.number, L"<clock=N> 后面不要直接写“}”");
                 return false;
             } else {
-                items.push_back(Item{ ItemKind::Marker, line.number, mark.clock, mark.hasClock,
-                                      mark.windows, GroupTag{}, L"", mark.reference,
-                                      mark.hasReference });
-                items.push_back(Item{ ItemKind::Statement, line.number, 0, false, {},
-                                      hasTag ? tag : GroupTag{}, rest });
+                items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
+                items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{},
+                                         hasTag ? tag : GroupTag{}, rest));
             }
             continue;
         }
-        items.push_back(Item{ ItemKind::Statement, line.number, 0, false, {},
-                              hasTag ? tag : GroupTag{}, t });
+        items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{},
+                                 hasTag ? tag : GroupTag{}, t));
     }
 
     std::vector<Call> calls;
@@ -1226,13 +1392,24 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         std::vector<int> windows;
         size_t           firstCall = 0;
         int              reference = -1;   // -1 = absolute coordinates
+        bool             hasTransform = false;
+        CoordSystem      fromCoord{};
+        CoordSystem      toCoord{};
+        int              transform = -1;   // transform block this brace belongs to
+        int              transformSlot = 0;
     };
     std::vector<OpenBlock> blocks;
+    std::vector<TransformSegment> pairs;   // transform(…) { … } { … } blocks
+    int              pairIndex = -1;       // header parsed, waiting for its two braces
+    int              pairBlocks = 0;
     int              pendingClock = 0;         // clock of the next single statement
     bool             pendingHasClock = false;
     std::vector<int> pendingWindows;           // explicit windows of the next statement
     int              pendingReference = -1;    // <reference=N> of the next statement
     bool             pendingHasReference = false;
+    bool             pendingHasTransform = false;
+    CoordSystem      pendingFrom{};
+    CoordSystem      pendingTo{};
 
     for (size_t i = 0; i < items.size(); ++i) {
         Item& item = items[i];
@@ -1242,9 +1419,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             pendingWindows = item.windows;
             pendingReference = item.hasReference ? item.reference : -1;
             pendingHasReference = item.hasReference;
+            pendingHasTransform = item.hasTransform;
+            pendingFrom = item.fromCoord;
+            pendingTo = item.toCoord;
             continue;
         }
         if (item.kind == ItemKind::OpenGroup) {
+            if (pairIndex >= 0 && pairBlocks >= 2) {
+                error = AtLine(item.line, L"transform 后面只能跟两个“{}”块");
+                return false;
+            }
+            if (pairIndex >= 0 && !blocks.empty() && blocks.back().transform >= 0) {
+                error = AtLine(item.line, L"transform 的“{}”里只能放一条语句，不能再开块");
+                return false;
+            }
             // The mark may sit on the "{" line itself or on the line before it;
             // whatever is not written is inherited from the enclosing block.
             const int blockClock =
@@ -1261,16 +1449,51 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                   : (pendingHasReference
                                          ? pendingReference
                                          : (blocks.empty() ? -1 : blocks.back().reference));
+            const bool blockHasTransform =
+                item.hasTransform ? true
+                                  : (pendingHasTransform ? true
+                                                         : (blocks.empty() ? false
+                                                                          : blocks.back()
+                                                                                .hasTransform));
+            const CoordSystem blockFrom =
+                item.hasTransform ? item.fromCoord
+                                  : (pendingHasTransform ? pendingFrom
+                                                         : (blocks.empty() ? CoordSystem{}
+                                                                          : blocks.back().fromCoord));
+            const CoordSystem blockTo =
+                item.hasTransform ? item.toCoord
+                                  : (pendingHasTransform ? pendingTo
+                                                         : (blocks.empty() ? CoordSystem{}
+                                                                          : blocks.back().toCoord));
             pendingHasClock = false;
             pendingWindows.clear();
             pendingHasReference = false;
-            blocks.push_back(OpenBlock{ blockClock, blockWindows, calls.size(), blockReference });
+            pendingHasTransform = false;
+            OpenBlock nb{ blockClock, blockWindows, calls.size(), blockReference,
+                          blockHasTransform, blockFrom, blockTo };
+            if (pairIndex >= 0 && blocks.empty()) {
+                nb.transform = pairIndex;
+                nb.transformSlot = pairBlocks;
+
+                ++pairBlocks;
+            }
+            blocks.push_back(nb);
             continue;
         }
         if (item.kind == ItemKind::CloseGroup) {
             if (blocks.empty()) {
                 error = AtLine(item.line, L"多了一个“}”，前面没有开块的语句");
                 return false;
+            }
+            if (blocks.back().transform >= 0) {
+                const size_t n = calls.size() - blocks.back().firstCall;
+                if (n != 1) {
+                    error = AtLine(item.line, L"transform 的每个“{}”块里要有且只有一条语句");
+                    return false;
+                }
+                if (pairBlocks >= 2) {
+                    pairIndex = -1;
+                }
             }
             if (item.tag.number != 0) {
                 // Tag the whole block: every statement inside joins that group
@@ -1286,18 +1509,28 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
 
-        const int clockNumber =
+        int clockNumber =
             pendingHasClock ? pendingClock : (blocks.empty() ? 0 : blocks.back().clock);
         std::vector<int> callWindows = pendingWindows;
         if (callWindows.empty()) {
             callWindows = blocks.empty() ? std::vector<int>{} : blocks.back().windows;
         }
-        const int callReference =
+        int callReference =
             pendingHasReference ? pendingReference
                                 : (blocks.empty() ? -1 : blocks.back().reference);
+        bool callHasTransform =
+            pendingHasTransform ? true
+                                : (blocks.empty() ? false : blocks.back().hasTransform);
+        CoordSystem callFrom =
+            pendingHasTransform ? pendingFrom
+                                : (blocks.empty() ? CoordSystem{} : blocks.back().fromCoord);
+        CoordSystem callTo =
+            pendingHasTransform ? pendingTo
+                                : (blocks.empty() ? CoordSystem{} : blocks.back().toCoord);
         pendingHasClock = false;
         pendingWindows.clear();
         pendingHasReference = false;
+        pendingHasTransform = false;
 
         std::wstring statement = item.text;
         const size_t firstLine = item.line;
@@ -1366,16 +1599,149 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(firstLine, L"“(...)” 前面缺少函数名");
             return false;
         }
-        std::wstring args = statement.substr(open + 1);
-        if (!args.empty() && args.back() == L')') {
-            args.pop_back();
+        // The argument list ends at the parenthesis that closes the call; text
+        // after it is a trailing <…> mark, never part of the last argument.
+        size_t close = open;
+        int depth = 0;
+        bool inQuote = false;
+        for (; close < statement.size(); ++close) {
+            const wchar_t ch = statement[close];
+            if (ch == L'"') {
+                inQuote = !inQuote;
+            } else if (!inQuote && ch == L'(') {
+                ++depth;
+            } else if (!inQuote && ch == L')') {
+                --depth;
+                if (depth == 0) {
+                    break;
+                }
+            }
         }
-        calls.push_back(Call{ firstLine, clockNumber, item.tag.number, item.tag, callWindows,
-                              rawName, args, callReference });
+        if (close >= statement.size()) {
+            error = AtLine(firstLine, L"括号没有闭合的“)”");
+            return false;
+        }
+        std::wstring args = statement.substr(open + 1, close - open - 1);
+
+        // Scope may be overridden by a trailing <...> written after the call:
+        //   movePosition(...)<transform:(screen, (window,1))>
+        std::wstring tail = statement.substr(close + 1);
+        Trim(tail);
+        if (!tail.empty()) {
+            if (tail.size() < 3 || tail.front() != L'<' || tail.back() != L'>') {
+                error = AtLine(firstLine, L"语句后面只能再跟一个 <…> 标记，多了“" + tail + L"”");
+                return false;
+            }
+            ClockMark mark;
+            if (!ParseMark(tail.substr(1, tail.size() - 2), mark, firstLine, error)) {
+                return false;
+            }
+            if (mark.hasClock) {
+                clockNumber = mark.clock;
+            }
+            if (!mark.windows.empty()) {
+                callWindows = mark.windows;
+            }
+            if (mark.hasReference) {
+                callReference = mark.reference;
+            }
+            if (mark.hasTransform) {
+                callHasTransform = true;
+                callFrom = mark.fromCoord;
+                callTo = mark.toCoord;
+            }
+        }
+        // transform(overlay: …, offset: …, group: N) is a header for the two
+        // "{}" blocks that follow; it is not a call of its own.
+        if (Lower(rawName) == L"transform" || Lower(rawName) == L"transition") {
+            if (pairIndex >= 0) {
+                error = AtLine(firstLine, L"上一个 transform 还没有写完它的两个“{}”块");
+                return false;
+            }
+
+            TransformSegment tr{};
+            tr.line = firstLine;
+            tr.clock = clockNumber;
+            size_t positional = 0;
+            for (const std::wstring& arg : SplitArgs(args)) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!ParseNumber(arg, n) || positional > 1) {
+                        error = AtLine(firstLine,
+                                       L"transform 的参数要写成 overlay: 0..1, offset: 0..1, group: N");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        tr.overlay = n;
+                    } else {
+                        tr.offset = n;
+                    }
+                    ++positional;
+                    continue;
+                }
+                if (name == L"overlay" || name == L"blend") {
+                    if (!ParseNumber(value, tr.overlay)) {
+                        error = AtLine(firstLine, L"overlay 要是 0 到 1 之间的数字");
+                        return false;
+                    }
+                } else if (name == L"offset" || name == L"at" || name == L"pos") {
+                    if (!ParseNumber(value, tr.offset)) {
+                        error = AtLine(firstLine, L"offset 要是 0 到 1 之间的数字");
+                        return false;
+                    }
+                } else if (name == L"group" || name == L"g") {
+                    if (!ParseInteger(value, tr.group) || tr.group < 1 || tr.group > 64) {
+                        error = AtLine(firstLine, L"transform 的 group 要是 1 到 64 的整数");
+                        return false;
+                    }
+                } else {
+                    error = AtLine(firstLine, L"transform 不支持参数 “" + name + L"”");
+                    return false;
+                }
+            }
+            if (tr.overlay < 0.0 || tr.overlay > 1.0) {
+                error = AtLine(firstLine, L"overlay 要是 0 到 1 之间的数字");
+                return false;
+            }
+            if (tr.offset < 0.0 || tr.offset > 1.0) {
+                error = AtLine(firstLine, L"offset 要是 0 到 1 之间的数字");
+                return false;
+            }
+            if (callWindows.empty()) {
+                tr.windows = blocks.empty() ? std::vector<int>{} : blocks.back().windows;
+            } else {
+                tr.windows = callWindows;
+            }
+            pairs.push_back(std::move(tr));
+            pairIndex = static_cast<int>(pairs.size()) - 1;
+            pairBlocks = 0;
+                        continue;
+        }
+
+        Call nc{ firstLine, clockNumber, item.tag.number, item.tag, callWindows,
+                 rawName, args, callReference, callHasTransform, callFrom, callTo };
+        if (!blocks.empty() && blocks.back().transform >= 0) {
+            nc.transform = blocks.back().transform;
+            nc.transformSlot = blocks.back().transformSlot;
+
+            if (nc.group != 0) {
+                error = AtLine(firstLine,
+                               L"transform 块里的语句不要再写组标记，组号写在 transform(…) 里");
+                return false;
+            }
+        }
+        calls.push_back(std::move(nc));
     }
 
     if (!blocks.empty()) {
         error = L"<clock=N>{ 的块没有闭合的“}”";
+        return false;
+    }
+    if (pairIndex >= 0) {
+        error = AtLine(pairs[static_cast<size_t>(pairIndex)].line,
+                       L"transform 后面要跟两个“{}”块，每个块里一条轨迹");
         return false;
     }
 
@@ -1411,6 +1777,27 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 existing->startMs = call.tag.start;
                 existing->endMs = call.tag.end;
             }
+        }
+    }
+
+    // transform blocks can name a group of their own, with no range: their
+    // members give it one.
+    for (const TransformSegment& tr : pairs) {
+        if (tr.group == 0) {
+            continue;
+        }
+        bool found = false;
+        for (const Group& g : chart.groups) {
+            if (g.number == tr.group) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            Group g{};
+            g.number = tr.group;
+            g.line = tr.line;
+            chart.groups.push_back(g);
         }
     }
 
@@ -1776,8 +2163,46 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         if (!chart.FindWindow(obj.window)) {
             error = AtLine(call.line, L"addObject 的 window " + std::to_wstring(obj.window) +
-                                          L" 还没有用 addWindow 声明");
+                                          L" 号窗口还没有用 addWindow 声明");
             return false;
+        }
+
+        // Coordinate system of the object itself: none (client area of the
+        // window showing it), <reference=N> (window N's centre), or
+        // <transform:(S,S)> (screen / (window,N) / (object,N)).
+        if (call.hasTransform) {
+            if (call.fromCoord.kind != call.toCoord.kind ||
+                call.fromCoord.index != call.toCoord.index) {
+                error = AtLine(call.line, L"addObject 没有轨迹；transform 的起点和终点要写同一个坐标系");
+                return false;
+            }
+            obj.freeSpace = true;
+            obj.space = call.fromCoord;
+        } else if (call.reference >= 0) {
+            obj.freeSpace = true;
+            obj.space.kind = CoordKind::Window;
+            obj.space.index = call.reference;
+        }
+        if (obj.freeSpace) {
+            if (obj.space.kind == CoordKind::Window && obj.space.index != 0 &&
+                !chart.FindWindow(obj.space.index)) {
+                error = AtLine(call.line, L"addObject 的参考窗口 " +
+                                              std::to_wstring(obj.space.index) +
+                                              L" 号窗口还没有用 addWindow 声明");
+                return false;
+            }
+            if (obj.space.kind == CoordKind::Object) {
+                if (obj.space.index == obj.index) {
+                    error = AtLine(call.line, L"addObject 不能以自己为坐标原点");
+                    return false;
+                }
+                if (!chart.FindObject(obj.space.index)) {
+                    error = AtLine(call.line, L"addObject 的参考对象 " +
+                                                  std::to_wstring(obj.space.index) +
+                                              L" 行重复了（对象编号在全谱唯一）");
+                    return false;
+                }
+            }
         }
         for (const ChartObject& prev : chart.objects) {
             if (prev.index == obj.index) {
@@ -1964,7 +2389,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (number == 0) {
-            error = AtLine(call.line, L"0 是主计时器，不能再用 addClock 定义");
+            error = AtLine(call.line, L"0 号是主计时器，不能再被 addClock 定义");
             return false;
         }
         if (number < 1 || number > 64) {
@@ -1992,7 +2417,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     std::vector<Tangent> tangents;
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
-        if (fn == L"addwindow" || fn == L"add_window" || fn == L"window") {
+                if (fn == L"addwindow" || fn == L"add_window" || fn == L"window") {
             continue;   // declarations were collected above
         }
         if (fn == L"bindwindow" || fn == L"bind_window") {
@@ -2004,10 +2429,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (call.reference >= 0 &&
             (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
              fn == L"adjustclock" || fn == L"adjust" || fn == L"addwindow" ||
-             fn == L"add_window" || fn == L"bindwindow" || fn == L"bind_window" ||
-             fn == L"addobject" || fn == L"add_object" || fn == L"object")) {
+             fn == L"add_window" || fn == L"bindwindow" || fn == L"bind_window")) {
             error = AtLine(call.line, L"<reference=N> 只能给排动作的语句用（movePosition / "
                                       L"controlSize / controlState / animateParameter）");
+            return false;
+        }
+        if (call.hasTransform && call.reference >= 0) {
+            error = AtLine(call.line, L"<transform:(…)> 和 <reference=N> 只能二选一");
             return false;
         }
         if (!call.windows.empty() &&
@@ -2107,8 +2535,44 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
             if (call.windows.empty() && call.reference == 0) {
-                error = AtLine(call.line, L"<reference=0> 不能用来动默认的 0 号窗口（自己参考自己）");
+                error = AtLine(call.line, L"<reference=0> 不能指向默认的 0 号窗口（自己参考自己）");
                 return false;
+            }
+        }
+
+        // <transform:(A,B)>: both ends must name something that exists, and a
+        // position statement must not read the frame of a window it moves itself.
+        if (call.hasTransform) {
+            if (fn == L"controlsize" || fn == L"size" || fn == L"controlstate" ||
+                fn == L"state" || fn == L"adjustclock" || fn == L"adjust") {
+                error = AtLine(call.line, L"<transform:(…)> 只给位置轨迹用（movePosition / "
+                                           L"animateParameter 改对象宽高时要大于 0（不超过 20000）");
+                return false;
+            }
+            for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
+                if (cs.kind == CoordKind::Window) {
+                    if (cs.index != 0 && chart.FindWindow(cs.index) == nullptr) {
+                        error = AtLine(call.line, L"<transform> 里的 " +
+                                                      std::to_wstring(cs.index) +
+                                                      L" 号窗口还没有用 addWindow 声明");
+                        return false;
+                    }
+                    for (const int target : call.windows) {
+                        if (target == cs.index) {
+                            error = AtLine(call.line,
+                                           L"<transform> 不能拿这个语句自己动的窗口 " +
+                                               std::to_wstring(target) + L" 当坐标原点");
+                            return false;
+                        }
+                    }
+                } else if (cs.kind == CoordKind::Object) {
+                    if (chart.FindObject(cs.index) == nullptr) {
+                        error = AtLine(call.line, L"<transform> 里的对象 " +
+                                                      std::to_wstring(cs.index) +
+                                                  L" 还没有用 addObject 声明");
+                        return false;
+                    }
+                }
             }
         }
 
@@ -2206,7 +2670,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     std::wstring inner;
                     if (value.size() < 3 || value.back() != L')' ||
                         value.find(L'(') == std::wstring::npos) {
-                        error = AtLine(call.line, L"animateParameter 的 object 要写成 "
+                        error = AtLine(call.line, L"animateParameter 的 object 要写成 object: obj(N)"
                                                       L"window(0) / clock(2) / obj(3)");
                         return false;
                     }
@@ -2248,7 +2712,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                         objectIsClock = true;
                     } else {
-                        error = AtLine(call.line, L"animateParameter 的 object 只能是 "
+                        error = AtLine(call.line, L"animateParameter 的 object 只能是 obj(N)"
                                                       L"window(…) / clock(…) / obj(…)");
                         return false;
                     }
@@ -2264,7 +2728,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     std::wstring key = Lower(value);
                     Trim(key);
                     if (SlotOf(key) < 0) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 只能是 "
+                        error = AtLine(call.line, L"animateParameter 的 parameter 只能是 x / y / width / height"
                                                       L"x / y / width / height / bpm，不认识 “" + value + L"”");
                         return false;
                     }
@@ -2295,7 +2759,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         nums.push_back(n);
                     }
                     if (nums.size() != 2) {
-                        error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值) 两个数");
+                        error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值)，两个都要有");
                         return false;
                     }
                     valueFrom = nums[0];
@@ -2363,7 +2827,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
 
                 if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
-                    error = AtLine(call.line, L"animateParameter 的 " + name + L" 要写成 (…)");
+                    error = AtLine(call.line, L"animateParameter 的 " + name + L" 只能写一次");
                     return false;
                 }
 
@@ -2401,9 +2865,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
 
             if (positional < 2) {
-                error = AtLine(call.line, L"animateParameter 需要写成 "
-                                              L"animateParameter(t1, t2, object: window(0), "
-                                              L"parameter: x, value: (from, to))");
+                error = AtLine(call.line, L"animateParameter 的结束时间必须大于开始时间");
+
+
                 return false;
             }
 
@@ -2541,16 +3005,42 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         error = AtLine(call.line, L"animateParameter 指向对象时不支持 bpm");
                         return false;
                     }
+                    if (slot >= 2 && (call.hasTransform || call.reference >= 0)) {
+                        error = AtLine(call.line, L"<transform> / <reference> 只影响 x、y，"
+                                                  L"宽高跟坐标系无关，直接用像素或百分比");
+                        return false;
+                    }
                 }
-                if (call.reference >= 0) {
-                    error = AtLine(call.line, L"对象不需要 <reference=N>，它的坐标本来就相对显示它的窗口");
-                    return false;
-                }
-                if (chart.FindObject(objectShape) == nullptr) {
+                const ChartObject* shape = chart.FindObject(objectShape);
+                if (shape == nullptr) {
                     error = AtLine(call.line, L"animateParameter 指向的对象 " +
                                                   std::to_wstring(objectShape) +
                                                   L" 还没有用 addObject 声明");
                     return false;
+                }
+                if ((call.hasTransform || call.reference >= 0) && !shape->freeSpace) {
+                    error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
+                                                  L" 用的是显示窗口的客户区坐标；先在 addObject 里 "
+                                                  L"用 <reference> 或 <transform> 选好坐标系");
+                    return false;
+                }
+                if (call.hasTransform) {
+                    for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
+                        if (cs.kind == CoordKind::Window && cs.index != 0 &&
+                            chart.FindWindow(cs.index) == nullptr) {
+                            error = AtLine(call.line, L"<transform> 里的窗口 " +
+                                                          std::to_wstring(cs.index) +
+                                                          L" 还没有用 addWindow 声明");
+                            return false;
+                        }
+                        if (cs.kind == CoordKind::Object &&
+                            chart.FindObject(cs.index) == nullptr) {
+                            error = AtLine(call.line, L"<transform> 里的对象 " +
+                                                          std::to_wstring(cs.index) +
+                                                  L" 还没有用 addObject 声明");
+                            return false;
+                        }
+                    }
                 }
 
                 for (const int slot : slots) {
@@ -2609,6 +3099,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.prop = prop;
                     seg.from = from;
                     seg.to = to;
+                    if (call.hasTransform) {
+                        seg.hasTransform = true;
+                        seg.fromCoord = call.fromCoord;
+                        seg.toCoord = call.toCoord;
+                    } else if (call.reference >= 0) {
+                        seg.hasTransform = true;
+                        seg.fromCoord.kind = CoordKind::Window;
+                        seg.fromCoord.index = call.reference;
+                        seg.toCoord = seg.fromCoord;
+                    }
                     clock->objParams.push_back(seg);
                 }
                 continue;
@@ -2617,6 +3117,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             const bool wantsBpm = std::find(slots.begin(), slots.end(), 4) != slots.end();
             if (wantsBpm) {
                 error = AtLine(call.line, L"animateParameter 指向窗口时不支持 bpm");
+                return false;
+            }
+            if ((call.hasTransform || call.reference >= 0) &&
+                std::find_if(slots.begin(), slots.end(),
+                             [](int s) { return s >= 2; }) != slots.end()) {
+                error = AtLine(call.line, L"<transform> / <reference> 只影响 x、y，宽高与坐标系无关");
                 return false;
             }
             for (const int index : targets) {
@@ -2692,6 +3198,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.group = call.group;
                     seg.window = index;
                     seg.reference = call.reference;
+                    seg.hasTransform = call.hasTransform;
+                    seg.fromCoord = call.fromCoord;
+                    seg.toCoord = call.toCoord;
                     seg.prop = prop;
                     seg.from = from;
                     seg.to = to;
@@ -2992,6 +3501,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             seg.group = call.group;
             seg.windows = call.windows;
             seg.reference = call.reference;
+            seg.hasTransform = call.hasTransform;
+            seg.fromCoord = call.fromCoord;
+            seg.toCoord = call.toCoord;
             if (seg.windows.empty()) {
                 seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
             }
@@ -3011,7 +3523,51 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 seg.points.push_back(p);
             }
-            clock->moves.push_back(std::move(seg));
+                        if (call.transform >= 0) {
+                TransformSegment& tr = pairs[call.transform];
+                if (tr.group != 0 && seg.group != 0 && tr.group != seg.group) {
+                    error = AtLine(call.line, L"transform 的组号和块的组标记不一致");
+                    return false;
+                }
+                if (seg.hasTransform &&
+                    (seg.fromCoord.kind != seg.toCoord.kind ||
+                     seg.fromCoord.index != seg.toCoord.index)) {
+                    error = AtLine(call.line,
+                                   L"transform 块里的语句要固定在一个坐标系里，写成 <transform:((S), (S))>");
+                    return false;
+                }
+                if (tr.clock != call.clockNumber) {
+                    error = AtLine(call.line, L"transform 的两条轨迹要在同一个计时器里");
+                    return false;
+                }
+                seg.masterStartMs = (clock->number == 0)
+                                        ? seg.startMs
+                                        : ClockMasterAt(*clock, seg.startMs, chart.bpm);
+                seg.masterEndMs = (clock->number == 0)
+                                      ? seg.endMs
+                                      : ClockMasterAt(*clock, seg.endMs, chart.bpm);
+                seg.group = tr.group;
+                if (!tr.hasA) {
+                    tr.windows = seg.windows;
+                    tr.a = std::move(seg);
+                    tr.hasA = true;
+                } else {
+                    if (tr.a.windows != seg.windows) {
+                        error = AtLine(call.line,
+                                       L"transform 的两条轨迹要驱动同一批窗口（<window=(…)> 要一致）");
+                        return false;
+                    }
+                    if (std::fabs(tr.a.startMs - seg.startMs) > 0.5 ||
+                        std::fabs(tr.a.endMs - seg.endMs) > 0.5) {
+                        error = AtLine(call.line, L"transform 的两条轨迹时间段要一致");
+                        return false;
+                    }
+                    tr.b = std::move(seg);
+                    tr.hasB = true;
+                }
+            } else {
+                clock->moves.push_back(std::move(seg));
+            }
         } else if (fn == L"controlsize" || fn == L"size") {
             std::vector<double> v;
             for (const std::wstring& part : parts) {
@@ -3161,7 +3717,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
     }
 
-    if (chart.Empty()) {
+    if (chart.Empty() && pairs.empty()) {
         error = L"谱面里没有任何 movePosition / controlSize / animateParameter / addObject";
         return false;
     }
@@ -3185,6 +3741,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         group->mod = t.mod;
     }
 
+    // transform blocks are parsed, now that both members were seen: each pair
+    // becomes one blend track over the shared span.
+    for (TransformSegment& tr : pairs) {
+        if (!tr.hasA || !tr.hasB) {
+            error = AtLine(tr.line, L"transform 的两个“{}”块里都要有 movePosition");
+            return false;
+        }
+        chart.transforms.push_back(std::move(tr));
+    }
+
     auto byStart = [](const auto& a, const auto& b) { return a.startMs < b.startMs; };
 
     // Overall length comes from the master clock only.
@@ -3194,6 +3760,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     }
     for (const SizeSegment& s : chart.clocks[0].sizes) {
         masterMs = std::max(masterMs, s.endMs);
+    }
+    for (const TransformSegment& tr : chart.transforms) {
+        masterMs = std::max(masterMs, std::max(tr.a.masterEndMs, tr.b.masterEndMs));
     }
     if (declaredDuration > masterMs) {
         masterMs = declaredDuration;
@@ -3278,14 +3847,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     for (size_t i = 1; i < chart.clocks[0].moves.size(); ++i) {
         if (TrackClash(chart.clocks[0].moves, i)) {
             error = AtLine(chart.clocks[0].moves[i].line,
-                           L"movePosition 和同一个窗口的上一段时段重叠了");
+                               L"movePosition 和同一个窗口的上一段时段重叠了");
             return false;
         }
     }
     for (size_t i = 1; i < chart.clocks[0].sizes.size(); ++i) {
         if (TrackClash(chart.clocks[0].sizes, i)) {
             error = AtLine(chart.clocks[0].sizes[i].line,
-                           L"controlSize 和同一个窗口的上一段时段重叠了");
+                               L"controlSize 和同一个窗口的上一段时段重叠了");
             return false;
         }
     }
@@ -3356,6 +3925,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 hi = any ? std::max(hi, p.masterEndMs) : p.masterEndMs;
                 any = true;
             }
+        }
+        for (const TransformSegment& tr : chart.transforms) {
+            if (tr.group != g.number) {
+                continue;
+            }
+            lo = any ? std::min(lo, tr.a.masterStartMs) : tr.a.masterStartMs;
+            hi = any ? std::max(hi, tr.a.masterEndMs) : tr.a.masterEndMs;
+            any = true;
         }
         if (!any) {
             error = AtLine(g.line, L"操作组 " + std::to_wstring(g.number) + L" 没有任何语句");
@@ -3438,6 +4015,7 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
 }
 
 ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, int depth);
+ObjectScreenBox ObjectScreenBoxDepth(const Chart& chart, double tMs, int objectIndex, int depth);
 
 namespace {
 
@@ -3558,6 +4136,59 @@ double LocalToScreenH(const Chart&, const LocalFrame&, double h) {
     return h;
 }
 
+// A coordinate system resolved to a point in screen pixels. Screen is the
+// virtual desktop's top-left, a window / object is its centre at this instant.
+struct CoordOrigin {
+    bool   ok = false;
+    double x = 0.0;
+    double y = 0.0;
+};
+
+CoordOrigin OriginOf(const Chart& chart, double tMs, const CoordSystem& system, int depth) {
+    CoordOrigin out;
+    if (depth > 8) {
+        return out;
+    }
+    if (system.kind == CoordKind::Screen) {
+        out.ok = true;
+        out.x = Screen().left;
+        out.y = Screen().top;
+        return out;
+    }
+    if (system.kind == CoordKind::Window) {
+        const LocalFrame f = FrameOf(chart, tMs, system.index, depth + 1);
+        if (f.ok) {
+            out.ok = true;
+            out.x = f.left + f.w / 2.0;
+            out.y = f.top + f.h / 2.0;
+        }
+        return out;
+    }
+    const ObjectScreenBox box = ObjectScreenBoxDepth(chart, tMs, system.index, depth + 1);
+    if (box.ok) {
+        out.ok = true;
+        out.x = box.x + box.width / 2.0;
+        out.y = box.y + box.height / 2.0;
+    }
+    return out;
+}
+
+// Written value (already converted to screen px at parse time) -> position in
+// the given system. Screen keeps it as is; relative systems add the offset to
+// the origin. `percent` values were converted against the virtual screen, so
+// the offset is (value - screen origin) in every case.
+double InSystemX(const Chart& chart, const CoordOrigin& origin, double px) {
+    const double offset =
+        (chart.coords == CoordUnits::Percent) ? (px - Screen().left) : px;
+    return origin.x + offset;
+}
+
+double InSystemY(const Chart& chart, const CoordOrigin& origin, double px) {
+    const double offset =
+        (chart.coords == CoordUnits::Percent) ? (px - Screen().top) : px;
+    return origin.y + offset;
+}
+
 } // namespace
 
 // Reference windows ask for another window's sample at the same instant, and a
@@ -3653,7 +4284,41 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 continue;
             }
             const LocalFrame frame =
-                (m.reference >= 0) ? FrameOf(chart, tMs, m.reference, depth) : LocalFrame{};
+                (!m.hasTransform && m.reference >= 0)
+                    ? FrameOf(chart, tMs, m.reference, depth)
+                    : LocalFrame{};
+            // Places a written point (screen px, as converted at parse time).
+            // With <transform> the origin slides from the start system to the
+            // end system as the curve advances, so the path starts where the
+            // start frame says and lands where the end frame says.
+            const auto Place = [&](double x, double y, double u) -> POINT {
+                if (m.hasTransform) {
+                    CoordOrigin a = OriginOf(chart, tMs, m.fromCoord, depth);
+                    CoordOrigin b = OriginOf(chart, tMs, m.toCoord, depth);
+                    if (!a.ok) {
+                        a = b;
+                    }
+                    if (!b.ok) {
+                        b = a;
+                    }
+                    if (a.ok) {
+                        const double f = std::clamp(u, 0.0, 1.0);
+                        CoordOrigin mixed;
+                        mixed.ok = true;
+                        mixed.x = a.x + (b.x - a.x) * f;
+                        mixed.y = a.y + (b.y - a.y) * f;
+                        x = InSystemX(chart, mixed, x);
+                        y = InSystemY(chart, mixed, y);
+                    }
+                } else if (frame.ok) {
+                    x = LocalToScreenX(chart, frame, x);
+                    y = LocalToScreenY(chart, frame, y);
+                }
+                POINT p{};
+                p.x = static_cast<LONG>(std::llround(x));
+                p.y = static_cast<LONG>(std::llround(y));
+                return p;
+            };
             const Group* g = (m.group != 0) ? chart.FindGroup(m.group) : nullptr;
             double lt = local;
             if (g) {
@@ -3663,10 +4328,9 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 out.hasPosition = true;
                 wrotePosition = true;
                 if (tMs >= g->endMs) {
-                    out.center.x = static_cast<LONG>(std::llround(
-                        LocalToScreenX(chart, frame, static_cast<double>(m.points.back().x))));
-                    out.center.y = static_cast<LONG>(std::llround(
-                        LocalToScreenY(chart, frame, static_cast<double>(m.points.back().y))));
+                    const POINT p = Place(static_cast<double>(m.points.back().x),
+                                          static_cast<double>(m.points.back().y), 1.0);
+                    out.center = p;
                     continue;
                 }
                 lt = GroupLocal(*g);   // may run past the segment on purpose
@@ -3677,10 +4341,9 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 out.hasPosition = true;
                 wrotePosition = true;
                 if (local >= m.endMs) {
-                    out.center.x = static_cast<LONG>(std::llround(
-                        LocalToScreenX(chart, frame, static_cast<double>(m.points.back().x))));
-                    out.center.y = static_cast<LONG>(std::llround(
-                        LocalToScreenY(chart, frame, static_cast<double>(m.points.back().y))));
+                    const POINT p = Place(static_cast<double>(m.points.back().x),
+                                          static_cast<double>(m.points.back().y), 1.0);
+                    out.center = p;
                     continue;
                 }
             }
@@ -3699,12 +4362,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             double y = 0.0;
             EvaluateBezier(m.points, u, x, y);
             wrotePosition = true;
-            if (frame.ok) {
-                x = LocalToScreenX(chart, frame, x);
-                y = LocalToScreenY(chart, frame, y);
-            }
-            out.center.x = static_cast<LONG>(std::llround(x));
-            out.center.y = static_cast<LONG>(std::llround(y));
+            out.center = Place(x, y, u);
         }
 
         // Size: linear between the two declared sizes, held afterwards.
@@ -3794,7 +4452,25 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             double u = (span > 0.0) ? (lt - p.startMs) / span : 1.0;
             u = std::clamp(u, 0.0, 1.0);
             double value = p.from + (p.to - p.from) * u;
-            if (p.reference >= 0) {
+            if (p.hasTransform && (p.prop == WindowParamProp::X ||
+                                   p.prop == WindowParamProp::Y)) {
+                CoordOrigin a = OriginOf(chart, tMs, p.fromCoord, depth);
+                CoordOrigin b = OriginOf(chart, tMs, p.toCoord, depth);
+                if (!a.ok) {
+                    a = b;
+                }
+                if (!b.ok) {
+                    b = a;
+                }
+                if (a.ok) {
+                    CoordOrigin mixed;
+                    mixed.ok = true;
+                    mixed.x = a.x + (b.x - a.x) * u;
+                    mixed.y = a.y + (b.y - a.y) * u;
+                    value = (p.prop == WindowParamProp::X) ? InSystemX(chart, mixed, value)
+                                                           : InSystemY(chart, mixed, value);
+                }
+            } else if (p.reference >= 0) {
                 const LocalFrame frame = FrameOf(chart, tMs, p.reference, depth);
                 if (frame.ok) {
                     if (p.prop == WindowParamProp::X) {
@@ -3828,6 +4504,90 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
 
     }
 
+    // transform(…) { A } { B }: two trajectories of the same windows written in
+    // two coordinate systems. The result leaves A and enters B around
+    // `offset`, across a zone `overlay` wide, eased by the group's tangent.
+    for (const TransformSegment& tr : chart.transforms) {
+        if (!TargetsWindow(tr.windows)) {
+            continue;
+        }
+        const auto PositionOf = [&](const MoveSegment& m, double local) -> POINT {
+            const double span = m.endMs - m.startMs;
+            double u = (span > 0.0) ? (local - m.startMs) / span : 1.0;
+            u = std::clamp(u, 0.0, 1.0);
+            double x = 0.0;
+            double y = 0.0;
+            EvaluateBezier(m.points, u, x, y);
+            if (m.hasTransform) {
+                const CoordOrigin o = OriginOf(chart, tMs, m.fromCoord, depth);
+                if (o.ok) {
+                    x = InSystemX(chart, o, x);
+                    y = InSystemY(chart, o, y);
+                }
+            }
+            POINT p{};
+            p.x = static_cast<LONG>(std::llround(x));
+            p.y = static_cast<LONG>(std::llround(y));
+            return p;
+        };
+        double lo = std::min(tr.a.masterStartMs, tr.b.masterStartMs);
+        double hi = std::max(tr.a.masterEndMs, tr.b.masterEndMs);
+        const Group* g = (tr.group != 0) ? chart.FindGroup(tr.group) : nullptr;
+        if (g) {
+            lo = g->startMs;
+            hi = g->endMs;
+        }
+        const double span = hi - lo;
+        const double p = (span > 0.0) ? std::clamp((tMs - lo) / span, 0.0, 1.0) : 1.0;
+        double w = 0.0;
+        if (tr.overlay <= 1e-9) {
+            w = (p >= tr.offset) ? 1.0 : 0.0;
+        } else {
+            const double half = tr.overlay * 0.5;
+            w = std::clamp((p - (tr.offset - half)) / tr.overlay, 0.0, 1.0);
+        }
+        if (g) {
+            switch (g->mod) {
+            case GroupMod::TransformIn:
+            case GroupMod::TransformOut:
+            case GroupMod::TransformInOut:
+                w = EaseProgress(g->mod, w);
+                break;
+            default:
+                break;
+            }
+        }
+        // Each member is asked for its own local time; both are declared over the
+        // same master span, so one conversion per clock covers the pair.
+        double local = tMs;
+        const Clock* tc = nullptr;
+        for (const Clock& c : chart.clocks) {
+            if (c.number == tr.clock) {
+                tc = &c;
+                break;
+            }
+        }
+        if (tc) {
+            if (tc->number != 0) {
+                if (tMs < tc->startMs || tMs >= tc->endMs) {
+                    continue;
+                }
+                local = ClockLocalMs(*tc, tMs, chart.bpm);
+            }
+        }
+        const POINT pa = PositionOf(tr.a, local);
+        const POINT pb = PositionOf(tr.b, local);
+        const double x = static_cast<double>(pa.x) + (static_cast<double>(pb.x) - pa.x) * w;
+        const double y = static_cast<double>(pa.y) + (static_cast<double>(pb.y) - pa.y) * w;
+        out.hasPosition = true;
+        out.hasX = true;
+        out.hasY = true;
+        out.x = x;
+        out.y = y;
+        out.center.x = static_cast<LONG>(std::llround(x));
+        out.center.y = static_cast<LONG>(std::llround(y));
+    }
+
     if (out.hasX && out.hasY) {
         out.hasPosition = true;
         out.center.x = static_cast<LONG>(std::llround(out.x));
@@ -3850,7 +4610,21 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
     return SampleChartDepth(chart, tMs, windowIndex, 0);
 }
 
-ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex) {
+ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex);
+
+namespace {
+
+double PxOfX(const Chart& chart, double v) {
+    return (chart.coords == CoordUnits::Percent) ? Screen().left + v * Screen().w : v;
+}
+
+double PxOfY(const Chart& chart, double v) {
+    return (chart.coords == CoordUnits::Percent) ? Screen().top + v * Screen().h : v;
+}
+
+} // namespace
+
+ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex, int depth) {
     ObjectGeometry out;
     const ChartObject* obj = chart.FindObject(objectIndex);
     if (!obj) {
@@ -3860,6 +4634,58 @@ ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex) {
     out.y = obj->y;
     out.width = obj->width;
     out.height = obj->height;
+
+    // Where the object lives: an explicit system (screen / window / object) or
+    // the client box of the window that shows it (the original behaviour).
+    LocalFrame home{};
+    CoordOrigin base{};
+    if (obj->freeSpace) {
+        base = OriginOf(chart, tMs, obj->space, depth + 1);
+        if (!base.ok) {
+            base.ok = true;   // a broken reference falls back to the screen frame
+            base.x = Screen().left;
+            base.y = Screen().top;
+        }
+    } else {
+        home = FrameOf(chart, tMs, obj->window, depth + 1);
+    }
+
+    const auto SX = [&](double v) {
+        if (obj->freeSpace) {
+            return InSystemX(chart, base, PxOfX(chart, v));
+        }
+        return home.ok ? home.left + (obj->percent ? v * home.w : v) : PxOfX(chart, v);
+    };
+    const auto SY = [&](double v) {
+        if (obj->freeSpace) {
+            return InSystemY(chart, base, PxOfY(chart, v));
+        }
+        return home.ok ? home.top + (obj->percent ? v * home.h : v) : PxOfY(chart, v);
+    };
+    const auto SW = [&](double v) {
+        if (obj->freeSpace) {
+            return obj->percent ? v * Screen().w : v;
+        }
+        if (!home.ok) {
+            return obj->percent ? v * Screen().w : v;
+        }
+        return obj->percent ? v * home.w : v;
+    };
+    const auto SH = [&](double v) {
+        if (obj->freeSpace) {
+            return obj->percent ? v * Screen().h : v;
+        }
+        if (!home.ok) {
+            return obj->percent ? v * Screen().h : v;
+        }
+        return obj->percent ? v * home.h : v;
+    };
+
+    out.hasBox = true;
+    out.boxWidth = SW(out.width);
+    out.boxHeight = SH(out.height);
+    double sx = SX(out.x);
+    double sy = SY(out.y);
 
     std::vector<const Clock*> ordered;
     ordered.reserve(chart.clocks.size());
@@ -3910,24 +4736,74 @@ ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex) {
             double u = (span > 0.0) ? (lt - p.startMs) / span : 1.0;
             u = std::clamp(u, 0.0, 1.0);
             const double value = p.from + (p.to - p.from) * u;
+
+            // A track can carry its own <transform>: x and y may then land in
+            // different systems, so each axis resolves its own origin here.
+            CoordOrigin mixed{};
+            if (p.hasTransform) {
+                CoordOrigin a = OriginOf(chart, tMs, p.fromCoord, depth + 1);
+                CoordOrigin b = OriginOf(chart, tMs, p.toCoord, depth + 1);
+                if (!a.ok) {
+                    a = b;
+                }
+                if (!b.ok) {
+                    b = a;
+                }
+                if (a.ok) {
+                    mixed.ok = true;
+                    mixed.x = a.x + (b.x - a.x) * u;
+                    mixed.y = a.y + (b.y - a.y) * u;
+                }
+            }
+
             switch (p.prop) {
             case ObjectParamProp::X:
                 out.x = value;
+                sx = mixed.ok ? InSystemX(chart, mixed, PxOfX(chart, value)) : SX(value);
                 break;
             case ObjectParamProp::Y:
                 out.y = value;
+                sy = mixed.ok ? InSystemY(chart, mixed, PxOfY(chart, value)) : SY(value);
                 break;
             case ObjectParamProp::Width:
                 out.width = value;
+                out.boxWidth = SW(value);
                 break;
             case ObjectParamProp::Height:
                 out.height = value;
+                out.boxHeight = SH(value);
                 break;
             }
         }
     }
+
+    out.boxX = sx;
+    out.boxY = sy;
     return out;
 }
+
+ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex) {
+    return SampleObjectDepth(chart, tMs, objectIndex, 0);
+}
+
+ObjectScreenBox ObjectScreenBoxDepth(const Chart& chart, double tMs, int objectIndex, int depth) {
+    ObjectScreenBox box;
+    const ObjectGeometry g = SampleObjectDepth(chart, tMs, objectIndex, depth);
+    if (!g.hasBox) {
+        return box;
+    }
+    box.ok = true;
+    box.x = g.boxX;
+    box.y = g.boxY;
+    box.width = g.boxWidth;
+    box.height = g.boxHeight;
+    return box;
+}
+
+ObjectScreenBox ObjectScreenBoxAt(const Chart& chart, double tMs, int objectIndex) {
+    return ObjectScreenBoxDepth(chart, tMs, objectIndex, 0);
+}
+
 
 std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex) {
     std::vector<int> windows;
@@ -3970,11 +4846,24 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         const ObjectGeometry g = SampleObject(chart, tMs, o.index);
         DrawnObject d;
         d.index = o.index;
-        d.x = g.x;
-        d.y = g.y;
-        d.width = g.width;
-        d.height = g.height;
-        d.percent = o.percent;
+        if (o.freeSpace) {
+            const ObjectScreenBox box = ObjectScreenBoxDepth(chart, tMs, o.index, 0);
+            if (!box.ok) {
+                continue;
+            }
+            d.space = 1;
+            d.x = box.x;
+            d.y = box.y;
+            d.width = box.width;
+            d.height = box.height;
+            d.percent = false;
+        } else {
+            d.x = g.x;
+            d.y = g.y;
+            d.width = g.width;
+            d.height = g.height;
+            d.percent = o.percent;
+        }
         d.text = o.text;
         out.push_back(std::move(d));
     }
@@ -3984,4 +4873,5 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
 }
 
 } // namespace wmove
+
 

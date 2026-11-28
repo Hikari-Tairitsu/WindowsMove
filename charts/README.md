@@ -42,6 +42,7 @@
 | `object-demo.txt` | 8 s | `addObject`：往自建窗里写标题 / 副标题 / 中文，窗口移动缩放时文字跟着走 |
 | `object-show.txt` | 12 s | 对象的出场与动画：`showObject` 让同一物件在三个窗口间切换、同时出现在两窗，`animateParameter(object: obj(N))` 驱动游标走过 |
 | `reference-demo.txt` | 4 s | `<reference=N>` 相对坐标：坐标 = 参考窗口中心 + 偏移，子窗口跟着母窗口跑 |
+| `transform-demo.txt` | 6 s | `transform(overlay, offset)` 两条轨迹过渡：同一窗口从屏幕坐标平滑切到「相对 0 号窗口」，`tangent(mod: transform)` 调缓急 |
 
 ## `animate/`：缓动与参数动画
 

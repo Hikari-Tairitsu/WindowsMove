@@ -57,7 +57,11 @@ struct CompiledObject {
     int          index = 0;
     int          window = 0;
     bool         percent = false;
-    double       x = 0.0;      // base geometry, declaration units
+    // 0 = declaration units relative to the showing window's client box;
+    // 1 = screen pixels, already resolved (window / object relative objects
+    // depend on other things moving, so they are baked per row).
+    int          space = 0;
+    double       x = 0.0;      // base geometry, declaration units (or px when space=1)
     double       y = 0.0;
     double       width = 0.0;
     double       height = 0.0;

@@ -219,9 +219,10 @@ int RunApp(HINSTANCE instance, const std::wstring& chartFile) {
 }
 
 void PrintChartSummary(const wmove::Chart& chart) {
-    printf("params  : %zu   moves: %zu   sizes: %zu   objects: %zu   shows: %zu   clocks: %zu\n",
+    printf("params  : %zu   moves: %zu   sizes: %zu   objects: %zu   shows: %zu   "
+           "pairs: %zu   clocks: %zu\n",
            chart.ParamAnimCount(), chart.MoveCount(), chart.SizeCount(), chart.ObjectCount(),
-           chart.ShowCount(), chart.clocks.size());
+           chart.ShowCount(), chart.transforms.size(), chart.clocks.size());
     if (!chart.groups.empty()) {
         printf("groups  :");
         for (const wmove::Group& g : chart.groups) {
@@ -1031,6 +1032,51 @@ int RunSelfTest() {
                 } else {
                     printf("[OK] showObject/obj animate: 2 spans, x ramps 0.1->0.3, "
                            "window switch at 1.0 s\n");
+                }
+            }
+        }
+
+        // 13e) transform(…) { A } { B }: two trajectories in different systems,
+        // blended around offset with an overlay zone.
+        {
+            const wchar_t* pairChart =
+                L"Units:ms\nDuration:4000\nCoordUnits:px\n"
+                L"addWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
+                L"addWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
+                L"tangent(group: 2, mod: transform)\n"
+                L"transform(overlay: 0.4, offset: 0.5, group: 2)\n"
+                L"{\n"
+                L"    movePosition(0, 4000, 300, 300, 900, 300) <transform:(screen, screen)>\n"
+                L"}\n"
+                L"{\n"
+                L"    movePosition(0, 4000, -100, 0, 0, 0) <transform:((window,1), (window,1))>\n"
+                L"}\n";
+            wmove::Chart pc;
+            std::wstring err;
+            if (!wmove::ParseChartText(pairChart, pc, err)) {
+                printf("[FAIL] transform blocks: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else if (pc.transforms.size() != 1 || pc.transforms[0].group != 2) {
+                printf("[FAIL] transform blocks: %zu pair(s)\n", pc.transforms.size());
+                ++failures;
+            } else {
+                const wmove::ChartSample s0 = wmove::SampleChart(pc, 0.0, 0);
+                const wmove::ChartSample sm = wmove::SampleChart(pc, 2000.0, 0);
+                const wmove::ChartSample s1 = wmove::SampleChart(pc, 4000.0, 0);
+                const bool ok =
+                    s0.hasPosition && std::fabs(s0.x - 300.0) < 2.0 &&
+                    std::fabs(s0.y - 300.0) < 2.0 && sm.hasPosition &&
+                    std::fabs(sm.x - 775.0) < 30.0 && std::fabs(sm.y - 375.0) < 30.0 &&
+                    s1.hasPosition && std::fabs(s1.x - 1000.0) < 2.0 &&
+                    std::fabs(s1.y - 450.0) < 2.0;
+                if (!ok) {
+                    printf("[FAIL] transform blend: (%.1f,%.1f) (%.1f,%.1f) (%.1f,%.1f)\n",
+                           s0.x, s0.y, sm.x, sm.y, s1.x, s1.y);
+                    ++failures;
+                } else {
+                    printf("[OK] transform blocks: leaves screen path and enters window(1) path\n");
                 }
             }
         }

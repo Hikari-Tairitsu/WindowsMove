@@ -26,10 +26,29 @@ enum class CoordUnits {
 const wchar_t* UnitsName(ChartUnits units);
 const wchar_t* CoordUnitsName(CoordUnits units);
 
+// A coordinate system, written <transform:(start, end)> or `(window,N)` /
+// `(object,N)`. `Screen` is the absolute one: values are virtual-screen
+// coordinates (percent = a fraction of the virtual desktop). Window and Object
+// are relative: the origin is that window's / object's centre at the given
+// instant, and values are offsets measured in the chart's units.
+enum class CoordKind {
+    Screen,
+    Window,
+    Object,
+};
+
+struct CoordSystem {
+    CoordKind kind = CoordKind::Screen;
+    int       index = 0;
+};
+
+std::wstring CoordSystemText(const CoordSystem& system);
+
 // Easing applied to a whole operation group (=<group:N>).
 // Every family has in / out / inout; the bare name means inout.
 enum class GroupMod {
     None,           // linear
+    TransformIn, TransformOut, TransformInOut,   // crossfade curve of transform blocks
     SineIn, SineOut, SineInOut,
     QuadIn, QuadOut, QuadInOut,
     CubicIn, CubicOut, CubicInOut,
@@ -71,6 +90,11 @@ struct MoveSegment {
     int               group = 0;     // =<group:N> it belongs to, 0 = none
     std::vector<int>  windows;  // <window=(A,B,…)> targets; empty = not specified
     int               reference = -1;  // <reference=N>: local frame, -1 = absolute
+    // <transform:(A,B)>: at t1 the values are read in system A, at t2 in B.
+    // When both are Screen it is plain absolute coordinates.
+    bool              hasTransform = false;
+    CoordSystem       fromCoord{};
+    CoordSystem       toCoord{};
     std::vector<POINT> points;  // >= 2
 };
 
@@ -103,6 +127,9 @@ struct WindowParamSegment {
     int              window = 0;
     WindowParamProp  prop = WindowParamProp::X;
     int              reference = -1;  // <reference=N>: coordinates in window N's frame
+    bool             hasTransform = false;   // <transform:(A,B)>, x / y only
+    CoordSystem      fromCoord{};
+    CoordSystem      toCoord{};
     double           from = 0.0;      // already converted to px / centre coords
     double           to = 0.0;
 };
@@ -148,6 +175,9 @@ struct ObjectParamSegment {
     int              group = 0;
     int              object = 0;
     ObjectParamProp  prop = ObjectParamProp::X;
+    bool             hasTransform = false;   // x / y only
+    CoordSystem      fromCoord{};
+    CoordSystem      toCoord{};
     double           from = 0.0;
     double           to = 0.0;
 };
@@ -173,6 +203,27 @@ struct Clock {
     std::vector<WindowParamSegment> winParams;
     std::vector<ObjectParamSegment> objParams;   // animateParameter(object: …)
     std::vector<ObjectShowSegment>  shows;       // showObject visibility spans
+};
+
+// transform(overlay: o, offset: f [, group: N])
+//   { movePosition(…) <transform:(S,S)> }
+//   { movePosition(…) <transform:(T,T)> }
+// Two trajectories of the same window written in two coordinate systems. Over
+// the group's span the result leaves trajectory A and enters trajectory B: the
+// blend zone has width `overlay` (0 = hard switch at `offset`, 1 = the whole
+// span) and is centred at `offset` (0 = early, 1 = late). The blend curve is the
+// group's tangent mod (the GroupMod::Transform… family).
+struct TransformSegment {
+    size_t           line = 0;
+    int              clock = 0;
+    int              group = 0;
+    double           overlay = 0.25;   // 0..1, width of the blend zone
+    double           offset = 0.5;     // 0..1, where the zone sits
+    bool             hasA = false;
+    bool             hasB = false;
+    MoveSegment      a;
+    MoveSegment      b;
+    std::vector<int> windows;   // both members must target the same windows
 };
 
 // addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)
@@ -222,6 +273,12 @@ struct ChartObject {
     double       width = 0.0;
     double       height = 0.0;
     bool         percent = false;   // how x/y/w/h should be read
+    // Without an explicit coordinate system the object lives in the client area
+    // of whatever window shows it (the original behaviour). With one, its
+    // coordinates are offsets in that system, so the object can be pinned to the
+    // screen, to a window or to another object.
+    bool         freeSpace = false;
+    CoordSystem  space{};
     std::wstring text;
 };
 
@@ -239,6 +296,7 @@ struct Chart {
     double       durationMs = 0.0;   // decided by the master clock
     std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
     std::vector<Group> groups;       // operation groups mentioned by =<group:N>
+    std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
     std::vector<ChartWindow> windows;   // addWindow declarations, in file order
     std::vector<ChartObject> objects;   // addObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
@@ -285,13 +343,35 @@ struct DrawnObject {
     double       width = 0.0;
     double       height = 0.0;
     bool         percent = false;
+    // 0 = client-relative (x/y/w/h follow the showing window, percent of its
+    // client box); 1 = absolute screen pixels already resolved at this instant.
+    int          space = 0;
     std::wstring text;
 };
 
-// Geometry of one object on the master timeline, in declaration units.
+// Geometry of one object on the master timeline, in declaration units. The box
+// fields are the same geometry already resolved to virtual-screen pixels; they
+// are only meaningful when `hasBox` is true (a relative object needs its origin
+// to exist at this instant).
 struct ObjectGeometry {
     double x = 0.0;
     double y = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+
+    bool   hasBox = false;
+    double boxX = 0.0;      // left edge, screen px
+    double boxY = 0.0;
+    double boxWidth = 0.0;
+    double boxHeight = 0.0;
+};
+
+// One object on screen at tMs, already resolved to virtual-screen pixels. Used
+// when the object has an explicit coordinate system (screen / window / object).
+struct ObjectScreenBox {
+    bool   ok = false;
+    double x = 0.0;      // left edge, screen px
+    double y = 0.0;      // top edge
     double width = 0.0;
     double height = 0.0;
 };
@@ -299,6 +379,10 @@ struct ObjectGeometry {
 // The object's geometry at tMs, with every animateParameter track applied
 // (later clocks win, exactly like window parameters).
 ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex);
+
+// The object resolved to screen pixels. `ok` is false for a client-relative
+// object when its home window cannot be resolved.
+ObjectScreenBox ObjectScreenBoxAt(const Chart& chart, double tMs, int objectIndex);
 
 // Which windows show this object at tMs, sorted and deduplicated. Empty means it
 // is not on screen right now; an object without showObject is always at home.

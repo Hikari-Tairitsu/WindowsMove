@@ -25,6 +25,7 @@ constexpr wchar_t kStageClass[] = L"WindowsMoveStage";
 // Owned by the window itself (created in WM_CREATE, freed in WM_NCDESTROY).
 struct StageContent {
     int index = 0;
+    HWND hwnd = nullptr;   // its own window, for screen -> client mapping
     std::vector<DrawnObject> objects;
     HBITMAP bg = nullptr;
     int bgW = 0;
@@ -75,15 +76,32 @@ void FillVGradient(HDC dc, const RECT& rc, COLORREF top, COLORREF bottom) {
 void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
     const int w = rc.right - rc.left;
     const int hgt = rc.bottom - rc.top;
+    // Objects in an explicit coordinate system are already in screen pixels;
+    // the window is just a viewport, so shift them by its client origin.
+    POINT origin{0, 0};
+    if (content.hwnd != nullptr) {
+        ClientToScreen(content.hwnd, &origin);
+    }
     SetBkMode(dc, TRANSPARENT);
     for (const DrawnObject& o : content.objects) {
         const auto axis = [&](double v, int span) {
             return static_cast<int>(std::lround(o.percent ? v * span : v));
         };
-        const int left = rc.left + axis(o.x, w);
-        const int top = rc.top + axis(o.y, hgt);
-        int bw = axis(o.width, w);
-        int bh = axis(o.height, hgt);
+        int left = 0;
+        int top = 0;
+        int bw = 0;
+        int bh = 0;
+        if (o.space == 1) {
+            left = rc.left + static_cast<int>(std::lround(o.x)) - origin.x;
+            top = rc.top + static_cast<int>(std::lround(o.y)) - origin.y;
+            bw = static_cast<int>(std::lround(o.width));
+            bh = static_cast<int>(std::lround(o.height));
+        } else {
+            left = rc.left + axis(o.x, w);
+            top = rc.top + axis(o.y, hgt);
+            bw = axis(o.width, w);
+            bh = axis(o.height, hgt);
+        }
         if (bw <= 1 || bh <= 2) {
             continue;
         }
@@ -256,6 +274,9 @@ LRESULT CALLBACK StageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
         auto* cs = static_cast<CREATESTRUCTW*>(reinterpret_cast<void*>(lp));
         StageContent* content = cs ? static_cast<StageContent*>(cs->lpCreateParams) : nullptr;
+        if (content) {
+            content->hwnd = hwnd;
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(content));
         return 0;
     }
@@ -518,9 +539,9 @@ bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObjec
     for (size_t i = 0; i < a.size(); ++i) {
         const DrawnObject& p = a[i];
         const DrawnObject& q = b[i];
-        if (p.index != q.index || p.percent != q.percent || p.text != q.text ||
-            !close(p.x, q.x) || !close(p.y, q.y) || !close(p.width, q.width) ||
-            !close(p.height, q.height)) {
+        if (p.index != q.index || p.percent != q.percent || p.space != q.space ||
+            p.text != q.text || !close(p.x, q.x) || !close(p.y, q.y) ||
+            !close(p.width, q.width) || !close(p.height, q.height)) {
             return false;
         }
     }

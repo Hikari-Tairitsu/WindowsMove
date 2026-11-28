@@ -939,3 +939,68 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
 * 已知：showObject 空隙期间舞台窗回占位大编号（既定设计，未定是否留白）；
   对象文字单行，未做多行/颜色/字号/对齐/旋转；对象只在 target:self
   舞台窗可见，落在绑定真窗口上静默忽略。
+
+
+========================================================
+
+[2026-11-28] 坐标系语义 + 两条轨迹过渡 transform(overlay, offset) {A} {B}
+* 坐标系（承接上一轮尚未写入文档的部分）：
+  - 新增 <transform:(起点, 终点)>，和 <reference=N> 互斥；A/B 可各写
+    screen（虚拟屏左上角）/ (window,N)（该窗口当下中心）/ (object,N)（对象中心），
+    也认 window(N) 简写。A≠B 时原点随时间从 A 滑到 B，一条轨迹即可“从屏幕
+    飞进窗口”；固定坐标系写 (S,S)。只修饰 movePosition 与 animateParameter
+    的 x/y，尺寸/controlState/adjustClock 不接受。
+  - reference=N 现在等价于 transform:((window,N),(window,N))，旧谱不变。
+  - MoveSegment / WindowParamSegment / ObjectParamSegment 增
+    hasTransform/fromCoord/toCoord；采样时先算起点系统到终点系统的滑动原点。
+* 块级 transform：
+    transform(overlay: 0.4, offset: 0.5, group: 2)
+    { movePosition(...) <transform:(screen, screen)> }
+    { movePosition(...) <transform:((window,0),(window,0))> }
+  - 两个 {} 里各一条 movePosition，必须是同一批窗口、同一时间段；成员用
+    末尾 <window=(i), transform:(S,S)> 同时声明目标窗口和固定坐标系，块内
+    不得再套 <...>{ 块，也不得写 =<group:N>（组号在 transform 头里）。
+  - 组区间取 transform 的 group；不写 group 则取两条轨迹并集。区间内按
+    overlay/offset 求混合权重 w：交叠区 [offset-overlay/2, offset+overlay/2]，
+    区外 w=0/1；overlay=0 在 offset 处硬切，overlay=1 全程渐变。两条轨迹
+    各按自己的坐标系求值后按 w 插值。
+  - 成对轨迹不再进 clock->moves，避免被当成独立轨道重复播放；NeededWindows
+    与 Empty() 已把 transform 目标窗口/空谱条件算进来。
+  - 新增 GroupMod::TransformIn/Out/InOut（EaseProgress：t² / 1-(1-t)² /
+    t²(3-2t)），语法名 transform、transform-in、transform-out、
+    transform-in/out/inout、cross、crossfade。注意只有 transform 家族会改
+    混合权重，组上写 sine/cubic 等其他 mod 时混合仍线性。
+* 解析/采样修复：
+  - 首次实现 --check 报“两个 {} 块里都要有 movePosition”：校验原本在 action
+    解析循环之前，hasA/hasB 还没填；把校验与 push_back 移到 action 循环后。
+  - 组区间显示 0-1 ms、1000 ms 就跳到 B：成员 masterStartMs 用
+    ClockMasterAt 在解析期算，当时主时钟 endMs 还是 0；改为 clock 0 直接取
+    local 值，子钟才反解。修复后组 0-4000 ms，0/1000/2000/3000/4000 采样
+    依次为 (360,320)/(465,320)/(825,415)/(1110,520)/(1140,530)。
+* 事故与恢复（务必记住）：
+  - 为删临时 fwprintf，执行了
+    (Get-Content src\chart.cpp -Raw) -replace ... | Set-Content -Encoding UTF8。
+    本机 PowerShell 5.1 按 GB2312 解码 UTF-8，导致整个 chart.cpp 中文变乱码、
+    吞引号、编译报大量 C2001。
+  - 恢复路线：.NET Encoding.GetEncoding(936).GetString(utf8bytes) 精确复现
+    乱码 → 对当前乱码 GetBytes(936) 再 UTF-8 解码还原约 95% → 以
+    git show HEAD:src/chart.cpp 为参照，去非 ASCII 后模糊匹配回填 259 行 →
+    手工重写 95 行本轮新增文案 → 清掉被截断的 fwprintf 续行。
+  - 结果：build 通过，但约 82 行中文报错/注释不是原文，功能与测试不受影响；
+    以后要精修文案需人工对照 HEAD。教训不变：PS 5.1 下不要用
+    Get-Content -Raw | Set-Content 处理含中文的 UTF-8 源文件。
+* 验收：
+  - --selftest：91 条 [OK]，[PASS] 0 failure（含新增 13e transform blocks）。
+  - charts 递归 --check：21 个 txt 全 [OK]（新增 transform-demo.txt）。
+  - transform-demo --diff：3002 samples / 2 windows，位置与尺寸 max dev 0.00 px。
+  - 真机播放 tf.txt：2.68 s 截图 E:\DoubaoScratch\shots\transform_b.png 可见
+    1 号舞台窗已落到 window(1) 轨迹附近；2.4 s 的 transform_a.png 曾出现整屏
+    黑窗（疑似启动瞬间焦点/Explorer 异常，未复现，重跑截图可再确认）。
+* 文档/示例：
+  - SYNTAX.md 新增 5.3.1 坐标系、5.7 两条轨迹过渡，补 9 章报错表；
+  - charts\window\transform-demo.txt（6 s，0 号锚点漂移，1 号从屏幕坐标
+    过渡到相对 0 号中心）；charts\README.md 加一行；
+  - README.md 文档索引行补坐标系与 transform；
+  - SYNTAX.pdf 用 Python markdown（tables/fenced_code/sane_lists）重出，
+    pypdf 校验 23 页（原 20 页），目检第 8-12 页排版正常。
+* 状态：以上代码与文档均未 commit/push；下次接着干先 commit。
