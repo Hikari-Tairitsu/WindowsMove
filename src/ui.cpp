@@ -35,6 +35,7 @@ constexpr int kIdLoad   = 2001;
 constexpr int kIdReload = 2002;
 constexpr int kIdPlay   = 2003;
 constexpr int kIdStop   = 2004;
+constexpr int kIdCompile = 2005;
 constexpr int kIdBind   = 2006;
 constexpr int kIdUnbind = 2007;
 constexpr int kIdList   = 2008;
@@ -45,6 +46,7 @@ HWND g_btnLoad   = nullptr;
 HWND g_btnReload = nullptr;
 HWND g_btnPlay   = nullptr;
 HWND g_btnStop   = nullptr;
+HWND g_btnCompile = nullptr;
 HWND g_btnBind   = nullptr;
 HWND g_btnUnbind = nullptr;
 HWND g_list      = nullptr;
@@ -155,6 +157,14 @@ void RefreshButtons() {
     }
     if (g_btnReload) {
         EnableWindow(g_btnReload, g_chartPath.empty() ? FALSE : TRUE);
+    }
+    if (g_btnCompile) {
+        const size_t n = g_chartPath.size();
+        const bool compiledFile =
+            n > 4 && _wcsicmp(g_chartPath.c_str() + n - 4, L".wmb") == 0;
+        EnableWindow(g_btnCompile,
+                     (!g_chartPath.empty() && !g_chart.Empty() && !compiledFile) ? TRUE
+                                                                                  : FALSE);
     }
 }
 
@@ -446,6 +456,44 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
     return true;
 }
 
+// Compile the loaded text score into a .wmb next to it: the same thing --compile
+// does, but from the panel, so the button and the command line cannot drift.
+void CompileCurrent() {
+    if (g_chartPath.empty() || g_chart.Empty()) {
+        SetStatus(L"先载入一份 .txt 谱面，再编译。");
+        return;
+    }
+    const size_t n = g_chartPath.size();
+    if (n > 4 && _wcsicmp(g_chartPath.c_str() + n - 4, L".wmb") == 0) {
+        SetStatus(L"当前载入的就是编译文件，不用再编译；改文本后重新载入 .txt。");
+        return;
+    }
+
+    const wmove::CompiledChart compiled = wmove::CompileChart(g_chart, 4.0);
+    std::wstring out = g_chartPath;
+    const size_t dot = out.find_last_of(L'.');
+    const size_t slash = out.find_last_of(L"\\/");
+    out = (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash))
+              ? out.substr(0, dot) + L".wmb"
+              : out + L".wmb";
+
+    std::wstring error;
+    if (!wmove::SaveCompiled(compiled, out, error)) {
+        SetStatus(L"编译失败：" + error);
+        return;
+    }
+
+    size_t rows = 0;
+    for (const auto& row : compiled.samples) {
+        rows += row.size();
+    }
+    wchar_t buf[320] = {0};
+    swprintf_s(buf, L"已编译 %s：%zu 个窗口，%zu 行（步长 %.0f ms），共 %.2f s。",
+               FileNameOf(out).c_str(), compiled.windows.size(), rows, compiled.stepMs,
+               compiled.durationMs / 1000.0);
+    SetStatus(buf);
+}
+
 void OpenChartDialog() {
     wchar_t file[MAX_PATH] = {0};
     OPENFILENAMEW ofn{};
@@ -649,8 +697,10 @@ void CreateControls(HWND parent) {
 
     g_btnLoad   = make(L"BUTTON", L"载入谱面…", BS_PUSHBUTTON, 16, 14, 200, 30, kIdLoad);
     g_btnReload = make(L"BUTTON", L"重新载入并播放", BS_PUSHBUTTON, 16, 48, 200, 30, kIdReload);
-    g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 200, 30, kIdPlay);
-    g_btnStop   = make(L"BUTTON", L"停止", BS_PUSHBUTTON, 16, 130, 200, 30, kIdStop);
+    g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 96, 30, kIdPlay);
+    g_btnStop   = make(L"BUTTON", L"停止", BS_PUSHBUTTON, 120, 96, 96, 30, kIdStop);
+    g_btnCompile = make(L"BUTTON", L"编译为 .wmb", BS_PUSHBUTTON, 16, 130, 200, 30,
+                        kIdCompile);
     g_list      = CreateWindowExW(0, L"COMBOBOX", L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
                                   16, 192, 488, 200, parent,
@@ -703,6 +753,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 case kIdStop:
                     StopAllInternal();
+                    return 0;
+                case kIdCompile:
+                    CompileCurrent();
                     return 0;
                 case kIdBind:
                     StartBind();
