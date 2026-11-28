@@ -1,0 +1,21 @@
+// animateParameter：通用参数动画，一次只动一个参数（x / y / width / height / bpm）
+Target:无标题 - 记事本
+Units:ms
+CoordUnits:percent
+Duration:2000
+Loop:off
+
+addWindow(index: 2, x: 0.55, y: 0.15, width: 0.25, height: 0.20, layer: 1)
+
+// 1) 只动 x：没有写 y，y 就保持窗口当前的位置
+animateParameter(0, 800, x: (0.20, 0.80))
+
+// 2) 只动 y：x 同理保持不变
+animateParameter(800, 1600, y: (0.20, 0.70))
+
+// 3) 宽高也能单独动，顺手指定 2 号窗口（播放层目前只驱动绑定的那个窗口）
+animateParameter(0, 2000, window: (2), width: (0.25, 0.10), height: (0.20, 0.30))
+
+// 4) 子计时器的 bpm 也用同一个函数改
+addClock(number: 2, bpm: 120)
+animateParameter(0, 2000, clock: 2, bpm: (120, 300))

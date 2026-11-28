@@ -161,7 +161,7 @@ void WindowPlayer::Tick() {
 
 void WindowPlayer::Apply(double positionMs) {
     const ChartSample s = SampleChart(*chart_, positionMs);
-    if (!s.hasPosition && !s.hasSize) {
+    if (!s.hasPosition && !s.hasSize && !s.hasX && !s.hasY) {
         return;
     }
 
@@ -178,9 +178,28 @@ void WindowPlayer::Apply(double positionMs) {
 
     int x = 0;
     int y = 0;
-    if (s.hasPosition) {
-        x = static_cast<int>(std::lround(s.center.x - w / 2.0));
-        y = static_cast<int>(std::lround(s.center.y - h / 2.0));
+    if (s.hasPosition || s.hasX || s.hasY) {
+        // animateParameter may drive a single axis, so start from the current
+        // centre and override only what the chart actually specified.
+        double cx = 0.0;
+        double cy = 0.0;
+        RECT wr{};
+        if (GetWindowRect(hwnd_, &wr)) {
+            cx = (wr.left + wr.right) / 2.0;
+            cy = (wr.top + wr.bottom) / 2.0;
+        }
+        if (s.hasPosition) {
+            cx = s.center.x;
+            cy = s.center.y;
+        }
+        if (s.hasX) {
+            cx = s.x;
+        }
+        if (s.hasY) {
+            cy = s.y;
+        }
+        x = static_cast<int>(std::lround(cx - w / 2.0));
+        y = static_cast<int>(std::lround(cy - h / 2.0));
     } else {
         // Size-only moment: keep the current top-left corner.
         RECT wr{};

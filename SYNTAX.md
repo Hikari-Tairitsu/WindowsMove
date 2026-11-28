@@ -92,6 +92,42 @@ controlState(0, 400,
 
 ---
 
+## 4.2 通用参数动画：`animateParameter`
+
+前面的语句各管一件事（`movePosition` 管位置、`controlSize` 管尺寸、`adjustClock` 管 bpm）。`animateParameter` 把它们统一成一个入口：**给定时间区间、一个参数、初末值**，让这个参数在区间内线性变化。
+
+```
+animateParameter(0, 800, x: (0.20, 0.80))                       # 只动 x
+animateParameter(800, 1600, y: (0.20, 0.70))                    # 只动 y
+animateParameter(0, 2000, window: (2), width: (0.25, 0.10))     # 2 号窗口的宽度
+animateParameter(0, 2000, window: (1, 3), height: (0.20, 0.30))
+animateParameter(0, 2000, clock: 2, bpm: (120, 300))            # 2 号计时器的 bpm
+```
+
+| 参数 | 别名 | 说明 |
+| --- | --- | --- |
+| 第 1、2 个位置参数 | — | 时间区间 `t1, t2`，`t2 > t1`，相对所在计时器 |
+| `window` | `windows` / `win` | 目标窗口编号列表，`0` 是默认窗口；不写就用行首 `<window=(…)>`，再没有就是 `0` |
+| `clock` | `c` / `timer` / `t` | 目标计时器编号（只用来改 `bpm`） |
+| `x` | `left` | 窗口中心的 x（按 `CoordUnits`），值写成 `(初值, 末值)` |
+| `y` | `top` | 窗口中心的 y |
+| `width` | `w` | 窗口宽度，`(初值, 末值)` 都要大于 0 |
+| `height` | `h` | 窗口高度 |
+| `bpm` | `speed` | 计时器的 bpm，`(初值, 末值)` 都要在 0~1000 之间 |
+
+规则：
+
+- `window` 和 `clock` **只能二选一**；两个都不写时按「行首标记 → 默认窗口 0」处理
+- 一条语句里可以同时给多个参数（例如 `x: (…)` 加 `y: (…)`），它们共享同一个时间区间
+- **x 和 y 是各自独立的**：只写 `x` 时 y 保持窗口当前位置，只写 `y` 时 x 保持不变
+- 参数只在区间内生效，区间之外「不说话」——窗口停在那儿，交给别的语句（`movePosition` 等）接管
+- 指向计时器时只能改 `bpm`，而且要写在顶层（不能挂在 `<clock=N>` 里）；主计时器 `clock=0` 的 bpm 是基准，不能改
+- 指向窗口时可以带 `=<group:N>`：这个参数动画作为操作组成员，和其他成员共用组的时间轴与缓动
+- 同一个窗口的同一个参数，在同一计时器里**不能有重叠的区间**（会报错并指出行号）
+- 播放层目前只驱动绑定的那一个窗口，所以其它窗口（例如 `window: (2)`）的参数动画只是被记录下来，等窗口绑定功能接上才会真正动
+
+---
+
 ## 5. 窗口声明：`addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)`
 
 一个谱面现在是「一组窗口」而不是单个窗口。用 `addWindow` 声明它要驱动的窗口，每条声明给一个编号、一组初始位置/尺寸，以及必填的图层：
@@ -362,6 +398,12 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `addWindow` 少了 `layer` | 报错："必须指定 layer" |
 | `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
 | `addWindow` 带 `=<group:N>` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
+| `animateParameter` 的 `window` 与 `clock` 同时出现 | 报错："只能二选一" |
+| `animateParameter` 指向窗口却写了 `bpm` | 报错 |
+| `animateParameter` 的 `bpm` 写成非数字/越界/改主计时器 | 报错 |
+| `animateParameter` 的值不是恰好两个数 | 报错："要写成 (初值, 末值) 两个数" |
+| `animateParameter` 同一参数时段重叠 | 报错，带行号 |
+| `animateParameter` 写了不认识的参数（如 `rotation`） | 报错并列出可用参数 |
 | `<window=(…)>` 写了没声明过的编号（`0` 除外） | 报错，带行号 |
 | `<window=(…)>` 挂在 `addClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
 | 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window" |

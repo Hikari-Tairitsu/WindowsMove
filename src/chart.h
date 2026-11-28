@@ -87,6 +87,23 @@ struct SizeSegment {
     SIZE   to{};
 };
 
+// animateParameter(t1, t2, window: (A,B), x: (from, to), …):
+// over [t1, t2] one property of one or more windows ramps from `from` to `to`.
+enum class WindowParamProp { X, Y, Width, Height };
+
+struct WindowParamSegment {
+    size_t           line = 0;
+    double           startMs = 0.0;   // local to the owning clock
+    double           endMs = 0.0;
+    double           masterStartMs = 0.0;
+    double           masterEndMs = 0.0;
+    int              group = 0;
+    int              window = 0;
+    WindowParamProp  prop = WindowParamProp::X;
+    double           from = 0.0;      // already converted to px / centre coords
+    double           to = 0.0;
+};
+
 // adjustClock(t1, t2, number: N, bpm: (from, to)): over [t1, t2] (master timeline)
 // the clock's bpm ramps from `from` to `to`.
 struct ParamSegment {
@@ -115,6 +132,7 @@ struct Clock {
     std::vector<ParamSegment> params;   // bpm ramps, sorted, in master ms
     std::vector<MoveSegment>  moves;    // stored in the clock's own time
     std::vector<SizeSegment>  sizes;
+    std::vector<WindowParamSegment> winParams;
 };
 
 // addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)
@@ -148,6 +166,7 @@ struct Chart {
     size_t MoveCount() const;
     size_t SizeCount() const;
     size_t GroupMemberCount(int group) const;   // statements tagged with this group
+    size_t ParamAnimCount() const;
     const Group* FindGroup(int number) const;   // nullptr when the group is unused
     size_t WindowCount() const;
     const ChartWindow* FindWindow(int index) const;   // nullptr when undeclared
@@ -156,10 +175,16 @@ struct Chart {
 // What the chart says about a moment in time. Fields are independent tracks:
 // a chart may move the window without ever resizing it, or vice versa.
 struct ChartSample {
-    bool  hasPosition = false;
+    bool  hasPosition = false;   // both axes are from one move statement
     POINT center{};
     bool  hasSize = false;
     SIZE  size{};
+    // Per-axis values in window-centre px. animateParameter may drive only one
+    // of them, so a consumer that needs both should fall back to what it last used.
+    bool  hasX = false;
+    bool  hasY = false;
+    double x = 0.0;
+    double y = 0.0;
 };
 
 // Parses chart text. `error` receives a message that always carries the 1-based

@@ -218,7 +218,8 @@ int RunApp(HINSTANCE instance, const std::wstring& chartFile) {
 }
 
 void PrintChartSummary(const wmove::Chart& chart) {
-    printf("moves   : %zu   sizes: %zu   clocks: %zu\n", chart.MoveCount(), chart.SizeCount(),
+    printf("params  : %zu   moves: %zu   sizes: %zu   clocks: %zu\n", chart.ParamAnimCount(),
+           chart.MoveCount(), chart.SizeCount(),
            chart.clocks.size());
     if (!chart.groups.empty()) {
         printf("groups  :");
@@ -318,6 +319,24 @@ int RunCheck(const std::wstring& file) {
             }
             printf("\n");
         }
+
+        for (size_t i = 0; i < c.winParams.size(); ++i) {
+            const wmove::WindowParamSegment& p = c.winParams[i];
+            const char* prop = "x";
+            if (p.prop == wmove::WindowParamProp::Y) {
+                prop = "y";
+            } else if (p.prop == wmove::WindowParamProp::Width) {
+                prop = "width";
+            } else if (p.prop == wmove::WindowParamProp::Height) {
+                prop = "height";
+            }
+            printf("  animateParameter #%zu  %7.1f - %7.1f ms  win=%d  %s  %.0f -> %.0f", i,
+                   p.startMs, p.endMs, p.window, prop, p.from, p.to);
+            if (p.group != 0) {
+                printf("  group=%d", p.group);
+            }
+            printf("\n");
+        }
     }
 
     printf("\n  time(ms)   centre(x,y)      w x h\n");
@@ -325,17 +344,28 @@ int RunCheck(const std::wstring& file) {
     for (int i = 0; i <= 8; ++i) {
         const double t = step * i;
         const wmove::ChartSample s = wmove::SampleChart(chart, t);
-        if (!s.hasPosition) {
+        if (!s.hasPosition && !s.hasX && !s.hasY) {
             printf("  %8.0f   %-14s   -\n", t, "(hold)");
             continue;
         }
-        if (s.hasSize) {
-            printf("  %8.0f   (%6ld,%6ld)   %ld x %ld\n", t, static_cast<long>(s.center.x),
-                   static_cast<long>(s.center.y), static_cast<long>(s.size.cx),
-                   static_cast<long>(s.size.cy));
+        char cx[24] = "  hold";
+        char cy[24] = "  hold";
+        if (s.hasPosition) {
+            std::snprintf(cx, sizeof(cx), "%6ld", static_cast<long>(s.center.x));
+            std::snprintf(cy, sizeof(cy), "%6ld", static_cast<long>(s.center.y));
         } else {
-            printf("  %8.0f   (%6ld,%6ld)   -\n", t, static_cast<long>(s.center.x),
-                   static_cast<long>(s.center.y));
+            if (s.hasX) {
+                std::snprintf(cx, sizeof(cx), "%6.0f", s.x);
+            }
+            if (s.hasY) {
+                std::snprintf(cy, sizeof(cy), "%6.0f", s.y);
+            }
+        }
+        if (s.hasSize) {
+            printf("  %8.0f   (%s,%s)   %ld x %ld\n", t, cx, cy,
+                   static_cast<long>(s.size.cx), static_cast<long>(s.size.cy));
+        } else {
+            printf("  %8.0f   (%s,%s)   -\n", t, cx, cy);
         }
     }
     return 0;
@@ -972,6 +1002,77 @@ int RunSelfTest() {
                 fail("nested blocks should inherit (1), inner <window=(2)> wins, bare lines default to 0");
             } else {
                 printf("[OK] nested scope: outer (1), inner (2) overrides, bare statement defaults to 0\n");
+            }
+        }
+
+        // 12) animateParameter: one property at a time, and a clock's bpm.
+        {
+            const wchar_t* animChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"animateParameter(0, 500, x: (0.2, 0.8))\n"
+                L"addWindow(index: 2, x: 0.5, y: 0.5, width: 0.2, height: 0.2, layer: 1)\n"
+                L"animateParameter(500, 1000, window: (2), width: (0.2, 0.6))\n"
+                L"addClock(number: 2, bpm: 120)\n"
+                L"animateParameter(0, 1000, clock: 2, bpm: (120, 360))\n";
+            wmove::Chart ac;
+            if (!wmove::ParseChartText(animChart, ac, error)) {
+                printf("[FAIL] animateParameter chart: ");
+                PrintW(error);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::ChartSample mid = wmove::SampleChart(ac, 250.0);
+                const wmove::ChartSample after = wmove::SampleChart(ac, 500.0);
+                const bool okX = mid.hasX && !mid.hasY && !mid.hasPosition &&
+                                 std::fabs(mid.x - 960.0) < 1.0;
+                const bool okHold = !after.hasX && !after.hasY;
+                const bool okParam = ac.ParamAnimCount() == 2 && ac.clocks[1].params.size() == 1 &&
+                                     ac.clocks[1].params[0].from == 120.0 &&
+                                     ac.clocks[1].params[0].to == 360.0;
+                if (!okX || !okHold || !okParam) {
+                    printf("[FAIL] animateParameter: x=%.0f hasX=%d hasY=%d params=%zu\n", mid.x,
+                           mid.hasX ? 1 : 0, mid.hasY ? 1 : 0, ac.ParamAnimCount());
+                    ++failures;
+                } else {
+                    printf("[OK] animateParameter: 250 ms x=960 (single axis), ends at 500, "
+                           "clock bpm ramp registered\n");
+                }
+            }
+        }
+
+        struct AnimBad { const wchar_t* text; const wchar_t* needle; const char* what; };
+        const AnimBad animBad[] = {
+            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, x: (0.2))\n",
+              L"两个数", "animateParameter arity" },
+            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, window: (9), x: (0, 1))\n",
+              L"还没有用 addWindow 声明", "animateParameter undeclared window" },
+            { L"Units:ms\nDuration:1000\naddClock(number: 2)\n"
+              L"animateParameter(0, 500, clock: 0, bpm: (120, 240))\n",
+              L"主计时器", "animateParameter master bpm" },
+            { L"Units:ms\nDuration:1000\naddWindow(index: 2, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 1)\nanimateParameter(0, 500, window: (2), clock: 2, x: (0, 1))\n",
+              L"只能二选一", "animateParameter both targets" },
+            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, window: (0), bpm: (120, 240))\n",
+              L"指向窗口时不支持 bpm", "animateParameter bpm on window" },
+            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, x: (0, 1))\n"
+              L"animateParameter(200, 700, x: (1, 2))\n",
+              L"时段重叠了", "animateParameter overlap" },
+            { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, rotation: (0, 90))\n",
+              L"不支持参数", "animateParameter unknown key" },
+        };
+        for (const AnimBad& b : animBad) {
+            wmove::Chart bc;
+            std::wstring err;
+            if (wmove::ParseChartText(b.text, bc, err)) {
+                printf("[FAIL] accepted: %s\n", b.what);
+                ++failures;
+            } else if (err.find(b.needle) == std::wstring::npos) {
+                printf("[FAIL] wrong error for %s: ", b.what);
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                printf("[OK] rejected: %s\n", b.what);
             }
         }
 

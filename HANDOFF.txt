@@ -21,12 +21,12 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
 --------------------------------------------------------
 * Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
 * Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
-* 自测：--selftest 全部 [PASS]（0 failure），共 55 条 [OK]
+* 自测：--selftest 全部 [PASS]（0 failure），共 63 条 [OK]
 * 谱面校验：--check charts\ 下全部示例均通过（含 window-scope-demo.txt）
 * README.md 已精简为"项目定位 + 编译运行 + 最小谱面 + 文档索引"，并加了一节
   灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
   SYNTAX.pdf / SYNTAX.md，不要再往 README 里塞。
-* 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（10 页 A4，浏览器打印生成）
+* 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（11 页 A4，浏览器打印生成）
 * 新增语法糖 controlState(t1, t2, position: (…), size: (…))：一条语句同时生成
   一段 movePosition + 一段 controlSize，共用同一时间区间（2026-11-28）。
   实现在 chart.cpp 的语句转换分支（fn == "controlstate"/"state"），
@@ -59,6 +59,24 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
   相同 priority 保持声明顺序（后声明仍胜出）。--check 的 clock 行会打印 priority（非 0 时）。
   自测：priority 5 的时钟压住主计时器（250 ms 处 x=600），priority -5 被主盖住（x=200）；
   addClock(number: 2, priority: high) 报错。示例 charts\clock-priority-demo.txt。
+* 新增 animateParameter(t1, t2, …)（2026-11-28）：通用参数动画
+  animateParameter(0, 800, x: (0.2, 0.8))                   窗口中心 x
+  animateParameter(0, 800, window: (2), width: (0.2, 0.4))  指定窗口的宽度
+  animateParameter(0, 2000, clock: 2, bpm: (120, 300))      子计时器 bpm
+  · window 与 clock 二选一；都不写 → 行首 <window=(…)> → 默认窗口 0
+  · x/y/width/height 各自独立，值写 (初值, 末值)；width/height 必须 > 0
+  · x/y 只动一个轴时，另一轴保持窗口当前位置（ChartSample 新增 hasX/hasY/x/y，
+    player.cpp 用当前窗口中心做基准，只覆盖谱面给了的那一轴）
+  · 参数只在区间内生效，区间外不说话（不像 move/size 会 hold 端点）
+  · 指向 clock 时只能改 bpm、必须写在顶层、主计时器不可改；和 adjustClock 共用
+    Clock.params 与重叠检查
+  · 可以带 =<group:N>（作为组成员共用组时间轴与缓动，u 会 clamp 到 0..1）
+  · 同一个 (窗口, 参数) 在同一计时器里不允许区间重叠
+  · 数据结构：Clock.winParams（WindowParamSegment{line,start, end, master*, group,
+    window, prop, from, to}），Chart::ParamAnimCount()；--check 会打印 params 计数
+    和每段 animateParameter 明细（含 win= / 参数名 / from -> to / group）
+  · 播放层目前只驱动绑定的那个窗口，window:2 之类的参数动画只记录、不实际生效
+  · 自测 1 正（x 单轴 250 ms = 960，500 ms 停）+ 7 条报错；示例 charts\animate-demo.txt
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
@@ -142,6 +160,9 @@ Loop:     on | off
 Duration: 总时长
 
 -- 动作 --
+animateParameter(t1, t2, x: (from, to) / y: … / width: … / height: …)
+                    通用参数动画；window: (…) 指定窗口，clock: N + bpm: (…) 改 bpm
+                    一次可给多个参数，x/y 各自独立，只在区间内生效
 movePosition(t1, t2, x0, y0, x1, y1 [, cx, cy ...])   通用贝塞尔，点数>=2，多点可贴曲线
 controlSize(t1, t2, w0, h0, w1, h1)                  尺寸，起点/终点各一组，宽高必须成对
 controlState(t1, t2, position: (x0,y0,x1,y1[,..]), size: (w0,h0,w1,h1))
@@ -217,7 +238,7 @@ groups 一行：组号(成员数,切线名, 组区间)。
 
 
 --------------------------------------------------------
-六、自测覆盖（--selftest，55 条）
+六、自测覆盖（--selftest，63 条）
 --------------------------------------------------------
 线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
 超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
@@ -297,6 +318,7 @@ WindowsMove\
                                第二句只改尺寸（600-1000 ms，cubic-out）
     window-demo.txt             addWindow 示例：三个窗口、layer 0/0/1.5
 window-scope-demo.txt       <clock=N, window=(…)> 示例：单条 / 块级 / 嵌套 / 默认 0
+animate-demo.txt            animateParameter 示例：x / y 单轴、宽高、计时器 bpm
 clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、负优先级被盖住
 
 
