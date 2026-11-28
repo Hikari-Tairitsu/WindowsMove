@@ -1082,3 +1082,32 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   旧 =<group:1> 临时谱 --check 通过，确认兼容分支未坏。
 * 文档：SYNTAX.pdf 重出，pypdf 校验 23 页，目检第 14 页第 7 章方括号示例正常。
 * 状态：已提交并推送 899809f（def6bbb..899809f main -> main）。
+
+
+========================================================
+
+[2026-11-28] 示例：object 的跨窗口渲染（object-cross-window.txt）
+* 用户澄清语义：window 和 object 像窗户与物件。object 本身不属于某个窗口，
+  showObject 决定它能从哪些窗口被看见；窗口只是取景框。用户强调 object 默认
+  应使用屏幕绝对坐标，窗口移动/缩放不应带着它走。
+* 新示例 charts\window\object-cross-window.txt（10 s，3 个 self 窗）：
+  - 一个 96% 屏宽、20% 屏高的长对象，内容
+    "跨窗口渲染 · 同一个对象 · 三扇窗户"；
+  - 对象末尾写 <transform:(screen, screen)>，percent 按屏幕宽高换算，
+    因此对象是屏幕绝对坐标的一份几何，不跟任何窗口走；
+  - showObject(0,4000) 只给 0/1 号窗，2 号窗这 4 s 看不到对象；
+    showObject(4000,10000) 三窗同显，于是同一长句被三扇窗各裁出一段；
+  - 三扇窗从 x≈0.18/0.50/0.82 一起向右平移 0.06 屏宽，切片随之扫过；
+  - --check：objects 1、shows 2、moves 3；--diff 7503 样本 / 3 窗口，
+    位置、尺寸、对象几何均 0.00 偏差；charts 递归 --check 0 失败。
+* 真机截图：E:\DoubaoScratch\shots\object-cross-strip.png（三扇窗各裁一段的
+  三格对照图）、object-cross.png（桌面截图）。三窗通过 PrintWindow 分别抓取，
+  确认左/中/右看到的是同一长句的不同切片，而不是每窗一份缩放副本。
+* 文档：SYNTAX.md 5.4 增“跨窗口渲染”说明（钉屏幕坐标时窗口只裁切、不换算不跟随），
+  5.5 补“屏幕坐标系对象不按客户区换算”；charts\README.md window 表新增本示例；
+  SYNTAX.pdf 重出 23 页，目检第 10 页说明正常。
+* 语义待办（重要）：当前实现里 addObject **不写 transform 时仍按 home 窗口
+  客户区换算**（chart.h 的 freeSpace 默认 false，SampleObjectDepth 用 FrameOf(home)）。
+  本示例为了明确“屏幕绝对坐标”显式写了 <transform:(screen, screen)>。
+  若要把“默认就是屏幕绝对坐标”落到代码，需要改 ChartObject 默认 / SampleObjectDepth，
+  并重做依赖窗口客户区的 object-demo、object-show（它们目前仍靠默认相对坐标）。
