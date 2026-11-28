@@ -70,6 +70,7 @@ struct MoveSegment {
     double            masterEndMs = 0.0;
     int               group = 0;     // =<group:N> it belongs to, 0 = none
     std::vector<int>  windows;  // <window=(A,B,…)> targets; empty = not specified
+    int               reference = -1;  // <reference=N>: local frame, -1 = absolute
     std::vector<POINT> points;  // >= 2
 };
 
@@ -83,6 +84,7 @@ struct SizeSegment {
     double masterEndMs = 0.0;
     int    group = 0;       // =<group:N> it belongs to, 0 = none
     std::vector<int> windows;   // <window=(A,B,…)> targets; empty = not specified
+    int    reference = -1;      // <reference=N>: sizes scale with window N, -1 = absolute
     SIZE   from{};
     SIZE   to{};
 };
@@ -100,6 +102,7 @@ struct WindowParamSegment {
     int              group = 0;
     int              window = 0;
     WindowParamProp  prop = WindowParamProp::X;
+    int              reference = -1;  // <reference=N>: coordinates in window N's frame
     double           from = 0.0;      // already converted to px / centre coords
     double           to = 0.0;
 };

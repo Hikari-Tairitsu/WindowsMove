@@ -317,6 +317,9 @@ int RunCheck(const std::wstring& file) {
                     printf("%s%d", (k == 0) ? "" : ",", m.windows[k]);
                 }
             }
+            if (m.reference >= 0) {
+                printf("  ref=%d", m.reference);
+            }
             printf("\n");
         }
 
@@ -333,6 +336,9 @@ int RunCheck(const std::wstring& file) {
                 for (size_t k = 0; k < s.windows.size(); ++k) {
                     printf("%s%d", (k == 0) ? "" : ",", s.windows[k]);
                 }
+            }
+            if (s.reference >= 0) {
+                printf("  ref=%d", s.reference);
             }
             printf("\n");
         }
@@ -1384,6 +1390,86 @@ int RunSelfTest() {
                 printf("[OK] size-only chart resized in place to %ldx%ld\n", r.right - r.left,
                        r.bottom - r.top);
             }
+        }
+    }
+
+    // <reference=N>: coordinates live in the reference window's rect.
+    {
+        const wchar_t* refChart =
+            L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
+            L"addWindow(index: 0, x: 0.10, y: 0.15, width: 0.20, height: 0.20, layer: 0)\n"
+            L"addWindow(index: 1, x: 0.60, y: 0.60, width: 0.10, height: 0.10, layer: 1)\n"
+            L"movePosition(0, 2000, 0.10, 0.15, 0.60, 0.55)\n"
+            L"<window=(1), reference=0>{\n"
+            L"  movePosition(0, 2000, 0.5, 0.5, 0.5, 0.5)\n"
+            L"  controlSize(0, 2000, 0.5, 0.5, 0.5, 0.5)\n"
+            L"}\n";
+        wmove::Chart c;
+        std::wstring refErr;
+        if (!wmove::ParseChartText(refChart, c, refErr)) {
+            printf("[FAIL] reference chart: ");
+            PrintW(refErr);
+            printf("\n");
+            ++failures;
+        } else {
+            bool ok = true;
+            for (int step = 0; step <= 4 && ok; ++step) {
+                const double t = 500.0 * step;
+                const wmove::ChartSample a = wmove::SampleChart(c, t, 0);
+                const wmove::ChartSample b = wmove::SampleChart(c, t, 1);
+                if (!a.hasPosition || !b.hasPosition) {
+                    ok = false;
+                    break;
+                }
+                if (std::abs(a.center.x - b.center.x) > 1 || std::abs(a.center.y - b.center.y) > 1) {
+                    printf("[FAIL] reference: t=%.0f centre %d,%d vs %d,%d\n", t, a.center.x,
+                           a.center.y, b.center.x, b.center.y);
+                    ok = false;
+                }
+                const wmove::ChartWindow* w0 = c.FindWindow(0);
+                const int wantW = w0 ? static_cast<int>(std::llround(w0->width * 0.5)) : -1;
+                const int wantH = w0 ? static_cast<int>(std::llround(w0->height * 0.5)) : -1;
+                if (!b.hasSize || std::abs(b.size.cx - wantW) > 1 ||
+                    std::abs(b.size.cy - wantH) > 1) {
+                    printf("[FAIL] reference: t=%.0f size %d,%d want %d,%d\n", t, b.size.cx,
+                           b.size.cy, wantW, wantH);
+                    ok = false;
+                }
+            }
+            if (ok) {
+                printf("[OK] reference: window 1 rides window 0's centre and size\n");
+            } else {
+                ++failures;
+            }
+        }
+    }
+
+    struct RefBad { const wchar_t* text; const wchar_t* needle; const char* what; };
+    const RefBad refBad[] = {
+        { L"Units:ms\nDuration:1000\n<reference=3>\nmovePosition(0, 1000, 0.1, 0.1, 0.2, 0.2)\n",
+          L"还没有用 addWindow 声明", "reference undeclared" },
+        { L"Units:ms\nDuration:1000\nCoordUnits:percent\naddWindow(index: 1, x: 0.1, y: 0.1, "
+          L"width: 0.1, height: 0.1, layer: 0)\n<window=(1), reference=1>\n"
+          L"movePosition(0, 1000, 0.1, 0.1, 0.2, 0.2)\n",
+          L"不能是这个语句自己动的窗口", "reference is the target" },
+        { L"Units:ms\nDuration:1000\n<reference=0>\nmovePosition(0, 1000, 0.1, 0.1, 0.2, 0.2)\n",
+          L"自己参考自己", "reference 0 on window 0" },
+        { L"Units:ms\nDuration:1000\n<reference=0>\naddClock(number: 2)\n",
+          L"只能给排动作的语句用", "reference on addClock" },
+    };
+    for (const RefBad& b : refBad) {
+        wmove::Chart c;
+        std::wstring badErr;
+        if (wmove::ParseChartText(b.text, c, badErr)) {
+            printf("[FAIL] accepted: %s\n", b.what);
+            ++failures;
+        } else if (badErr.find(b.needle) == std::wstring::npos) {
+            printf("[FAIL] wrong error for %s: ", b.what);
+            PrintW(badErr);
+            printf("\n");
+            ++failures;
+        } else {
+            printf("[OK] rejected: %s\n", b.what);
         }
     }
 

@@ -275,6 +275,8 @@ struct ClockMark {
     int              clock = 0;
     bool             hasClock = false;
     std::vector<int> windows;     // as written; empty when the mark has none
+    int              reference = 0;      // <reference=N>: local frame of window N
+    bool             hasReference = false;
 };
 
 // Splits "key=value" (also accepts "key: value"), at the first separator that
@@ -304,7 +306,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     std::wstring t = inside;
     Trim(t);
     if (t.empty()) {
-        error = AtLine(line, L"尖括号里要写 <clock=N> 或 <clock=N, window=(A,B,…)>");
+        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N>");
         return false;
     }
 
@@ -355,14 +357,23 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
                 return false;
             }
             mark.windows = numbers;
+        } else if (name == L"reference" || name == L"ref") {
+            int number = 0;
+            if (!ParseInteger(value, number) || number < 0 || number > 255) {
+                error = AtLine(line, L"<reference=N> 的 N 要是 0 到 255 的窗口编号");
+                return false;
+            }
+            mark.reference = number;
+            mark.hasReference = true;
         } else {
-            error = AtLine(line, L"尖括号里不认识 “" + name + L"”，目前只有 clock / window");
+            error = AtLine(line, L"尖括号里不认识 “" + name +
+                                                  L"”，目前只有 clock / window / reference");
             return false;
         }
     }
 
-    if (!mark.hasClock && mark.windows.empty()) {
-        error = AtLine(line, L"尖括号里要写 <clock=N> 或 <clock=N, window=(A,B,…)>");
+    if (!mark.hasClock && mark.windows.empty() && !mark.hasReference) {
+        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N>");
         return false;
     }
     return true;
@@ -1016,6 +1027,7 @@ struct Call {
     std::vector<int> windows;   // <clock=N, window=(…)> targets, may be empty
     std::wstring name;    // as written
     std::wstring args;
+    int          reference = -1;   // <reference=N>: coordinates live in window N's frame
 };
 
 struct Tangent {
@@ -1090,6 +1102,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         std::vector<int> windows;            // explicit <window=(…)> only, empty = inherit
         GroupTag         tag;                // =<group:N> written on this item
         std::wstring     text;
+        int              reference = 0;      // <reference=N>, valid only with hasReference
+        bool             hasReference = false;
     };
 
     std::vector<Item> items;
@@ -1124,20 +1138,23 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             Trim(rest);
             if (rest.empty()) {
                 items.push_back(Item{ ItemKind::Marker, line.number, mark.clock, mark.hasClock,
-                                      mark.windows, GroupTag{}, L"" });
+                                      mark.windows, GroupTag{}, L"", mark.reference,
+                                      mark.hasReference });
             } else if (rest == L"{") {
                 if (hasTag) {
                     error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=<group:2>");
                     return false;
                 }
                 items.push_back(Item{ ItemKind::OpenGroup, line.number, mark.clock, mark.hasClock,
-                                      mark.windows, GroupTag{}, L"" });
+                                      mark.windows, GroupTag{}, L"", mark.reference,
+                                      mark.hasReference });
             } else if (IsCloseBrace(rest)) {
                 error = AtLine(line.number, L"<clock=N> 后面不要直接写“}”");
                 return false;
             } else {
                 items.push_back(Item{ ItemKind::Marker, line.number, mark.clock, mark.hasClock,
-                                      mark.windows, GroupTag{}, L"" });
+                                      mark.windows, GroupTag{}, L"", mark.reference,
+                                      mark.hasReference });
                 items.push_back(Item{ ItemKind::Statement, line.number, 0, false, {},
                                       hasTag ? tag : GroupTag{}, rest });
             }
@@ -1154,11 +1171,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         int              clock = 0;
         std::vector<int> windows;
         size_t           firstCall = 0;
+        int              reference = -1;   // -1 = absolute coordinates
     };
     std::vector<OpenBlock> blocks;
     int              pendingClock = 0;         // clock of the next single statement
     bool             pendingHasClock = false;
     std::vector<int> pendingWindows;           // explicit windows of the next statement
+    int              pendingReference = -1;    // <reference=N> of the next statement
+    bool             pendingHasReference = false;
 
     for (size_t i = 0; i < items.size(); ++i) {
         Item& item = items[i];
@@ -1166,6 +1186,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             pendingClock = item.clock;
             pendingHasClock = item.hasClock;
             pendingWindows = item.windows;
+            pendingReference = item.hasReference ? item.reference : -1;
+            pendingHasReference = item.hasReference;
             continue;
         }
         if (item.kind == ItemKind::OpenGroup) {
@@ -1180,9 +1202,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (blockWindows.empty()) {
                 blockWindows = blocks.empty() ? std::vector<int>{} : blocks.back().windows;
             }
+            const int blockReference =
+                item.hasReference ? item.reference
+                                  : (pendingHasReference
+                                         ? pendingReference
+                                         : (blocks.empty() ? -1 : blocks.back().reference));
             pendingHasClock = false;
             pendingWindows.clear();
-            blocks.push_back(OpenBlock{ blockClock, blockWindows, calls.size() });
+            pendingHasReference = false;
+            blocks.push_back(OpenBlock{ blockClock, blockWindows, calls.size(), blockReference });
             continue;
         }
         if (item.kind == ItemKind::CloseGroup) {
@@ -1210,8 +1238,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (callWindows.empty()) {
             callWindows = blocks.empty() ? std::vector<int>{} : blocks.back().windows;
         }
+        const int callReference =
+            pendingHasReference ? pendingReference
+                                : (blocks.empty() ? -1 : blocks.back().reference);
         pendingHasClock = false;
         pendingWindows.clear();
+        pendingHasReference = false;
 
         std::wstring statement = item.text;
         const size_t firstLine = item.line;
@@ -1285,7 +1317,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             args.pop_back();
         }
         calls.push_back(Call{ firstLine, clockNumber, item.tag.number, item.tag, callWindows,
-                              rawName, args });
+                              rawName, args, callReference });
     }
 
     if (!blocks.empty()) {
@@ -1751,6 +1783,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (fn == L"bindwindow" || fn == L"bind_window") {
             continue;   // bindings were collected above, they carry no timeline
         }
+        if (call.reference >= 0 &&
+            (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
+             fn == L"adjustclock" || fn == L"adjust" || fn == L"addwindow" ||
+             fn == L"add_window" || fn == L"bindwindow" || fn == L"bind_window")) {
+            error = AtLine(call.line, L"<reference=N> 只能给排动作的语句用（movePosition / "
+                                      L"controlSize / controlState / animateParameter）");
+            return false;
+        }
         if (!call.windows.empty() &&
             (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
              fn == L"adjustclock" || fn == L"adjust")) {
@@ -1834,6 +1874,25 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                           L"> 指向的计时器还没用 addClock 定义");
             return false;
         }
+        if (call.reference >= 0) {
+            if (call.reference != 0 && chart.FindWindow(call.reference) == nullptr) {
+                error = AtLine(call.line, L"<reference=" + std::to_wstring(call.reference) +
+                                              L"> 的窗口还没有用 addWindow 声明");
+                return false;
+            }
+            for (const int w : call.windows) {
+                if (w == call.reference) {
+                    error = AtLine(call.line, L"<reference=N> 不能是这个语句自己动的窗口 " +
+                                                  std::to_wstring(w));
+                    return false;
+                }
+            }
+            if (call.windows.empty() && call.reference == 0) {
+                error = AtLine(call.line, L"<reference=0> 不能用来动默认的 0 号窗口（自己参考自己）");
+                return false;
+            }
+        }
+
         for (const int index : call.windows) {
             if (index == 0) {
                 continue;   // 0 is the default window, no declaration needed
@@ -2319,6 +2378,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.endMs = endMs;
                     seg.group = call.group;
                     seg.window = index;
+                    seg.reference = call.reference;
                     seg.prop = prop;
                     seg.from = from;
                     seg.to = to;
@@ -2424,6 +2484,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 seg.line = call.line;
                 seg.group = call.group;
             seg.windows = call.windows;
+            seg.reference = call.reference;
             if (seg.windows.empty()) {
                 seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
             }
@@ -2446,6 +2507,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 seg.line = call.line;
                 seg.group = call.group;
             seg.windows = call.windows;
+            seg.reference = call.reference;
             if (seg.windows.empty()) {
                 seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
             }
@@ -2481,6 +2543,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             seg.line = call.line;
             seg.group = call.group;
             seg.windows = call.windows;
+            seg.reference = call.reference;
             if (seg.windows.empty()) {
                 seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
             }
@@ -2519,6 +2582,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             seg.line = call.line;
             seg.group = call.group;
             seg.windows = call.windows;
+            seg.reference = call.reference;
             if (seg.windows.empty()) {
                 seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
             }
@@ -2888,8 +2952,147 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
     return true;
 }
 
-ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
+ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, int depth);
+
+namespace {
+
+// Screen box in px, so percent values can be read back into fractions.
+struct ScreenBox {
+    double left = 0.0, top = 0.0, w = 1.0, h = 1.0;
+};
+
+const ScreenBox& Screen() {
+    static const ScreenBox box = [] {
+        RECT vs = VirtualScreenBounds();
+        ScreenBox b;
+        b.left = static_cast<double>(vs.left);
+        b.top = static_cast<double>(vs.top);
+        b.w = static_cast<double>(vs.right - vs.left);
+        b.h = static_cast<double>(vs.bottom - vs.top);
+        if (b.w < 1.0) {
+            b.w = 1.0;
+        }
+        if (b.h < 1.0) {
+            b.h = 1.0;
+        }
+        return b;
+    }();
+    return box;
+}
+
+// <reference=N> frame: the rect of window N at this instant, in px.
+struct LocalFrame {
+    bool   ok = false;
+    double left = 0.0;
+    double top = 0.0;
+    double w = 0.0;
+    double h = 0.0;
+};
+
+LocalFrame FrameOf(const Chart& chart, double tMs, int refIndex, int depth) {
+    LocalFrame f;
+    if (refIndex < 0) {
+        return f;
+    }
+
+    const ChartSample rs = SampleChartDepth(chart, tMs, refIndex, depth + 1);
+    double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+    bool haveX = false, haveY = false, haveW = false, haveH = false;
+
+    if (rs.hasSize) {
+        w = rs.size.cx;
+        h = rs.size.cy;
+        haveW = haveH = true;
+    }
+    if (rs.hasPosition) {
+        cx = rs.center.x;
+        cy = rs.center.y;
+        haveX = haveY = true;
+    } else {
+        if (rs.hasX) { cx = rs.x; haveX = true; }
+        if (rs.hasY) { cy = rs.y; haveY = true; }
+    }
+
+    // Whatever the motion did not say yet comes from the window's declared state.
+    if (!haveW || !haveH || !haveX || !haveY) {
+        if (const ChartWindow* w0 = chart.FindWindow(refIndex)) {
+            if (!haveW || !haveH) {
+                w = static_cast<double>(w0->width);
+                h = static_cast<double>(w0->height);
+                haveW = haveH = true;
+            }
+            if (!haveX || !haveY) {
+                cx = static_cast<double>(w0->x) + w / 2.0;
+                cy = static_cast<double>(w0->y) + h / 2.0;
+                haveX = haveY = true;
+            }
+        }
+    }
+
+    if (!haveW || !haveH || !haveX || !haveY || w <= 0.0 || h <= 0.0) {
+        return f;
+    }
+    f.ok = true;
+    f.w = w;
+    f.h = h;
+    f.left = cx - w / 2.0;
+    f.top = cy - h / 2.0;
+    return f;
+}
+
+// Percent values were stored as px on the screen; recover the fraction and lay
+// it into the reference rect. Pixel values just shift to the reference corner.
+double LocalToScreenX(const Chart& chart, const LocalFrame& f, double x) {
+    if (!f.ok) {
+        return x;
+    }
+    const ScreenBox& s = Screen();
+    if (chart.coords == CoordUnits::Percent) {
+        return f.left + (x - s.left) / s.w * f.w;
+    }
+    return f.left + x;
+}
+
+double LocalToScreenY(const Chart& chart, const LocalFrame& f, double y) {
+    if (!f.ok) {
+        return y;
+    }
+    const ScreenBox& s = Screen();
+    if (chart.coords == CoordUnits::Percent) {
+        return f.top + (y - s.top) / s.h * f.h;
+    }
+    return f.top + y;
+}
+
+double LocalToScreenW(const Chart& chart, const LocalFrame& f, double w) {
+    if (!f.ok) {
+        return w;
+    }
+    const ScreenBox& s = Screen();
+    if (chart.coords == CoordUnits::Percent) {
+        return w / s.w * f.w;
+    }
+    return w;
+}
+
+double LocalToScreenH(const Chart& chart, const LocalFrame& f, double h) {
+    if (!f.ok) {
+        return h;
+    }
+    const ScreenBox& s = Screen();
+    if (chart.coords == CoordUnits::Percent) {
+        return h / s.h * f.h;
+    }
+    return h;
+}
+
+} // namespace
+
+ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, int depth) {
     ChartSample out{};
+    if (depth > 8) {
+        return out;   // reference chain guard, a chart cannot nest deeper than this
+    }
 
     // Statements speak only for the windows they target; an empty list means
     // the main window (index 0).
@@ -2953,6 +3156,8 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
             if (!TargetsWindow(m.windows)) {
                 continue;
             }
+            const LocalFrame frame =
+                (m.reference >= 0) ? FrameOf(chart, tMs, m.reference, depth) : LocalFrame{};
             const Group* g = (m.group != 0) ? chart.FindGroup(m.group) : nullptr;
             double lt = local;
             if (g) {
@@ -2962,7 +3167,10 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
                 out.hasPosition = true;
                 wrotePosition = true;
                 if (tMs >= g->endMs) {
-                    out.center = m.points.back();
+                    out.center.x = static_cast<LONG>(std::llround(
+                        LocalToScreenX(chart, frame, static_cast<double>(m.points.back().x))));
+                    out.center.y = static_cast<LONG>(std::llround(
+                        LocalToScreenY(chart, frame, static_cast<double>(m.points.back().y))));
                     continue;
                 }
                 lt = GroupLocal(*g);   // may run past the segment on purpose
@@ -2973,7 +3181,10 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
                 out.hasPosition = true;
                 wrotePosition = true;
                 if (local >= m.endMs) {
-                    out.center = m.points.back();
+                    out.center.x = static_cast<LONG>(std::llround(
+                        LocalToScreenX(chart, frame, static_cast<double>(m.points.back().x))));
+                    out.center.y = static_cast<LONG>(std::llround(
+                        LocalToScreenY(chart, frame, static_cast<double>(m.points.back().y))));
                     continue;
                 }
             }
@@ -2992,6 +3203,10 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
             double y = 0.0;
             EvaluateBezier(m.points, u, x, y);
             wrotePosition = true;
+            if (frame.ok) {
+                x = LocalToScreenX(chart, frame, x);
+                y = LocalToScreenY(chart, frame, y);
+            }
             out.center.x = static_cast<LONG>(std::llround(x));
             out.center.y = static_cast<LONG>(std::llround(y));
         }
@@ -3001,6 +3216,8 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
             if (!TargetsWindow(s.windows)) {
                 continue;
             }
+            const LocalFrame frame =
+                (s.reference >= 0) ? FrameOf(chart, tMs, s.reference, depth) : LocalFrame{};
             const Group* g = (s.group != 0) ? chart.FindGroup(s.group) : nullptr;
             double lt = local;
             if (g) {
@@ -3009,7 +3226,10 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
                 }
                 out.hasSize = true;
                 if (tMs >= g->endMs) {
-                    out.size = s.to;
+                    out.size.cx = static_cast<LONG>(std::llround(
+                        LocalToScreenW(chart, frame, static_cast<double>(s.to.cx))));
+                    out.size.cy = static_cast<LONG>(std::llround(
+                        LocalToScreenH(chart, frame, static_cast<double>(s.to.cy))));
                     continue;
                 }
                 lt = GroupLocal(*g);
@@ -3019,7 +3239,10 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
                 }
                 out.hasSize = true;
                 if (local >= s.endMs) {
-                    out.size = s.to;
+                    out.size.cx = static_cast<LONG>(std::llround(
+                        LocalToScreenW(chart, frame, static_cast<double>(s.to.cx))));
+                    out.size.cy = static_cast<LONG>(std::llround(
+                        LocalToScreenH(chart, frame, static_cast<double>(s.to.cy))));
                     continue;
                 }
             }
@@ -3032,12 +3255,16 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
                     u = std::clamp(u, 0.0, 1.0);
                 }
             }
-            out.size.cx = static_cast<LONG>(std::llround(
-                static_cast<double>(s.from.cx) +
-                (static_cast<double>(s.to.cx) - s.from.cx) * u));
-            out.size.cy = static_cast<LONG>(std::llround(
-                static_cast<double>(s.from.cy) +
-                (static_cast<double>(s.to.cy) - s.from.cy) * u));
+            double w = static_cast<double>(s.from.cx) +
+                       (static_cast<double>(s.to.cx) - s.from.cx) * u;
+            double h = static_cast<double>(s.from.cy) +
+                       (static_cast<double>(s.to.cy) - s.from.cy) * u;
+            if (frame.ok) {
+                w = LocalToScreenW(chart, frame, w);
+                h = LocalToScreenH(chart, frame, h);
+            }
+            out.size.cx = static_cast<LONG>(std::llround(w));
+            out.size.cy = static_cast<LONG>(std::llround(h));
         }
         // Mirror this clock's centre into the per-axis fields only when this clock
         // actually produced a position; a later clock that only tweaks bpm must not
@@ -3070,7 +3297,21 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
             const double span = p.endMs - p.startMs;
             double u = (span > 0.0) ? (lt - p.startMs) / span : 1.0;
             u = std::clamp(u, 0.0, 1.0);
-            const double value = p.from + (p.to - p.from) * u;
+            double value = p.from + (p.to - p.from) * u;
+            if (p.reference >= 0) {
+                const LocalFrame frame = FrameOf(chart, tMs, p.reference, depth);
+                if (frame.ok) {
+                    if (p.prop == WindowParamProp::X) {
+                        value = LocalToScreenX(chart, frame, value);
+                    } else if (p.prop == WindowParamProp::Y) {
+                        value = LocalToScreenY(chart, frame, value);
+                    } else if (p.prop == WindowParamProp::Width) {
+                        value = LocalToScreenW(chart, frame, value);
+                    } else {
+                        value = LocalToScreenH(chart, frame, value);
+                    }
+                }
+            }
             if (p.prop == WindowParamProp::X || p.prop == WindowParamProp::Y) {
                 if (p.prop == WindowParamProp::X) {
                     out.hasX = true;
@@ -3098,6 +3339,10 @@ ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
     }
 
     return out;
+}
+
+ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
+    return SampleChartDepth(chart, tMs, windowIndex, 0);
 }
 
 } // namespace wmove

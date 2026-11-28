@@ -184,7 +184,7 @@ controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       # 什么都不写 → 默认窗口
 规则：
 
 - 尖括号里用逗号分隔多个键，键名和值之间用 `=` 或 `:` 都行；
-  目前只认两个键：`clock`（别名 `c` / `timer` / `t`）和 `window`（别名 `windows` / `win` / `w`）
+  目前认三个键：`clock`（别名 `c` / `timer` / `t`）、`window`（别名 `windows` / `win` / `w`）、`reference`（别名 `ref`，见 5.3）
 - `window=(…)` 里写 `index`，逗号分隔；每一项是 0~255 的整数，`0` 是主窗口，其余必须声明过（0 号被 `animateParameter` 直接点名时要先声明它的初始状态）
 - **作用域只到「下一条语句」或「下一个块」**：单条语句写法管下一行语句，`<…>{` 写法管到配对的 `}`
 - 优先级：语句自己那行的标记 > 所在块的标记 > 更外层块的标记 > 默认窗口 `0`
@@ -248,6 +248,47 @@ bindWindow(index: 2, target: "Visual Studio Code", match: exact)   # 标题必�
 信息区还会再显示一行 `绑定：0→MoveTarget 1→(空)`，用于一眼确认整体状态。
 
 开始播放要求**至少有一个窗口被绑上**；一个都没有时会提示「没有任何窗口被绑定」，绑了但窗口已经关掉会提示「绑定的窗口已经不在」。
+
+---
+
+## 5.3 相对坐标：`<reference=N>`
+
+尖括号里还可以写 `reference=N`，表示**接下来的坐标都按第 N 号窗口的矩形来算**——把那个窗口当作局部坐标系的原点：
+
+```
+<window=(1), reference=0>{
+    movePosition(0, 4000, 0.15, 0.15, 0.85, 0.85)
+    controlSize(0, 4000, 0.25, 0.25, 0.50, 0.50)
+}
+```
+
+`reference=0` 时，1 号的 0.15→0.85 不再横跨整个屏幕，而是在 0 号窗口内部从靠左上走到靠右下；`controlSize` 的 0.25→0.50 也变成「参考窗口宽高的 25% → 50%」，所以 1 号会一直比 0 号小，并且跟着 0 号的缩放而变化。
+
+**坐标怎么解释**：
+
+| 写法 | 含义 |
+| --- | --- |
+| `percent` 下 `(0, 0)` | 参考窗口的左上角 |
+| `percent` 下 `(0.5, 0.5)` | 参考窗口的中心 |
+| `percent` 下 `(1, 1)` | 参考窗口的右下角 |
+| 超出 0~1（如 `1.0`、`-0.2`） | 走出参考窗口，`1.0` 就是紧贴右边界 |
+| `px` 下 `(100, 50)` | 从参考窗口左上角往右下偏 100 / 50 像素 |
+
+尺寸同理：`percent` 的宽高是参考窗口宽高的比例，`px` 的宽高仍是绝对像素（坐标跟着参考走，尺寸不需要）。
+
+参考窗口的位置是**按当前时刻实时取的**：参考窗口自己也在动、也在缩放，被参考的窗口就跟着它动——参考链最多 8 层，可以 A 参考 B、B 参考 C。
+
+规则：
+
+- 键名 `reference` 的别名是 `ref`
+- 作用域和 `clock` / `window` 完全一样：单条语句形式管下一行，`<…>{` 形式管整块，块可以嵌套，内层写了就覆盖外层，不写就继承
+- `reference` 只能给**排动作**的语句用（`movePosition` / `controlSize` / `controlState` / `animateParameter`）；`addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上写会报错
+- 被参考的窗口要存在（`0` 号可以直接用，其余要先 `addWindow` 声明）
+- 不能参考自己：`<reference=N>` 的 N 不能出现在同一条语句的 `window=(…)` 里；只写 `<reference=0>` 又不写 window（默认就是 0 号）也会被拦下
+- `addWindow` 的初始状态始终是**绝对坐标**（它是被参考的底），不受 `reference` 影响
+- `animateParameter` 里被参考的 X / Y 是「参考窗口内的中心坐标」，宽度 / 高度是「参考窗口的比例」
+
+示例见 `charts\reference-demo.txt`：0 号当母窗口慢慢漂，1 号待在它里面走对角线并跟着缩放，2 号贴着它的右边界上下滑。
 
 ---
 
@@ -474,7 +515,11 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `animateParameter` 写了不认识的参数（如 `rotation`） | 报错并列出可用参数 |
 | `<window=(…)>` 写了没声明过的编号（`0` 除外） | 报错，带行号 |
 | `<window=(…)>` 挂在 `addClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
-| 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window" |
+| 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window / reference" |
+| `<reference=N>` 的窗口没声明（`0` 之外） | 报错，带行号 |
+| `<reference=N>` 的 N 同时出现在 `window=(…)` 里 | 报错："不能是这个语句自己动的窗口" |
+| 只写 `<reference=0>` 动默认 0 号窗口 | 报错："自己参考自己" |
+| `<reference=N>` 写在 `addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上 | 报错："只能给排动作的语句用" |
 | `window=(…)` 列表为空 / 有不是 1~255 的项 | 报错 |
 | `bindWindow` 缺 `target` / 标题为空串 | 报错 |
 | `bindWindow` 同一个 `index` 写两次 | 报错，指出前一次的行号 |

@@ -1,0 +1,26 @@
+// <reference=N>：坐标以第 N 号窗口的矩形为原点
+// percent 下 (0,0) = 参考窗口左上角，(0.5,0.5) = 它的中心，(1,1) = 右下角
+Target:MoveTarget
+Units:ms
+CoordUnits:percent
+Duration:4000
+Loop:off
+
+addWindow(index: 0, x: 0.08, y: 0.10, width: 0.28, height: 0.24, layer: 0)
+addWindow(index: 1, x: 0.60, y: 0.60, width: 0.10, height: 0.08, layer: 1)
+addWindow(index: 2, x: 0.60, y: 0.30, width: 0.12, height: 0.10, layer: 2)
+
+// 0 号：自己在大范围里慢慢漂，作为“母窗口”
+movePosition(0, 3500, 0.08, 0.10, 0.55, 0.60) =<group:1>
+tangent(group: 1, mod: sine)
+
+// 1 号：永远待在 0 号里面，从左上角走到右下角，尺寸跟着缩放到参考窗口的一半
+<window=(1), reference=0>{
+    movePosition(0, 4000, 0.15, 0.15, 0.85, 0.85)
+    controlSize(0, 4000, 0.25, 0.25, 0.50, 0.50)
+}
+
+// 2 号：贴着参考窗口的右边界上下移动（local x=1 永远落在 0 号的右边缘）
+<window=(2), reference=0>{
+    movePosition(0, 4000, 1.00, 0.10, 1.00, 0.90)
+}
