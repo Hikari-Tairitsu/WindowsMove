@@ -1062,3 +1062,22 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
 * 已知小缺口：}~>{ 目前只认 trim 后精确等值，不接受 } ~> { 这种带空格变体。
   A/B 两块成员写 =<group:N> 现在都会被拦，提示组号写在尖括号 group= 里。
 * 状态：已提交并推送 4e9bf29（47c25d4..4e9bf29 main -> main）。
+
+
+========================================================
+
+[2026-11-28] 组绑定语法改为方括号：=[group:N]
+* 用户要求：group 绑定的尖括号改成方括号，位置不变。
+  =<group:N> / =<group:N, t1, t2>  ->  =[group:N] / =[group:N, t1, t2]
+  仍写在单条语句末尾，或块收尾 } 的后面。
+* 实现：src\chart.cpp 的 TakeGroupSuffix 改为识别尾部 "=[ … ]"；
+  组号和区间解析、错误文案全部改为方括号写法；旧的 =<group:…> 仍兼容。
+  tangent(group: N, …) 不受影响，仍用圆括号。
+* 范围：charts 下 142 处组标记批量替换（showcase-15s/30s、group-demo、
+  reference-demo、damped-transform、window-scope-demo、parabola-demo、
+  state-demo 等）；src\main.cpp 的组自测字符串同步；SYNTAX.md 第 7 章、
+  各节提法、报错表和 charts\README.md 统一改为 =[group:N]。
+* 验收：--selftest 90 条 [OK]、[PASS] 0 failure；charts 递归 --check 全部通过；
+  transform-demo 与 damped-transform --diff 仍 3002 samples / 0.00 px；
+  旧 =<group:1> 临时谱 --check 通过，确认兼容分支未坏。
+* 文档：SYNTAX.pdf 重出，pypdf 校验 23 页，目检第 14 页第 7 章方括号示例正常。

@@ -11,7 +11,7 @@ addWindow(index: 1, x: 0.60, y: 0.60, width: 0.10, height: 0.08, layer: 1)
 addWindow(index: 2, x: 0.60, y: 0.30, width: 0.12, height: 0.10, layer: 2)
 
 // 0 号：自己在大范围里慢慢漂，作为“母窗口”
-movePosition(0, 3500, 0.08, 0.10, 0.55, 0.60) =<group:1>
+movePosition(0, 3500, 0.08, 0.10, 0.55, 0.60) =[group:1]
 tangent(group: 1, mod: sine)
 
 // 1 号：以 0 号的中心为原点，从它左上一点移到右下一点

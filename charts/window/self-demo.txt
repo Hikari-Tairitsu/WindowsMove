@@ -13,39 +13,39 @@ bindWindow(index: 1, target: self)
 bindWindow(index: 2, target: self)
 
 // 0 号：转半圈 + 放大
-controlState(0, 1000, position: (0.500, 0.480, 0.500, 0.480), size: (0.18, 0.16, 0.30, 0.26)) =<group:1>
+controlState(0, 1000, position: (0.500, 0.480, 0.500, 0.480), size: (0.18, 0.16, 0.30, 0.26)) =[group:1]
 tangent(group: 1, mod: sine-out)
 
 // 1、2 号：从左右飞进来，绕过 0 号
 <window=(1)>{
-  movePosition(0, 1600, 0.120, 0.180, 0.500, 0.200, 0.780, 0.300) =<group:2>
+  movePosition(0, 1600, 0.120, 0.180, 0.500, 0.200, 0.780, 0.300) =[group:2]
 }
 <window=(2)>{
-  movePosition(0, 1600, 0.880, 0.780, 0.500, 0.760, 0.220, 0.660) =<group:3>
+  movePosition(0, 1600, 0.880, 0.780, 0.500, 0.760, 0.220, 0.660) =[group:3]
 }
 tangent(group: 2, mod: cubic-out)
 tangent(group: 3, mod: cubic-out)
 
 // 1、2 号交换位置（走上面的弧线）
 <window=(1)>{
-  movePosition(1600, 3200, 0.780, 0.300, 0.780, 0.730, 0.220, 0.660) =<group:4>
+  movePosition(1600, 3200, 0.780, 0.300, 0.780, 0.730, 0.220, 0.660) =[group:4]
 }
 <window=(2)>{
-  movePosition(1600, 3200, 0.220, 0.660, 0.220, 0.230, 0.780, 0.300) =<group:5>
+  movePosition(1600, 3200, 0.220, 0.660, 0.220, 0.230, 0.780, 0.300) =[group:5]
 }
 tangent(group: 4, mod: sine)
 tangent(group: 5, mod: sine)
 
 // 1、2 号收成一条横线，然后一起缩一下
 <window=(1)>{
-  movePosition(3200, 4400, 0.780, 0.730, 0.740, 0.480) =<group:7>
+  movePosition(3200, 4400, 0.780, 0.730, 0.740, 0.480) =[group:7]
 }
 <window=(2)>{
-  movePosition(3200, 4400, 0.220, 0.230, 0.260, 0.480) =<group:8>
+  movePosition(3200, 4400, 0.220, 0.230, 0.260, 0.480) =[group:8]
 }
 tangent(group: 7, mod: sine)
 tangent(group: 8, mod: sine)
 
-controlSize(4400, 5000, 0.14, 0.12, 0.10, 0.09) =<group:9>
+controlSize(4400, 5000, 0.14, 0.12, 0.10, 0.09) =[group:9]
 tangent(group: 9, mod: quad-in)
 animateParameter(4400, 5000, object: window(0), parameter: width, value: (0.30, 0.22))

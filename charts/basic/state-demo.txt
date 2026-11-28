@@ -7,9 +7,9 @@ Duration:1200
 Loop:off
 
 // 第一段 0-600：同时移动 + 放大，整组共用 sine 缓动
-controlState(0, 600, position: (0.15, 0.15, 0.55, 0.55), size: (0.22, 0.20, 0.34, 0.30))=<group:1, 0, 600>
+controlState(0, 600, position: (0.15, 0.15, 0.55, 0.55), size: (0.22, 0.20, 0.34, 0.30))=[group:1, 0, 600]
 tangent(group: 1, mod: sine)
 
 // 第二段 600-1000：位置不动，只把尺寸收回来（仍可打组）
-controlState(600, 1000, size: (0.34, 0.30, 0.26, 0.24))=<group:2, 600, 1000>
+controlState(600, 1000, size: (0.34, 0.30, 0.26, 0.24))=[group:2, 600, 1000]
 tangent(group: 2, mod: cubic-out)

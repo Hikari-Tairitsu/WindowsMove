@@ -44,7 +44,7 @@ struct CoordSystem {
 
 std::wstring CoordSystemText(const CoordSystem& system);
 
-// Easing applied to a whole operation group (=<group:N>).
+// Easing applied to a whole operation group (=[group:N]).
 // Every family has in / out / inout; the bare name means inout.
 enum class GroupMod {
     None,           // linear
@@ -64,7 +64,7 @@ enum class GroupMod {
 // Chart syntax name of a mod, e.g. "sine", "cubic-out", "back". Empty for None.
 const char* GroupModName(GroupMod mod);
 
-// One operation group: statements tagged with =<group:N>. The group carries a
+// One operation group: statements tagged with =[group:N]. The group carries a
 // timeline of its own on the master clock: easing is applied once over
 // [startMs, endMs) and every member is looked up at the eased time, so members
 // of different lengths still move as one gesture. Without an explicit range the
@@ -73,7 +73,7 @@ struct Group {
     int      number = 0;
     size_t   line = 0;
     GroupMod mod = GroupMod::None;
-    bool     hasRange = false;   // written as =<group:N, t1, t2>
+    bool     hasRange = false;   // written as =[group:N, t1, t2]
     double   startMs = 0.0;      // master timeline
     double   endMs = 0.0;
 };
@@ -87,7 +87,7 @@ struct MoveSegment {
     double            endMs = 0.0;
     double            masterStartMs = 0.0;  // same span on the master clock
     double            masterEndMs = 0.0;
-    int               group = 0;     // =<group:N> it belongs to, 0 = none
+    int               group = 0;     // =[group:N] it belongs to, 0 = none
     std::vector<int>  windows;  // <window=(A,B,…)> targets; empty = not specified
     int               reference = -1;  // <reference=N>: local frame, -1 = absolute
     // <transform:(A,B)>: at t1 the values are read in system A, at t2 in B.
@@ -106,7 +106,7 @@ struct SizeSegment {
     double endMs = 0.0;
     double masterStartMs = 0.0;  // same span on the master clock
     double masterEndMs = 0.0;
-    int    group = 0;       // =<group:N> it belongs to, 0 = none
+    int    group = 0;       // =[group:N] it belongs to, 0 = none
     std::vector<int> windows;   // <window=(A,B,…)> targets; empty = not specified
     int    reference = -1;      // <reference=N>: sizes scale with window N, -1 = absolute
     SIZE   from{};
@@ -302,7 +302,7 @@ struct Chart {
     bool         loop = false;
     double       durationMs = 0.0;   // decided by the master clock
     std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
-    std::vector<Group> groups;       // operation groups mentioned by =<group:N>
+    std::vector<Group> groups;       // operation groups mentioned by =[group:N]
     std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
     std::vector<ChartWindow> windows;   // addWindow declarations, in file order
     std::vector<ChartObject> objects;   // addObject declarations, in file order

@@ -12,7 +12,7 @@ bindWindow(index: 0, target: self)
 bindWindow(index: 1, target: self)
 
 // 0 号当锚点，自己也在慢慢漂
-movePosition(0, 6000, 0.420, 0.440, 0.580, 0.560) =<group:1>
+movePosition(0, 6000, 0.420, 0.440, 0.580, 0.560) =[group:1]
 tangent(group: 1, mod: sine)
 
 // 两条轨迹：左块在屏幕绝对坐标，右块在「相对 0 号窗口中心」的偏移

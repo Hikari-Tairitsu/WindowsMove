@@ -518,8 +518,8 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     return true;
 }
 
-// Trailing "=<group:2>" tags a statement (or the "}" that closes a block), and
-// "=<group:2, 1000, 2000>" additionally declares the group's own timeline.
+// Trailing "=[group:2]" tags a statement (or the "}" that closes a block), and
+// "=[group:2, 1000, 2000]" additionally declares the group's own timeline.
 struct GroupTag {
     int    number = 0;
     bool   hasRange = false;
@@ -528,12 +528,15 @@ struct GroupTag {
 };
 
 // Returns true when a tag was present (and strips it from `text`).
+// The old "=<group:…>" form is still accepted for compatibility.
 bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstring& error) {
     Trim(text);
-    if (text.size() < 3 || text.back() != L'>') {
+    const bool square = text.size() >= 3 && text.back() == L']';
+    const bool angle = text.size() >= 3 && text.back() == L'>';
+    if (!square && !angle) {
         return false;
     }
-    const size_t open = text.rfind(L"=<");
+    const size_t open = square ? text.rfind(L"=[") : text.rfind(L"=<");
     if (open == std::wstring::npos) {
         return false;
     }
@@ -542,31 +545,31 @@ bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstrin
 
     std::vector<std::wstring> parts = SplitArgs(inner);
     if (parts.empty()) {
-        error = AtLine(line, L"组标记要写成 =<group:N> 或 =<group:N, t1, t2>");
+        error = AtLine(line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
         return true;
     }
 
     std::wstring name;
     std::wstring value;
     if (!SplitNamed(parts[0], name, value)) {
-        error = AtLine(line, L"组标记要写成 =<group:N> 或 =<group:N, t1, t2>");
+        error = AtLine(line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
         return true;
     }
     if (name != L"group" && name != L"g") {
-        error = AtLine(line, L"组标记只能写 =<group:N>");
+        error = AtLine(line, L"组标记只能写 =[group:N]");
         return true;
     }
     if (!ParseInteger(value, tag.number) || tag.number < 1 || tag.number > 64) {
-        error = AtLine(line, L"=<group:N> 的 N 要在 1 到 64 之间");
+        error = AtLine(line, L"=[group:N] 的 N 要在 1 到 64 之间");
         return true;
     }
     if (parts.size() > 1) {
         if (parts.size() != 3) {
-            error = AtLine(line, L"组的时间区间要么不写，要么写两个时间：=<group:N, t1, t2>");
+            error = AtLine(line, L"组的时间区间要么不写，要么写两个时间：=[group:N, t1, t2]");
             return true;
         }
         if (!ParseNumber(parts[1], tag.start) || !ParseNumber(parts[2], tag.end)) {
-            error = AtLine(line, L"=<group:N, t1, t2> 里的 t1、t2 要是数字");
+            error = AtLine(line, L"=[group:N, t1, t2] 里的 t1、t2 要是数字");
             return true;
         }
         if (tag.end <= tag.start) {
@@ -1235,7 +1238,7 @@ namespace {
 struct Call {
     size_t       line = 0;
     int          clockNumber = 0;
-    int          group = 0;     // =<group:N>, 0 = none
+    int          group = 0;     // =[group:N], 0 = none
     GroupTag     tag;           // the full tag, including an optional group range
     std::vector<int> windows;   // <clock=N, window=(…)> targets, may be empty
     std::wstring name;    // as written
@@ -1318,7 +1321,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         int              clock = 0;
         bool             hasClock = false;   // false = inherit from the enclosing block
         std::vector<int> windows;            // explicit <window=(…)> only, empty = inherit
-        GroupTag         tag;                // =<group:N> written on this item
+        GroupTag         tag;                // =[group:N] written on this item
         std::wstring     text;
         int              reference = 0;      // <reference=N>, valid only with hasReference
         bool             hasReference = false;
@@ -1414,7 +1417,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
             } else if (rest == L"{") {
                 if (hasTag) {
-                    error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=<group:2>");
+                    error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=[group:2]");
                     return false;
                 }
                 items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark, GroupTag{}, L""));
@@ -2584,7 +2587,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             if (call.group != 0) {
-                error = AtLine(call.line, L"tangent 自己不能再带 =<group:N>");
+                error = AtLine(call.line, L"tangent 自己不能再带 =[group:N]");
                 return false;
             }
 
@@ -3854,7 +3857,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         if (!group) {
             error = AtLine(t.line, L"tangent 找不到操作组 " + std::to_wstring(t.number) +
-                                       L"，先给语句打上 =<group:" + std::to_wstring(t.number) + L">");
+                                       L"，先给语句打上 =[group:" + std::to_wstring(t.number) + L"]");
             return false;
         }
         if (group->mod != GroupMod::None) {

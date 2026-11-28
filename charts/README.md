@@ -21,7 +21,7 @@
 | `demo.txt` | 2 s | 最小可用谱面：movePosition + controlSize（也是所有验收默认用的冒烟谱） |
 | `percent-demo.txt` | 2 s | `CoordUnits: percent` 百分比坐标 |
 | `state-demo.txt` | 2 s | `controlState`：一句同时改位置和尺寸 |
-| `group-demo.txt` | 3 s | 操作组 `=<group:N>` 的时间轴与成员共用 |
+| `group-demo.txt` | 3 s | 操作组 `=[group:N]` 的时间轴与成员共用 |
 
 ## `clock/`：时间和拍子
 

@@ -22,7 +22,7 @@ movePosition(0, 2000, 0.185, 0.20, 0.50, 0.20)
 
 // 1 号：上下弹跳
 <window=(1)>
-movePosition(0, 4000, 0.725, 0.20, 0.725, 0.70) =<group:1>
+movePosition(0, 4000, 0.725, 0.20, 0.725, 0.70) =[group:1]
 tangent(group: 1, mod: bounceOut)
 
 // 2 号：空窗口，动作照写不误

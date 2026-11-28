@@ -1221,12 +1221,12 @@ int RunSelfTest() {
         const wchar_t* groupChart =
             L"Units:ms\n"
             L"Duration:3000\n"
-            L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
-            L"controlSize(0, 1000, 400, 300, 500, 350)=<group:1>\n"
+            L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
+            L"controlSize(0, 1000, 400, 300, 500, 350)=[group:1]\n"
             L"addClock(number: 1)\n"
             L"<clock=1>{\n"
             L"movePosition(0, 800, 500, 500, 800, 500)\n"
-            L"}=<group:2>\n";
+            L"}=[group:2]\n";
         wmove::Chart c;
         if (!wmove::ParseChartText(groupChart, c, error)) {
             printf("[FAIL] group chart: ");
@@ -1239,17 +1239,17 @@ int RunSelfTest() {
                    c.clocks[1].moves.at(0).group != 2) {
             fail("groups should collect 2 statements and the tagged block");
         } else {
-            printf("[OK] groups: 1 has 2 statements, block tagged =<group:2>\n");
+            printf("[OK] groups: 1 has 2 statements, block tagged =[group:2]\n");
         }
 
         struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const Bad bad[] = {
-            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:0>\n",
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[group:0]\n",
               L"1 到 64", "group number 0" },
-            { L"Units:ms\nDuration:1000\naddClock(number: 1)=<group:1>\n"
+            { L"Units:ms\nDuration:1000\naddClock(number: 1)=[group:1]\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
               L"只能加在", "tag on addClock" },
-            { L"Units:ms\nDuration:1000\n<clock=1>{=<group:1>\n}\n"
+            { L"Units:ms\nDuration:1000\n<clock=1>{=[group:1]\n}\n"
               L"addClock(number: 1)\n",
               L"组标记要写在块的", "tag on the opening brace" },
         };
@@ -1276,7 +1276,7 @@ int RunSelfTest() {
     {
         const wchar_t* sineChart =
             L"Units:ms\nDuration:2000\n"
-            L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+            L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
             L"movePosition(1000, 2000, 100, 700, 500, 700)\n"
             L"tangent(group: 1, mod: sine)\n";
         wmove::Chart c;
@@ -1316,7 +1316,7 @@ int RunSelfTest() {
         for (const auto& cur : curves) {
             std::wstring text =
                 L"Units:ms\nDuration:1000\n"
-                L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+                L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
                 L"tangent(group: 1, mod: " +
                 std::wstring(cur.mod) + L")\n";
             wmove::Chart cc;
@@ -1338,15 +1338,15 @@ int RunSelfTest() {
             }
         }
 
-        // 7g) A group can declare its own span: =<group:1, 0, 2000>. Easing is
+        // 7g) A group can declare its own span: =[group:1, 0, 2000]. Easing is
         //     applied once over that span, so a 1000 ms move and a 1600 ms resize
         //     still move together, and both hold their endpoint when the group
         //     runs on past them.
         {
             const wchar_t* spanChart =
                 L"Units:ms\nDuration:2000\n"
-                L"movePosition(0, 1000, 100, 500, 500, 500)=<group:1, 0, 2000>\n"
-                L"controlSize(0, 1600, 400, 300, 500, 350)=<group:1, 0, 2000>\n"
+                L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1, 0, 2000]\n"
+                L"controlSize(0, 1600, 400, 300, 500, 350)=[group:1, 0, 2000]\n"
                 L"tangent(group: 1, mod: sine)\n";
             wmove::Chart rangeChart;
             wmove::ChartSample s0{}, s500{}, s2000{};
@@ -1382,7 +1382,7 @@ int RunSelfTest() {
             const wchar_t* stateChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"controlState(0, 400, position: (0.1, 0.1, 0.5, 0.5), "
-                L"size: (0.2, 0.2, 0.4, 0.3))=<group:1, 0, 400>\n"
+                L"size: (0.2, 0.2, 0.4, 0.3))=[group:1, 0, 400]\n"
                 L"tangent(group: 1, mod: sine)\n";
             wmove::Chart sc;
             if (!wmove::ParseChartText(stateChart, sc, error)) {
@@ -1594,13 +1594,13 @@ int RunSelfTest() {
 
         struct Bad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const Bad bad[] = {
-            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
               L"tangent(group: 1, mod: wobble)\n",
               L"不认识的缓动", "unsupported mod" },
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)\n"
               L"tangent(group: 4, mod: sine)\n",
               L"找不到", "group that does not exist" },
-            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=<group:1>\n"
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
               L"tangent(group: 1, mod: sine)\n"
               L"tangent(group: 1, mod: sine)\n",
               L"已经调整过", "duplicate tangent" },
@@ -1628,7 +1628,7 @@ int RunSelfTest() {
               L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: deep)\n",
               L"layer 不是数字", "addWindow bad layer" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 1, x: 0, y: 0, height: 100, layer: 1)=<group:1>\n",
+              L"addWindow(index: 1, x: 0, y: 0, height: 100, layer: 1)=[group:1]\n",
               L"不能打组", "addWindow with group tag" },
             { L"Units:ms\nDuration:1000\n"
               L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "

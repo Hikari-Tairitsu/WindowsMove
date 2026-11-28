@@ -18,16 +18,16 @@ addClock(number: 2, start: 2000, duration: 13500, bpm: 140, priority: 2)
 addClock(number: 3, start: 0, duration: 5000, bpm: 90, priority: -1)
 
 // 0–2000 主窗口一句同时改位置和尺寸，挂到组 1，用 sine 缓动
-controlState(0, 2000, position: (0.20, 0.20, 0.50, 0.45), size: (0.25, 0.20, 0.40, 0.35)) =<group:1>
+controlState(0, 2000, position: (0.20, 0.20, 0.50, 0.45), size: (0.25, 0.20, 0.40, 0.35)) =[group:1]
 tangent(group: 1, mod: sineOut)
 
 // 2000–4000 平抛：二次贝塞尔控制点取「起终点水平中点、起点高度」就是精确抛物线
 movePosition(2000, 4000, 0.50, 0.45, 0.50, 0.20, 0.85, 0.80)
 
 // 4000–4300 摔扁（quadIn 砸下去），4300–5200 用 elasticOut 弹回来
-controlSize(4000, 4300, 0.40, 0.35, 0.40, 0.08) =<group:2>
+controlSize(4000, 4300, 0.40, 0.35, 0.40, 0.08) =[group:2]
 tangent(group: 2, mod: quadIn)
-controlSize(4300, 5200, 0.40, 0.08, 0.40, 0.35) =<group:3>
+controlSize(4300, 5200, 0.40, 0.08, 0.40, 0.35) =[group:3]
 tangent(group: 3, mod: elasticOut)
 
 // ---- 2 号窗口：0–5000 两条计时器都在动它，priority 高的（主计时器 0 > 3 号）说话 ----
@@ -45,14 +45,14 @@ animateParameter(5000, 7000, object: window(2), parameter: height, value: (0.18,
 
 // 3000–6000 1 号窗口往下掉，组 4 用 bounceOut 砸出弹跳感
 <window=(1)>
-movePosition(3000, 6000, 0.79, 0.21, 0.79, 0.68) =<group:4>
+movePosition(3000, 6000, 0.79, 0.21, 0.79, 0.68) =[group:4]
 tangent(group: 4, mod: bounceOut)
 
 // ---- 7000–9000 作用域嵌套：外层打 1 号，内层只打 2 号（clock 继承 0） ----
 <window=(1)>{
 movePosition(7000, 9000, 0.79, 0.68, 0.60, 0.45)
 <window=(2)>{
-controlSize(7000, 9000, 0.30, 0.10, 0.15, 0.15) =<group:5>
+controlSize(7000, 9000, 0.30, 0.10, 0.15, 0.15) =[group:5]
 }
 }
 
@@ -65,5 +65,5 @@ animateParameter(10500, 13000, object: window(0), parameter: y, value: (0.80, 0.
 animateParameter(11000, 13000, object: clock(2), parameter: bpm, value: (140, 300))
 
 // ---- 13000–15000 收尾：组区间写在尖括号里，backOut 可以过冲 ----
-controlState(13000, 15000, position: (0.35, 0.30, 0.50, 0.45), size: (0.40, 0.35, 0.30, 0.25)) =<group:6, 13000, 15000>
+controlState(13000, 15000, position: (0.35, 0.30, 0.50, 0.45), size: (0.40, 0.35, 0.30, 0.25)) =[group:6, 13000, 15000]
 tangent(group: 6, mod: backOut)

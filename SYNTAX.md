@@ -79,7 +79,7 @@ controlState(0, 400,
 
 controlState(0, 400,
     position: (0.2, 0.3, 0.5, 0.2, 0.8, 0.6),   # 三个点照样是二次贝塞尔
-    size: (0.2, 0.2, 0.5, 0.4))=<group:1, 0, 400>
+    size: (0.2, 0.2, 0.5, 0.4))=[group:1, 0, 400]
 ```
 
 - 前两个参数仍是起止时间，后面用 `position:` 和 `size:` 指明要控制哪些元素，圆括号里写数值
@@ -87,7 +87,7 @@ controlState(0, 400,
 - `size: (w0, h0, w1, h1)`：语义完全等同 `controlSize` 的两组宽高
 - 两项**至少给一项**；只写 `size:` 就是"只改尺寸"，只写 `position:` 就是"只改位置"
 - 生成出来的仍然是一段 move 和一段 size，所以 `--check` 的 `moves` / `sizes` 计数各 +1，段表里也是两行
-- 组标记照写：`=<group:N>` 或 `=<group:N, t1, t2>`，两段都进这个组，`tangent` 一次就同时管住位置和尺寸
+- 组标记照写：`=[group:N]` 或 `=[group:N, t1, t2]`，两段都进这个组，`tangent` 一次就同时管住位置和尺寸
 - 不认识的关键字（比如 `rotation:`）会报错，目前只有 `position` / `size`（别名 `pos` / `move`、`controlsize`）
 
 ---
@@ -120,7 +120,7 @@ animateParameter(0, 2000, object: obj(5), parameter: x, value: (0.10, 0.60))    
 - 窗口参数里 `x` / `y` 是**窗口中心**（按 `CoordUnits`），`width` / `height` 是尺寸，都要大于 0
 - **x 和 y 各自独立**：只动 x 时 y 保持窗口当前位置，只动 y 时 x 保持不变
 - 参数只在区间内生效，区间外「不说话」——窗口停在那儿，交给别的语句（`movePosition` 等）接管
-- 可以带 `=<group:N>`：这个参数动画作为操作组成员，和其他成员共用组的时间轴与缓动
+- 可以带 `=[group:N]`：这个参数动画作为操作组成员，和其他成员共用组的时间轴与缓动
 - 同一个窗口（或同一个对象）的同一个参数，在同一计时器里**不能有重叠的区间**（会报错并指出行号）
 - 采样按窗口分开进行：每条语句只对 `window=(…)` 里点到的窗口说话，所以不同窗口可以有各自的时间轴
 
@@ -158,7 +158,7 @@ addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 - 顺序只在开始播放和窗口集合变化时重排：期间如果用户点了别的窗口把它提到最前，程序不会每帧去抢，直到下次播放/重绑
 - `addWindow` 只做声明＋登记，不指定真实窗口；真实窗口用 `bindWindow` 绑定（见 5.2），没绑上的窗口就是**空窗口**
 - 给 `index: 0` 声明一次也可以，用来给主窗口定初值/图层；不声明就当作「本来就是那个 `Target:` 窗口」
-- 不能挂在 `<clock=N>` / `<window=(…)>` 上，也不能带 `=<group:N>`
+- 不能挂在 `<clock=N>` / `<window=(…)>` 上，也不能带 `=[group:N]`
 - 同一个 `index` 声明两次会报错，并指出前一次的行号
 
 ---
@@ -248,7 +248,7 @@ bindWindow(index: 1, target: self)
 
 - **一条 `index` 只能绑一次**，重复写会报错并指出前一次的行号
 - `index` 越界（不在 0~255）报错
-- 只能写在**顶层**：不能挂在 `<clock=N>` / `<window=(…)>` 里，也不能带 `=<group:N>`——绑定和谱面时间轴无关
+- 只能写在**顶层**：不能挂在 `<clock=N>` / `<window=(…)>` 里，也不能带 `=[group:N]`——绑定和谱面时间轴无关
 - 不支持按窗口句柄绑：写 `hwnd:` / `handle:` 会报「只按标题绑定，hwnd 请在操作面板里手动绑」
 - 标题匹配到多个窗口时取**第一个**（按标题顺序枚举，通常是最早创建的那个）；想指定具体窗口就用 `match: exact` 或改标题再用面板绑
 - 没被绑上的窗口就是**空窗口**：它的 `movePosition` / `controlSize` / `animateParameter` 照常解析、照常用 `--check` 通过，但播放时**完全不动**（不会报错，也不会拿别的窗口顶替）
@@ -308,7 +308,7 @@ bindWindow(index: 1, target: self)
 - **尺寸不受参考影响**：`controlSize`、`animateParameter` 的 width / height 仍然是绝对值，参考只改位置
 - 参考窗口的位置是**按当前时刻实时取的**：参考窗口自己在动、在缩放，被参考的窗口就跟着动；参考链最多 8 层，可以 A 参考 B、B 参考 C
 - `addWindow` 的初始状态与 `reference` 无关，永远是绝对坐标
-- 组（`=<group:N>`）与缓动照常作用在偏移曲线上
+- 组（`=[group:N]`）与缓动照常作用在偏移曲线上
 
 规则：
 
@@ -392,7 +392,7 @@ showObject(4000, 9000, object: 2, window: (0, 2))
 
 * 区间是**左闭右开**：到 `t2` 那一刻就消失。同一个对象可以写多条 `showObject`，同一时刻的可见窗口取**并集**——所以「4~9 秒同时在 0 号和 2 号窗」只需要一条 `window: (0, 2)`，也可以写成两条重叠的。
 * 区间之间留空隙 = 这段时间它不存在（舞台窗回到占位编号）。想让一个对象「0~3 秒在 0 号、3~7 秒在 1 号」，就写两段（示例 `charts\window\object-show.txt`）。
-* `showObject` 是**排时间的语句**：写在 `<clock=N>` 里就用那个计时器的本地时间，可以带 `<window=(…)>` 默认目标；不能打 `=<group:N>`，也不接受 `<reference=N>`（对象本来就跟着显示它的窗口走）。
+* `showObject` 是**排时间的语句**：写在 `<clock=N>` 里就用那个计时器的本地时间，可以带 `<window=(…)>` 默认目标；不能打 `=[group:N]`，也不接受 `<reference=N>`（对象本来就跟着显示它的窗口走）。
 * 对象的几何只存一份：无论同时在几个窗口露面，位置/尺寸都是同一套值，各窗口按自己的客户区换算。
 
 ## 5.6 对象的参数动画：`animateParameter(..., object: obj(N), ...)`
@@ -405,7 +405,7 @@ animateParameter(1000, 6000,  object: obj(4), parameter: width, value: (0.16, 0.
 ```
 
 * 可以改 `x` / `y` / `width` / `height`，值**按对象声明的单位**解释：`percent` 谱里初末值就是比例，不会再换算成像素。
-* 和窗口参数一样只在区间内生效、可以打组（`=<group:N>`）、同一对象的同一参数不能有重叠区间；`bpm` 不适用。
+* 和窗口参数一样只在区间内生效、可以打组（`=[group:N]`）、同一对象的同一参数不能有重叠区间；`bpm` 不适用。
 * 对象动画和 `showObject` 互不干扰：动画改几何，出场段决定这一帧画不画、画在哪些窗口。所以可以让对象「一边走一边换窗」。
 
 ## 5.7 两条轨迹的过渡：`<… transform=(A, B) …>{ … }~>{ … }`
@@ -445,7 +445,7 @@ tangent(group: 2, mod: transform)
 
 - 两个 `{}` 块里**各一条 `movePosition`**，而且必须是同一批窗口、同一时间段。
 - 第一块一律按 `transform` 的第一个坐标系读，第二块按第二个；不要再给成员语句单独写 `<transform:(…)>`。
-- 组号写在尖括号的 `group=` 里，块内语句不要再打 `=<group:N>`。
+- 组号写在尖括号的 `group=` 里，块内语句不要再打 `=[group:N]`。
 - 成对的轨迹**不再作为独立的移动段**播放，只由 `transform` 这一条轨道统一输出，所以不会出现「后一条覆盖前一条」。
 - 不写 `group` 时也合法：区间取两条轨迹的并集，线性混合，无法用 `tangent` 调。
 - `transform` 目前连接的是**窗口的位置轨迹**；对象的位置轨迹（`animateParameter(object: obj(N), parameter: x/y)`）还不支持成对过渡。
@@ -550,18 +550,18 @@ adjustClock(4, 12, number: 1, bpm: (120, 240))   # 第 4~12 拍转速翻倍
 
 ---
 
-## 7. 操作组：`=<group:N>` / `=<group:N, t1, t2>`
+## 7. 操作组：`=[group:N]` / `=[group:N, t1, t2]`
 
-给语句（或整块语句）打上组号，之后好整体调整：
+给语句（或整块语句）打上组号，之后好整体调整。组标记用方括号：
 
 ```
-movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)=<group:1>
-controlSize(0, 1600, 0.3, 0.3, 0.36, 0.36)=<group:1>
+movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)=[group:1]
+controlSize(0, 1600, 0.3, 0.3, 0.36, 0.36)=[group:1]
 
 <clock=1>{
     movePosition(0, 900, 0.4, 0.5, 0.6, 0.5)
     controlSize(0, 900, 0.36, 0.36, 0.40, 0.40)
-}=<group:2, 0, 900>
+}=[group:2, 0, 900]
 ```
 
 - 标记写在单条语句**末尾**，或写在块的收尾 `}` **后面**
@@ -572,17 +572,17 @@ controlSize(0, 1600, 0.3, 0.3, 0.36, 0.36)=<group:1>
 
 ### 7.1 组的时间区间
 
-在尖括号里再写两个数，就是这一组的时间区间（**主时间轴**，跟 `Duration` 同一套单位）：
+在方括号里再写两个数，就是这一组的时间区间（**主时间轴**，跟 `Duration` 同一套单位）：
 
 ```
-movePosition(0, 1000, 0.2, 0.5, 0.5, 0.5)=<group:1, 0, 2000>
-controlSize(0, 1600, 0.3, 0.3, 0.5, 0.5)=<group:1, 0, 2000>
+movePosition(0, 1000, 0.2, 0.5, 0.5, 0.5)=[group:1, 0, 2000]
+controlSize(0, 1600, 0.3, 0.3, 0.5, 0.5)=[group:1, 0, 2000]
 tangent(group: 1, mod: sine)
 ```
 
 - 区间写完，组内**所有成员共用一条时间轴**：`tangent` 缓动的是「组进度」而不是每段各自的进度，所以两段时长不同（1000 ms / 1600 ms）也会一起走、一起收尾
 - 没写区间时，组的区间自动取全体成员在主时间轴上的并集
-- 同一个组在两处写了**不同**区间会报错，并指出前一次的行号；后来只写 `=<group:N>` 的成员沿用已声明的区间
+- 同一个组在两处写了**不同**区间会报错，并指出前一次的行号；后来只写 `=[group:N]` 的成员沿用已声明的区间
 - 组区间比成员长：成员走完就停在端点，不会按组进度外推
 - 组区间恰好等于某段自己的区间时，该段允许 `back` / `elastic` 这类过冲跑出 `0..1`
 - `t2 <= t1` 报错
@@ -602,7 +602,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 
 规则：
 
-- 只能写在顶层；不能自带 `=<group:N>`；必须在组已经存在之后引用它
+- 只能写在顶层；不能自带 `=[group:N]`；必须在组已经存在之后引用它
 - 同一个组只能调一次
 - 不写 `tangent` 的组默认 `linear`（匀速）
 
@@ -680,14 +680,14 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `<clock=N>` 指向未定义的计时器 | 报错 |
 | 块内有 `Key:Value` | 报错（块本身可以嵌套） |
 | 语句超出计时器寿命 | **不报错**，截断 |
-| `=<group:N>` 组号超范围、NULL 语句 | 报错 |
+| `=[group:N]` 组号超范围、NULL 语句 | 报错 |
 | 组标记挂在 `addClock` / `adjustClock` 上 | 报错 |
 | 组标记写在块的 `{` 后面 | 报错："要写在 `}` 后面" |
 | `tangent` 指向不存在的组 / 同一组调两次 | 报错 |
 | `tangent` 写在 `<clock=N>` 里面 | 报错 |
 | `tangent` 的 `mod` 不认识 | 报错并列出可用家族 |
 | `addClock` 的 `priority` 不是数字或超出 ±100000 | 报错 |
-| 组区间写成 `=<group:N, t1, t2>` 但 `t2 <= t1` | 报错 |
+| 组区间写成 `=[group:N, t1, t2]` 但 `t2 <= t1` | 报错 |
 | 同一个组两处写了不同区间 | 报错，指出前一次的行号 |
 | `controlState` 既没 `position:` 也没 `size:` | 报错 |
 | `controlState` 的 `size:` 不是 4 个数 | 报错 |
@@ -697,13 +697,13 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | 同一个 `index` 声明两次 | 报错，指出前一次的行号 |
 | `addWindow` 少了 `layer` | 报错："必须指定 layer" |
 | `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
-| `addWindow` 带 `=<group:N>` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
+| `addWindow` 带 `=[group:N]` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
 | `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
 | `addObject` 的 `window` 没声明 / `text` 为空 / 宽高越界 | 报错 |
 | `showObject` 指向没声明的对象 | 报错，带行号 |
 | `showObject` 的 `window` 列表为空 / 编号没声明 | 报错 |
 | `showObject` 的结束时间不大于开始时间 | 报错 |
-| `showObject` 打 `=<group:N>` 或带 `<reference=N>` | 报错 |
+| `showObject` 打 `=[group:N]` 或带 `<reference=N>` | 报错 |
 | `animateParameter` 指向对象却写 `bpm`、或宽高 ≤ 0 | 报错 |
 | `animateParameter` 指向对象却带 `<reference=N>` | 报错："对象不需要参考窗口" |
 | `animateParameter` 对一个对象的同一参数时段重叠 | 报错，带行号 |
@@ -736,7 +736,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `}~>{` 用在普通块 / 旧 `transform(...)` 块后面 | 报错："只能接在 transform=(A,B) 块后面" |
 | `transform` 的 `overlay` / `offset` 不在 0~1、`group` 不在 1~64 | 报错 |
 | `transform` 的两条轨迹窗口 / 时间段不一致 | 报错"要一致" |
-| `transform` 块里的语句又打了 `=<group:N>` | 报错"组号写在尖括号的 group= 里" |
+| `transform` 块里的语句又打了 `=[group:N]` | 报错"组号写在尖括号的 group= 里" |
 | 旧 `transform(...)` 块里的语句两端坐标系不同（如 `(screen, (window,1))`） | 报错"要固定在一个坐标系里" |
 | `window=(…)` 列表为空 / 有不是 1~255 的项 | 报错 |
 | `bindWindow` 缺 `target` / 标题为空串 | 报错 |
@@ -744,7 +744,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `bindWindow` 的 `index` 不在 0~255 | 报错 |
 | `bindWindow` 的 `match:` 不是 fuzzy/exact | 报错 |
 | `bindWindow` 用 `hwnd:` / `handle:` 绑 | 报错："只按标题绑定" |
-| `bindWindow` 挂在 `<window=(…)>` 或带 `=<group:N>` | 报错 |
+| `bindWindow` 挂在 `<window=(…)>` 或带 `=[group:N]` | 报错 |
 | 播放时一个窗口都没绑上 | 不播放，面板提示"没有任何窗口被绑定" |
 | 绑定的窗口已经关掉 | 不播放，面板提示"绑定的窗口已经不在" |
 | 某 `index` 没绑窗口（空窗口） | 不报错，该窗口的动作不显示 |
@@ -767,7 +767,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `1.2s`、`8 拍` | 绝对毫秒 |
 | `CoordUnits:percent` 的 `0.5` | 屏幕像素 |
 | `<clock=N>` 的本地时间 | 主时间轴上的绝对毫秒 |
-| `=<group:N>` + `tangent` | 已缓动好的采样点 |
+| `=[group:N]` + `tangent` | 已缓动好的采样点 |
 | `<reference=N>` | 参考窗口同一毫秒的中心，已解算 |
 | `animateParameter` | 已叠加到目标参数的采样值 |
 | 段/计时器/组结构 | 丢弃，只留结果 |
@@ -893,7 +893,7 @@ addWindow(index: 0, x: 0.20, y: 0.50, width: 0.20, height: 0.20, layer: 0)
 bindWindow(index: 0, target: "MoveTarget")
 
 # 主计时器上的开场：从左侧滑到中间，缓入缓出
-movePosition(0, 1200, 0.20, 0.50, 0.50, 0.50)=<group:1>
+movePosition(0, 1200, 0.20, 0.50, 0.50, 0.50)=[group:1]
 tangent(group: 1, mod: sine)
 
 # 子计时器 1：比主慢一半（bpm 60），在 1000 ms 出生
@@ -908,6 +908,6 @@ addClock(number: 2, start: 3000)
 adjustClock(0, 1000, number: 2, bpm: (120, 240))
 
 # 收尾：从右边弹回中间，bounce 落地
-movePosition(3200, 4200, 0.80, 0.50, 0.50, 0.50)=<group:3>
+movePosition(3200, 4200, 0.80, 0.50, 0.50, 0.50)=[group:3]
 tangent(group: 3, mod: bounce-out)
 ```
