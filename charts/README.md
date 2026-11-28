@@ -17,6 +17,7 @@
 | `window-demo.txt` | 3 s | addWindow 多窗口声明、layer 图层 |
 | `window-scope-demo.txt` | 4 s | `<clock=N, window=(A,B)>` 单条 / 块级 / 嵌套 / 默认 0 |
 | `reference-demo.txt` | 4 s | `<reference=N>` 相对坐标：坐标 = 参考窗口中心 + 偏移，子窗口跟着母窗口跑 |
+| `orbit-demo.txt` | 8 s（循环） | 公转套公转：小窗口绕大窗口转（3 圈），大窗口自己绕 0 号转（1 圈），偏移含负值 |
 | `bind-demo.txt` | 4 s | bindWindow：0/1 号按标题绑定、2 号故意留空（空窗口动作不显示）；面板手动绑定 |
 | `animate-demo.txt` | 2 s | animateParameter：object / parameter / value，单轴 x、y、宽高、计时器 bpm |
 

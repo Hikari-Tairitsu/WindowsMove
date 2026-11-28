@@ -196,6 +196,14 @@ git 仓库：同一个目录（已 git init，remote 未配置），改完记得
     2 号待在它右侧 0.14 屏宽处上下滑）；真机 --play trace 验证：4000 ms 时
     0 号 (787,519,538x259) 中心 (1056,648)，1 号 (1171,670,154x65) 中心正好是
     (1248,702) = 0 号中心 + (192,54)（0.10/0.05 屏宽高）
+* 新增示例 charts\orbit-demo.txt（2026-11-28，负坐标 / 环套环）：
+  0 号不动当锚点；1 号大窗口 <reference=0> 绕它公转 1 圈（半径 0.20/0.22 屏，
+  40 段直线拼圆）；2 号小窗口 <reference=1> 绕大窗口公转 3 圈（96 段，半径
+  0.245/0.215 屏正好贴着大窗口边缘）。偏移全程有正有负。
+  真机 trace（1↔MoveTarget、2↔Notepad）：大窗口中心 x 摆幅 615..1383 = 768px
+  = 2×0.20×1920 ✓；小窗口相对大窗口中心的偏移模长恒为 1（470/232 的椭圆）✓
+  注意：谱面里是逐段 movePosition 拼圆（每段一条语句），不是一条多控制点贝塞尔
+  ——多控制点会变成高阶贝塞尔，画不出圆。
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
   https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
