@@ -1245,3 +1245,40 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   `window(-1)`（等价 screen 矩形），不允许作为 movePosition/controlSize/
   showObject 的目标；`<reference=-1>` 通过新增 hasReference 支持。
 * 本轮未改代码，仅记录设计结论。
+
+[2026-11-29] screen(-1) / window(-1) / 窗口 anchor 落地
+* 用户确认：window 是特殊 object，screen 是特殊 window；主窗口 index 0，screen
+  index -1；reference=screen 与 reference=-1 等价，坐标原点固定虚拟屏左上角；
+  transform 里 screen 与 window(-1) 等价；一般 window 增加可选 anchor，默认中心。
+* 实现方式：内部新增 kScreenRef=256（窗口号 0..255，不会冲突），不新增
+  Call.hasReference，避免把现有“-1 = 没写 reference”哨兵拆掉。
+* <reference=screen> / <reference=-1> 都解析成 256；FrameOf(256) 直接返回虚拟
+  桌面矩形，锚点 (0,0)，不再采样窗口。Move/Size/WindowParam/ObjectParam 的
+  reference 分支继续用 >=0 判断，256 自然走“有参考”；校验里 256 跳过
+  “窗口要声明 / 不能参考自己”两条。
+* <transform=(window(-1), screen)>：ParseCoordSystem 把 window(-1) 归一成
+  CoordKind::Screen，和 screen 完全同一条路径；window(-2) 及以下仍拒绝。
+* addWindow(..., anchor: …)：ChartWindow 新增 anchorX/anchorY（默认 0.5/0.5）。
+  支持 center / top-left / top / bottom / left / right / 四个角，或比例对
+  (0.25,0.75)（0~1，无 px/pt 后缀）。anchor 只改“被 reference=N /
+  (window,N) 参考时的原点”，不改 addWindow x/y 的初始左上角，也不改
+  movePosition 曲线点的中心含义；screen/window(-1) 永远左上角，没有 anchor。
+* FrameOf 增加 LocalFrame.ax/ay；普通窗口按 anchorX*w / anchorY*h 取参考点，
+  缺省中心；LocalToScreenX/Y 与 OriginOf(Window) 都改用 ax/ay。addObject 的
+  <reference=screen> 会把 obj.space 设为 Screen，不再伪造 window(256)。
+* 测试：main.cpp 新增 13j（reference=screen 与 -1 同值、坐标 (255,20) 落在
+  屏幕左上基准）、13k（transform window(-1) 与 screen 同路径；anchor top-left
+  参考 (100,100)，默认中心参考 (200,150)）；Bad 新增 anchor: diagonal 报错。
+  --selftest 97 条 [OK]、PASS 0 failure；charts 递归 --check 0 失败；
+  units/object-demo/object-show/object-cross --diff 仍 0.00；anchor 临时谱
+  --diff 2253 samples/3 窗，位置/尺寸 0.00。
+* 文档：SYNTAX.md 5 章补 anchor；5.1 补 reference=screen/-1 与“锚点”表述；
+  5.3 标题/表格/规则/负值说明同步；5.3.1 表格写 screen / window(-1)、窗口
+  锚点默认中心；9 章补 reference 范围与 anchor 报错；README 功能行补
+  screen/-1、window(-1)、anchor。SYNTAX.pdf 重出 25 页，2.1/5/5.3/5.3.1 目检。
+* 编译格式未改：anchor 和 screen 参考都在编译期烘成像素，.wmb 仍是 kVersion 6，
+  旧 v3/v4/v5 读取路径不变。
+* 边界：anchor 目前只作用于“参考原点”，没有改 movePosition / controlSize /
+  animateParameter 对窗口自身的坐标锚定；如果用户要 anchor 也改变动作曲线点
+  或缩放锚点，需要下一轮扩展（多窗口共享一条曲线时还要按窗口分别换算）。
+* 提交并推送：e8f227d（8944516..e8f227d main -> main）。
