@@ -140,24 +140,40 @@ animateParameter(0, 2000, object: clock(2), parameter: bpm, value: (120, 300))
 animateParameter(0, 2000, object: obj(5), parameter: x, value: (0.10, 0.60))    显示对象的 x
 ```
 
+**点路径写法**：编号像数组一样写进方括号，路径里的最后一段是参数名。
+
+```
+parameter: window[0].x
+parameter: window[2].width
+parameter: object[1].x
+parameter: object[1].scale
+parameter: object[1].degree
+parameter: object[1].transparent
+parameter: object[1].shape.width
+parameter: object.shape.radius                 配合 object: object[1] / obj(1)
+parameter: clock[2].bpm
+```
+
 | 键 | 别名 | 说明 |
 | --- | --- | --- |
 | 第 1、2 个位置参数 | — | 时间区间 `t1, t2`，`t2 > t1`，相对所在计时器 |
-| `object` | `obj` | **操控对象**：`window(N)`（也可以 `window(1, 2)` 一次给多个）、`clock(N)`、`obj(N)`（`addObject` 的对象），三选一 |
-| `parameter` | `param` / `prop` | **被控参数**：`x` / `y` / `width` / `height` / `bpm`（别名 `left` / `top` / `w` / `h` / `speed`） |
+| `object` | `obj` | **操控对象**：`window(N)`（也可以 `window(1, 2)` 一次给多个）、`clock(N)`、`obj(N)`（`addObject` 的对象），三选一；也接受数组写法 `window[0]` / `object[1]` / `clock[2]` |
+| `parameter` | `param` / `prop` | **被控参数**：简单名 `x` / `y` / `width` / `height` / `bpm`（别名 `left` / `top` / `w` / `h` / `speed`），或带编号的点路径 `window[0].x` / `object[1].shape.radius` |
 | `value` | — | 初末值 `(初值, 末值)`；也可以拆成 `from: a, to: b` |
 
 规则：
 
 - `object: window(N)` 的 `N` 是 `addWindow` 声明的编号；**主窗口就是 0 号**，同样要先声明初始状态
 - `object: clock(N)` 只能配 `parameter: bpm`，并且要写在顶层（不能挂在 `<clock=N>` 里）；主计时器 0 是基准，不能改
-- `object: obj(N)` 改对象的几何，值默认按对象该字段的单位（percent 就写比例），也能带 `px` / `pt` 覆盖；不能配 `bpm`；详见 5.6
+- `object: obj(N)` 改对象，值默认按对象该字段的单位（percent 就写比例），也能带 `px` / `pt` 覆盖；不能配 `bpm`；详见 5.6
+- 路径里写了 `[N]` 就已经指定了目标，此时不能再写 `object:` / `window:` / `clock:`；路径只写 `object.shape.radius` 这类不带编号的形式时，才靠 `object: object[N]` / `obj(N)` 选对象
 - 窗口参数里 `x` / `y` 是**窗口中心**（按 `CoordUnits`），`width` / `height` 是尺寸，都要大于 0
 - **x 和 y 各自独立**：只动 x 时 y 保持窗口当前位置，只动 y 时 x 保持不变
 - 参数只在区间内生效，区间外「不说话」——窗口停在那儿，交给别的语句（`movePosition` 等）接管
 - 可以带 `=[group:N]`：这个参数动画作为操作组成员，和其他成员共用组的时间轴与缓动
 - 同一个窗口（或同一个对象）的同一个参数，在同一计时器里**不能有重叠的区间**（会报错并指出行号）
 - 采样按窗口分开进行：每条语句只对 `window=(…)` 里点到的窗口说话，所以不同窗口可以有各自的时间轴
+- 颜色编号、文字颜色、`shape.kind` 这类枚举或资源引用不能插值；`text` 也不是连续数值
 
 **简写**（`object` / `parameter` 都省略时，用参数名直接带初末值）：
 
@@ -404,13 +420,15 @@ addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题
 | `window` | 否 | 可选的老式“默认取景窗”。省略时对象不绑窗口，默认在每个舞台窗里都出现；写了就必须先 `addWindow` 声明 |
 | `x` / `y` 或 `position: (x, y)` | 是 | 对象的左上角；默认屏幕坐标，`space: view` 时是显示窗口客户区坐标 |
 | `width` / `height` 或 `size: (w, h)` | 是 | 对象框大小，必须大于 0 |
+| `scale` | 否 | 统一缩放，默认 `1`，范围 `0~1000`；围绕对象框中心缩放，宽高、x/y 和文字一起变。`zoom` 是别名 |
+| `shapeWidth` / `shapeHeight` | 否 | 只覆盖填充形状的宽高，形状在对象框里居中；不写时等于对象框。文字框不受影响。别名 `shape_width` / `shapew`、`shape_height` / `shapeh` |
 | `text` | 否 | 要画的文字，建议加双引号；引号里的 `#`、`//`、逗号不会被当成注释或分隔。没有 `shape` 时必填 |
 | `shape` | 否 | 填充对象框：`addShape` 的编号，或直接写 `rectangle` / `round` / `rounded`；纯形状对象可以不带 `text` |
 | `color` | 否 | `addColor` 的编号，填充色；没有 `shape` 时它同时是文字颜色 |
 | `textColor` | 否 | `addColor` 的编号，单独指定文字颜色；有填充时默认近白色，避免和底色糊在一起 |
 | `transparent` | 否 | 0~1，`0` 不透明、`1` 全透明；会再乘上颜色自身的 alpha。`opacity` 是它的反义别名 |
 | `degree` | 否 | 旋转角度（度），正值为顺时针，绕对象框中心旋转填充和文字 |
-| `radius` | 否 | 覆盖 `shape` 的圆角半径；裸数字按 CoordUnits（px 谱是像素，percent 谱是比例），`px` 绝对像素，`pt` 是短边比例。只对 `rounded` 有效 |
+| `radius` | 否 | 覆盖 `shape` 的半径；裸数字按 CoordUnits（px 谱是像素，percent 谱是比例），`px` 绝对像素，`pt` 是短边比例。`round` / `rounded` 可用；`rectangle` 不接受 |
 | `space` | 否 | `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版，需要 `window`）；和 `<transform:(…)>` 二选一 |
 
 几个约定：
@@ -420,6 +438,8 @@ addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题
 * `space: view` 下四个几何字段可以各自带单位，例如 `position: (32px, 0.1pt), size: (480px, 0.12pt)`：`px` 是客户区像素，`pt` 是客户区比例。它的参数动画必须沿用该字段的单位，不能从 `pt` 插值到 `px`；屏幕坐标对象则允许 `px/pt` 混写，解析时统一折成屏幕坐标。
 * 跨窗口渲染：默认屏幕坐标下，`showObject` 列出的每个窗口只是**取景框**，各自裁出屏幕几何里落在自己客户区的那一块。对象比窗口大时，不同窗口会看到同一长句的不同片段；窗口移动不会带着对象走，只有对象自己动才会动。示例 `charts\window\object-cross-window.txt`。
 * 文字在对象框里居中、单行；太长会先缩字号、再省略。有 `shape` 时形状先铺底、文字后画。
+* `scale` 是**统一缩放**：宽高按比例乘，左上角按“围绕中心”反推；文字字号跟着对象框一起缩放。动画可以把它当 `object[1].scale` 驱动。
+* `shapeWidth` / `shapeHeight` 只改填充形状的尺寸，形状在对象框内居中，文字仍按对象框排版；`round` 只接受 `radius`，`rectangle` 不接受 `radius`。
 * **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，落在它身上的对象会被安静忽略（和空窗口一个待遇）。
 * **不写 `showObject` 的对象默认出现在每个舞台窗里**；如果 `addObject` 里写了 `window`，就只待在那个默认取景窗。`window` 只影响默认可见性，不改变屏幕坐标。
 
@@ -455,16 +475,18 @@ addObject(index: 1, position: (0.52pt, 0.08pt), size: (0.43pt, 0.30pt),
 | 参数 | 说明 |
 | --- | --- |
 | `index` | 形状编号，全谱唯一（0~65535） |
-| `type` | `rectangle`（矩形）、`round`（框内接椭圆）、`rounded`（圆角矩形） |
-| `radius` | 圆角半径；裸数字按 CoordUnits（px 谱为像素，percent 谱为短边比例），`px` 为绝对像素，`pt` 为短边比例。只对 `rounded` 有效 |
+| `type` | `rectangle`（矩形）、`round`（圆 / 椭圆）、`rounded`（圆角矩形） |
+| `radius` | 半径；裸数字按 CoordUnits（px 谱为像素，percent 谱为短边比例），`px` 为绝对像素，`pt` 为短边比例。`round` 与 `rounded` 可用 |
 
 说明：
 
 * `shape` 也可以不建资源，直接写关键字 `shape: round`；需要精确圆角时再建 `addShape`。
 * `transparent` 是“透明度”，`0` 不透明、`1` 完全看不见；和颜色的 alpha 相乘。例如颜色 alpha 0.8、对象 `transparent: 0.25`，最终 alpha 是 0.6。
 * `degree` 正值为顺时针；形状和文字一起转，旋转中心是对象框中心。旋转后的内容仍受显示窗口裁剪。
-* 形状只有填充，没有描边；`round` 是把整个框的内接椭圆填满，不是圆角矩形。
-* 目前样式是静态的：`animateParameter` 仍只驱动 x / y / width / height；颜色、透明度、角度暂不支持参数动画。
+* 形状只有填充，没有描边。
+* `round` 的行为分两种：`radius > 0` 时按半径画**正圆**（半径按短边比例或像素，最大到短边一半）；没有半径时保持旧行为——填满整个对象框的内接椭圆。
+* `rounded` 的 `radius` 是圆角半径，clamp 到短边一半；`rectangle` 不接受 `radius`，写了会报错。
+* 样式资源里的颜色编号 / 文字颜色 / 形状类型是静态的；能参数动画的是 5.6 列出的数值属性。
 
 
 窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
@@ -492,16 +514,35 @@ showObject(4000, 9000, object: 2, window: (0, 2))
 
 ## 5.6 对象的参数动画：`animateParameter(..., object: obj(N), ...)`
 
-`animateParameter` 是通用参数控制器，对象也接进来了：
+`animateParameter` 是通用参数控制器，对象也接进来了。编号统一写成数组形式：`object[1]`、`window[0]`、`clock[2]`。
 
 ```
 animateParameter(1000, 11000, object: obj(4), parameter: x, value: (0.10, 0.66))
 animateParameter(1000, 6000,  object: obj(4), parameter: width, value: (0.16, 0.30))
+
+animateParameter(0, 2000, parameter: object[4].scale, value: (1.0, 1.4))
+animateParameter(0, 2000, parameter: object[4].degree, value: (0, 45))
+animateParameter(0, 2000, parameter: object[4].transparent, value: (0, 0.5))
+animateParameter(0, 2000, object: obj(4), parameter: object.shape.radius, value: (0.1, 0.24))
+animateParameter(0, 2000, parameter: object[5].shape.width, value: (0.2, 0.08))
 ```
 
-* 可以改 `x` / `y` / `width` / `height`，值默认**按对象该字段的单位**解释；也能写 `px` / `pt` 覆盖。屏幕坐标对象会把混写单位折成屏幕坐标；`space: view` 对象只允许沿用该字段的单位（`pt` 与 `px` 不能互相插值）。
+对象上能驱动的数值属性：
+
+| 路径 | 单位 / 范围 |
+| --- | --- |
+| `object[N].x` / `y` / `width` / `height` | 按对象该字段的单位；屏幕对象可混写 `px` / `pt`，`space: view` 对象同一字段不能混单位 |
+| `object[N].scale` | 无单位，`0~1000`；统一缩放，围绕对象框中心 |
+| `object[N].degree` | 度，无单位；正值为顺时针 |
+| `object[N].transparent` | `0~1`；`opacity` 会按反义换算 |
+| `object[N].shape.width` / `shape.height` | 只对 `rectangle` / `rounded` 有效；大于 0、不超过 20000 |
+| `object[N].shape.radius` | 只对 `round` / `rounded` 有效；`px` 绝对像素，`pt` / 裸比例按短边比例 |
+
+* `object.scale`、`object.shape.radius`、`shape.width` 这类不带 `object[编号]` 的路径，要先用 `object: object[N]` / `obj(N)` 指定对象；带了 `[N]` 就不用再写 `object:`。
+* 值默认**按对象该字段的单位**解释；也能写 `px` / `pt` 覆盖。屏幕坐标对象会把混写单位折成屏幕坐标；`space: view` 对象只允许沿用该字段的单位（`pt` 与 `px` 不能互相插值）。
 * 和窗口参数一样只在区间内生效、可以打组（`=[group:N]`）、同一对象的同一参数不能有重叠区间；`bpm` 不适用。
-* 对象动画和 `showObject` 互不干扰：动画改几何，出场段决定这一帧画不画、画在哪些窗口。所以可以让对象「一边走一边换窗」。
+* `color` / `textColor` / `shape.kind` / `text` 不能插值；写了会报错说明原因。
+* 对象动画和 `showObject` 互不干扰：动画改几何/样式，出场段决定这一帧画不画、画在哪些窗口。所以可以让对象「一边走一边换窗、一边缩放」。完整示例 `charts\window\object-path.txt`。
 
 ## 5.7 两条轨迹的过渡：`<… transform=(A, B) …>{ … }~>{ … }`
 
@@ -801,6 +842,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
 | `addObject` 写了 `window` 但没声明 / 既没有 `text` 也没有 `shape` / 宽高越界 | 报错 |
 | `addObject` 的 `shape` / `color` / `textColor` 指向没声明的资源 | 报错 |
+| `addObject` 的 `scale` 不在 0~1000 / `shapeWidth` / `shapeHeight` 不是正数 | 报错 |
 | `addColor` / `addShape` 的 `index` 重复、颜色格式不认识、`radius` 给错形状 | 报错 |
 | `addColor` / `addShape` 挂计时器 / 窗口 / 组标记 | 报错 |
 | `addObject` 的 `space` 不是 `screen` / `view`，或 `space: view` 和 `<transform:(…)>` / `<reference=N>` 同时写 | 报错 |
@@ -813,8 +855,11 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `animateParameter` 对一个对象的同一参数时段重叠 | 报错，带行号 |
 | `animateParameter` 的 `window` 与 `clock` 同时出现 | 报错："只能二选一" |
 | `animateParameter` 的 `object` 与 `window` / `clock` 混写 | 报错："只能写一种" |
-| `animateParameter` 的 `object` 不是 `window(…)` / `clock(…)` / `obj(…)` | 报错 |
-| `animateParameter` 的 `parameter` 不是 x / y / width / height / bpm | 报错"不认识" |
+| `animateParameter` 的 `object` 不是 `window(…)` / `clock(…)` / `obj(…)` / `window[N]` / `object[N]` / `clock[N]` | 报错 |
+| `animateParameter` 的 `parameter` 不认识，或路径缺对象编号又没有 `object:` | 报错，列出可用属性 |
+| `animateParameter` 的 `shape.width` / `shape.height` 用在 `round` 上，或 `shape.radius` 用在 `rectangle` 上 | 报错 |
+| `animateParameter` 插值 `color` / `textColor` / `shape.kind` / `text` | 报错："不能插值" |
+| `animateParameter` 的 `scale` / `degree` / `transparent` 带单位 | 报错："不能带单位" |
 | `animateParameter` 的 `parameter` 与 `x: (…)` 之类混写 | 报错"只能写一种" |
 | `animateParameter` 用 `parameter: x` 却漏了 `value: (from, to)` | 报错"要给初末值" |
 | `animateParameter` 驱动 0 号窗口但没写 `addWindow(index: 0, …)` | 报错，提示主窗口缺初始状态 |
@@ -886,6 +931,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * 采样时取“最近的一行”，并对**同一个 flag** 的两行做线性插值，所以 4 ms 的表在 60 fps 下不会顿；
 * 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题 / 匹配方式 / 是否自行生成，再跟它的采样行表；v7 的采样行是浮点，v3~v6 的整数行仍可读；
 * v8 在窗口表之后增加了颜色表（编号 + RGBA）和形状表（编号 + 类型 + 半径），对象行再增加颜色编号 / 文字颜色编号 / 形状类型 / 半径 / 透明度 / 角度；旧 v3~v7 文件按缺省样式读入，仍可播放；
+* v9 在对象行上再增加 `scale`、形状宽高与标志位；每行采样在原有 4 个几何浮点数后增加 `hasStyle` 和 `degree` / `transparent` / `shapeWidth` / `shapeHeight` / `shapeRadius`，样式参数动画因此也能查表播放。v3~v8 仍按旧布局读入；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
 体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 35 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 211 KB（3 个窗口 × 2000 行，浮点采样行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。

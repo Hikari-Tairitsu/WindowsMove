@@ -143,6 +143,14 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
                                                      static_cast<BYTE>(o.textB)));
         const gdip::RectF box(static_cast<float>(left), static_cast<float>(top),
                               static_cast<float>(bw), static_cast<float>(bh));
+        double sw = o.hasShapeWidth ? axis(o.shapeWidth, w, o.shapeWidthPercent) : bw;
+        double sh = o.hasShapeHeight ? axis(o.shapeHeight, hgt, o.shapeHeightPercent) : bh;
+        sw = std::clamp(sw, 0.0, 20000.0);
+        sh = std::clamp(sh, 0.0, 20000.0);
+        const gdip::RectF shapeBox(
+            static_cast<float>(left + (bw - sw) * 0.5),
+            static_cast<float>(top + (bh - sh) * 0.5),
+            static_cast<float>(sw), static_cast<float>(sh));
 
         const gdip::GraphicsState state = graphics.Save();
         if (std::fabs(o.degree) > 0.0001) {
@@ -155,26 +163,42 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
 
         switch (static_cast<ObjectShapeKind>(o.shapeKind)) {
         case ObjectShapeKind::Rectangle:
-            graphics.FillRectangle(&brush, box);
+            graphics.FillRectangle(&brush, shapeBox);
             break;
-        case ObjectShapeKind::Round:
-            graphics.FillEllipse(&brush, box);
+        case ObjectShapeKind::Round: {
+            const float shorter = static_cast<float>(std::min(sw, sh));
+            if (o.shapeRadiusSet && o.shapeRadius > 0.0001) {
+                float radius = o.shapeRadiusPercent
+                                  ? static_cast<float>(o.shapeRadius) * shorter
+                                  : static_cast<float>(o.shapeRadius);
+                radius = std::clamp<float>(radius, 0.0f, shorter * 0.5f);
+                const float cx = shapeBox.X + shapeBox.Width * 0.5f;
+                const float cy = shapeBox.Y + shapeBox.Height * 0.5f;
+                graphics.FillEllipse(&brush,
+                                     gdip::RectF(cx - radius, cy - radius,
+                                                 radius * 2.0f, radius * 2.0f));
+            } else {
+                graphics.FillEllipse(&brush, shapeBox);
+            }
             break;
+        }
         case ObjectShapeKind::Rounded: {
-            const float shorter = static_cast<float>(std::min(bw, bh));
+            const float shorter = static_cast<float>(std::min(sw, sh));
             float radius = o.shapeRadiusPercent
                               ? static_cast<float>(o.shapeRadius) * shorter
                               : static_cast<float>(o.shapeRadius);
             radius = std::clamp<float>(radius, 0.0f, shorter * 0.5f);
             if (radius <= 0.5f) {
-                graphics.FillRectangle(&brush, box);
+                graphics.FillRectangle(&brush, shapeBox);
             } else {
                 const float d = radius * 2.0f;
                 gdip::GraphicsPath path;
-                path.AddArc(box.X, box.Y, d, d, 180.0f, 90.0f);
-                path.AddArc(box.X + box.Width - d, box.Y, d, d, 270.0f, 90.0f);
-                path.AddArc(box.X + box.Width - d, box.Y + box.Height - d, d, d, 0.0f, 90.0f);
-                path.AddArc(box.X, box.Y + box.Height - d, d, d, 90.0f, 90.0f);
+                path.AddArc(shapeBox.X, shapeBox.Y, d, d, 180.0f, 90.0f);
+                path.AddArc(shapeBox.X + shapeBox.Width - d, shapeBox.Y, d, d, 270.0f, 90.0f);
+                path.AddArc(shapeBox.X + shapeBox.Width - d,
+                            shapeBox.Y + shapeBox.Height - d, d, d, 0.0f, 90.0f);
+                path.AddArc(shapeBox.X, shapeBox.Y + shapeBox.Height - d,
+                            d, d, 90.0f, 90.0f);
                 if (path.GetLastStatus() == gdip::Ok) {
                     path.CloseFigure();
                     graphics.FillPath(&brush, &path);
@@ -624,9 +648,15 @@ bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObjec
             p.wPercent != q.wPercent || p.hPercent != q.hPercent || p.space != q.space ||
             p.text != q.text || p.shapeKind != q.shapeKind ||
             p.shapeRadiusPercent != q.shapeRadiusPercent ||
+            p.shapeRadiusSet != q.shapeRadiusSet ||
+            p.hasShapeWidth != q.hasShapeWidth || p.hasShapeHeight != q.hasShapeHeight ||
+            p.shapeWidthPercent != q.shapeWidthPercent ||
+            p.shapeHeightPercent != q.shapeHeightPercent ||
             p.colorR != q.colorR || p.colorG != q.colorG || p.colorB != q.colorB ||
             p.textR != q.textR || p.textG != q.textG || p.textB != q.textB ||
-            !close(p.shapeRadius, q.shapeRadius) || !close(p.colorA, q.colorA) ||
+            !close(p.shapeRadius, q.shapeRadius) ||
+            !close(p.shapeWidth, q.shapeWidth) || !close(p.shapeHeight, q.shapeHeight) ||
+            !close(p.colorA, q.colorA) ||
             !close(p.textA, q.textA) || !close(p.degree, q.degree) ||
             !close(p.x, q.x) || !close(p.y, q.y) ||
             !close(p.width, q.width) || !close(p.height, q.height)) {

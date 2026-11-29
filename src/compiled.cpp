@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 8;
+constexpr uint32_t kVersion = 9;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -241,8 +241,24 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         co.shapeKind = static_cast<int>(o->shapeKind);
         co.shapeRadius = o->shapeRadius;
         co.shapeRadiusPercent = o->shapeRadiusPercent;
+        co.shapeRadiusSet = o->hasShapeRadius;
         co.transparent = o->transparent;
         co.degree = o->degree;
+        co.scale = o->scale;
+        co.shapeWidth = o->shapeWidth;
+        co.shapeHeight = o->shapeHeight;
+        co.shapeWidthPercent = o->shapeWidthPercent;
+        co.shapeHeightPercent = o->shapeHeightPercent;
+        co.hasShapeWidth = o->hasShapeWidth;
+        co.hasShapeHeight = o->hasShapeHeight;
+        if (o->freeSpace) {
+            co.xPercent = false;
+            co.yPercent = false;
+            co.wPercent = false;
+            co.hPercent = false;
+            co.shapeWidthPercent = false;
+            co.shapeHeightPercent = false;
+        }
 
         bool animated = false;
         for (const Clock& c : chart.clocks) {
@@ -260,6 +276,13 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
             for (const ObjectParamSegment& p : c.objParams) {
                 if (p.object == o->index) {
                     animated = true;
+                    if (p.prop == ObjectParamProp::ShapeWidth) {
+                        co.hasShapeWidth = true;
+                    } else if (p.prop == ObjectParamProp::ShapeHeight) {
+                        co.hasShapeHeight = true;
+                    } else if (p.prop == ObjectParamProp::ShapeRadius) {
+                        co.shapeRadiusSet = true;
+                    }
                 }
             }
         }
@@ -267,10 +290,25 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         // An object in an explicit coordinate system can be pinned to a moving
         // window or object, so even a "static" declaration needs one row per
         // step. Rows are screen pixels; playback then never needs the score.
-        if (o->freeSpace) {
+        if (o->freeSpace || std::fabs(o->scale - 1.0) > 1e-9 ||
+            o->hasShapeWidth || o->hasShapeHeight) {
             animated = true;
         }
         if (animated) {
+            auto FillStyle = [&](CompiledObjectSample& s, const ObjectGeometry& g) {
+                s.hasStyle = true;
+                s.degree = g.degree;
+                s.transparent = g.transparent;
+                double unitX = 1.0;
+                double unitY = 1.0;
+                if (o->freeSpace) {
+                    unitX = (std::fabs(g.width) > 1e-9) ? g.boxWidth / g.width : 1.0;
+                    unitY = (std::fabs(g.height) > 1e-9) ? g.boxHeight / g.height : 1.0;
+                }
+                s.shapeWidth = g.shapeWidthPercent ? g.shapeWidth * unitX : g.shapeWidth;
+                s.shapeHeight = g.shapeHeightPercent ? g.shapeHeight * unitY : g.shapeHeight;
+                s.shapeRadius = g.shapeRadius;
+            };
             co.samples.reserve(rows + 1);
             for (size_t k = 0; k < rows; ++k) {
                 const ObjectGeometry g = SampleObject(chart, static_cast<double>(k) * step,
@@ -287,6 +325,7 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
                     s.w = g.width;
                     s.h = g.height;
                 }
+                FillStyle(s, g);
                 co.samples.push_back(s);
             }
             const ObjectGeometry end = SampleObject(chart, out.durationMs, o->index);
@@ -302,6 +341,7 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
                 last.w = end.width;
                 last.h = end.height;
             }
+            FillStyle(last, end);
             co.samples.push_back(last);
         }
         if (o->freeSpace && !co.samples.empty()) {
@@ -389,6 +429,13 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutI32(out, o.shapeRadiusPercent ? 1 : 0);
         PutF64(out, o.transparent);
         PutF64(out, o.degree);
+        PutF64(out, o.scale);
+        PutF64(out, o.shapeWidth);
+        PutF64(out, o.shapeHeight);
+        PutI32(out, (o.hasShapeWidth ? 1 : 0) | (o.hasShapeHeight ? 2 : 0) |
+                        (o.shapeWidthPercent ? 4 : 0) |
+                        (o.shapeHeightPercent ? 8 : 0) |
+                        (o.shapeRadiusSet ? 16 : 0));
         PutF64(out, o.x);
         PutF64(out, o.y);
         PutF64(out, o.width);
@@ -409,6 +456,12 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
             PutF64(out, s.y);
             PutF64(out, s.w);
             PutF64(out, s.h);
+            PutI32(out, s.hasStyle ? 1 : 0);
+            PutF64(out, s.degree);
+            PutF64(out, s.transparent);
+            PutF64(out, s.shapeWidth);
+            PutF64(out, s.shapeHeight);
+            PutF64(out, s.shapeRadius);
         }
     }
 
@@ -657,6 +710,21 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     return false;
                 }
                 o.shapeRadiusPercent = radiusPercent != 0;
+                if (version >= 9) {
+                    int32_t styleMask = 0;
+                    if (!ReaderF64(in, pos, o.scale) ||
+                        !ReaderF64(in, pos, o.shapeWidth) ||
+                        !ReaderF64(in, pos, o.shapeHeight) ||
+                        !ReaderI32(in, pos, styleMask)) {
+                        error = L"编译文件的对象表损坏";
+                        return false;
+                    }
+                    o.hasShapeWidth = (styleMask & 1) != 0;
+                    o.hasShapeHeight = (styleMask & 2) != 0;
+                    o.shapeWidthPercent = (styleMask & 4) != 0;
+                    o.shapeHeightPercent = (styleMask & 8) != 0;
+                    o.shapeRadiusSet = (styleMask & 16) != 0;
+                }
             }
             if (!ReaderF64(in, pos, o.x) || !ReaderF64(in, pos, o.y) ||
                 !ReaderF64(in, pos, o.width) || !ReaderF64(in, pos, o.height) ||
@@ -711,6 +779,19 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     !ReaderF64(in, pos, s.w) || !ReaderF64(in, pos, s.h)) {
                     error = L"编译文件的对象表损坏";
                     return false;
+                }
+                if (version >= 9) {
+                    int32_t hasStyle = 0;
+                    if (!ReaderI32(in, pos, hasStyle) ||
+                        !ReaderF64(in, pos, s.degree) ||
+                        !ReaderF64(in, pos, s.transparent) ||
+                        !ReaderF64(in, pos, s.shapeWidth) ||
+                        !ReaderF64(in, pos, s.shapeHeight) ||
+                        !ReaderF64(in, pos, s.shapeRadius)) {
+                        error = L"编译文件的对象表损坏";
+                        return false;
+                    }
+                    s.hasStyle = hasStyle != 0;
                 }
                 o.samples.push_back(s);
             }
@@ -863,6 +944,11 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
         double y = o.y;
         double w = o.width;
         double h = o.height;
+        double degree = o.degree;
+        double transparent = o.transparent;
+        double shapeWidth = o.shapeWidth;
+        double shapeHeight = o.shapeHeight;
+        double shapeRadius = o.shapeRadius;
         if (!o.samples.empty()) {
             double index = (ms > 0.0 ? ms : 0.0) / step;
             const double last = static_cast<double>(o.samples.size() - 1);
@@ -888,6 +974,23 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
                 w = a.w;
                 h = a.h;
             }
+            if (a.hasStyle) {
+                degree = a.degree;
+                transparent = a.transparent;
+                shapeWidth = a.shapeWidth;
+                shapeHeight = a.shapeHeight;
+                shapeRadius = a.shapeRadius;
+                if (u > 0.0 && k + 1 < o.samples.size()) {
+                    const CompiledObjectSample& b = o.samples[k + 1];
+                    if (b.hasStyle) {
+                        degree = a.degree + (b.degree - a.degree) * u;
+                        transparent = a.transparent + (b.transparent - a.transparent) * u;
+                        shapeWidth = a.shapeWidth + (b.shapeWidth - a.shapeWidth) * u;
+                        shapeHeight = a.shapeHeight + (b.shapeHeight - a.shapeHeight) * u;
+                        shapeRadius = a.shapeRadius + (b.shapeRadius - a.shapeRadius) * u;
+                    }
+                }
+            }
         }
 
         DrawnObject d;
@@ -903,9 +1006,16 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
         d.space = o.space;
         d.text = o.text;
         d.shapeKind = o.shapeKind;
-        d.shapeRadius = o.shapeRadius;
+        d.shapeRadius = shapeRadius;
         d.shapeRadiusPercent = o.shapeRadiusPercent;
-        d.degree = o.degree;
+        d.shapeRadiusSet = o.shapeRadiusSet;
+        d.hasShapeWidth = o.hasShapeWidth;
+        d.hasShapeHeight = o.hasShapeHeight;
+        d.shapeWidth = o.hasShapeWidth ? shapeWidth : 0.0;
+        d.shapeHeight = o.hasShapeHeight ? shapeHeight : 0.0;
+        d.shapeWidthPercent = o.shapeWidthPercent;
+        d.shapeHeightPercent = o.shapeHeightPercent;
+        d.degree = degree;
         double alpha = 1.0;
         if (const CompiledColor* c = findColor(o.color)) {
             d.colorR = c->r;
@@ -913,7 +1023,7 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
             d.colorB = c->b;
             alpha = static_cast<double>(c->a) / 255.0;
         }
-        d.colorA = alpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
+        d.colorA = alpha * (1.0 - std::clamp(transparent, 0.0, 1.0));
 
         // Text: an explicit textColor wins. Otherwise a filled object keeps the
         // default near-white label so it stays readable on its own fill; a
@@ -932,7 +1042,7 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
                 textAlpha = static_cast<double>(base->a) / 255.0;
             }
         }
-        d.textA = textAlpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
+        d.textA = textAlpha * (1.0 - std::clamp(transparent, 0.0, 1.0));
         out.push_back(std::move(d));
     }
     std::stable_sort(out.begin(), out.end(),

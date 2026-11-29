@@ -440,6 +440,13 @@ int RunDiff(const std::wstring& file) {
                     if (a[k].shapeKind != b[k].shapeKind || a[k].degree != b[k].degree ||
                         a[k].shapeRadius != b[k].shapeRadius ||
                         a[k].shapeRadiusPercent != b[k].shapeRadiusPercent ||
+                        a[k].shapeRadiusSet != b[k].shapeRadiusSet ||
+                        a[k].hasShapeWidth != b[k].hasShapeWidth ||
+                        a[k].hasShapeHeight != b[k].hasShapeHeight ||
+                        a[k].shapeWidthPercent != b[k].shapeWidthPercent ||
+                        a[k].shapeHeightPercent != b[k].shapeHeightPercent ||
+                        std::fabs(a[k].shapeWidth - b[k].shapeWidth) > 1e-9 ||
+                        std::fabs(a[k].shapeHeight - b[k].shapeHeight) > 1e-9 ||
                         a[k].colorR != b[k].colorR || a[k].colorG != b[k].colorG ||
                         a[k].colorB != b[k].colorB || std::fabs(a[k].colorA - b[k].colorA) > 1e-9 ||
                         a[k].textR != b[k].textR || a[k].textG != b[k].textG ||
@@ -1106,7 +1113,7 @@ int RunSelfTest() {
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
                 L"addObject(index: 0, position: (0.1, 0.1), size: (0.8, 0.3), "
-                L"shape: round, radius: 0.1, text: \"x\")\n"
+                L"shape: rectangle, radius: 0.1, text: \"x\")\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
             wmove::Chart bad;
@@ -1134,6 +1141,96 @@ int RunSelfTest() {
                 ++failures;
             } else {
                 printf("[OK] object style: addColor requires r/g/b together\n");
+            }
+        }
+
+        // 13c3) animateParameter dot paths: window[0].x, object.scale,
+        // object.shape.radius / width, plus per-sample style baking.
+        {
+            const wchar_t* pathChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"addColor(index: 0, value: \"#3366CC\")\n"
+                L"addShape(index: 0, type: round)\n"
+                L"addShape(index: 1, type: rectangle)\n"
+                L"addObject(index: 0, window: 0, space: view, position: (0.1pt, 0.1pt), "
+                L"size: (0.2pt, 0.4pt), shape: 0, radius: 0.05pt, color: 0, text: \"a\")\n"
+                L"addObject(index: 1, window: 0, space: view, position: (0.5pt, 0.1pt), "
+                L"size: (0.3pt, 0.3pt), shape: 1, color: 0, text: \"b\", "
+                L"shapeWidth: 0.3pt, shapeHeight: 0.2pt)\n"
+                L"animateParameter(0, 1000, parameter: window[0].x, value: (0.1, 0.2))\n"
+                L"animateParameter(0, 1000, object: object[0], parameter: object.scale, "
+                L"value: (1, 2))\n"
+                L"animateParameter(0, 1000, object: object[0], parameter: object.shape.radius, "
+                L"value: (0.05, 0.15))\n"
+                L"animateParameter(0, 1000, object: object[0], parameter: object.degree, "
+                L"value: (0, 90))\n"
+                L"animateParameter(0, 1000, object: object[0], parameter: object.transparent, "
+                L"value: (0, 0.5))\n"
+                L"animateParameter(0, 1000, object: object[1], parameter: object[1].shape.width, "
+                L"value: (0.3, 0.1))\n"
+                L"movePosition(0, 1000, 0.5, 0.5, 0.5, 0.5)\n";
+            wmove::Chart path;
+            std::wstring err;
+            if (!wmove::ParseChartText(pathChart, path, err)) {
+                printf("[FAIL] param path: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::ObjectGeometry a = wmove::SampleObject(path, 500, 0);
+                const wmove::ObjectGeometry b = wmove::SampleObject(path, 500, 1);
+                const std::vector<wmove::DrawnObject> dr = wmove::ObjectsForWindow(path, 900, 0);
+                const bool drawOk = dr.size() == 2 && dr[0].shapeRadiusSet &&
+                                    dr[0].shapeRadius > 0.1;
+                if (!drawOk) {
+                    printf("[FAIL] param path: DrawnObject radius set=%d value=%.3f\n",
+                           dr.empty() ? -1 : dr[0].shapeRadiusSet,
+                           dr.empty() ? -1.0 : dr[0].shapeRadius);
+                    ++failures;
+                }
+                const bool stateOk =
+                    std::fabs(a.scale - 1.5) < 1e-9 &&
+                    std::fabs(a.width - 0.3) < 1e-9 &&
+                    std::fabs(a.shapeRadius - 0.1) < 1e-9 && a.shapeRadiusSet &&
+                    std::fabs(a.degree - 45.0) < 1e-9 &&
+                    std::fabs(a.transparent - 0.25) < 1e-9 &&
+                    b.hasShapeWidth && std::fabs(b.shapeWidth - 0.2) < 1e-9;
+                if (!stateOk) {
+                    printf("[FAIL] param path: sampled style state is wrong\n");
+                    ++failures;
+                } else {
+                    printf("[OK] param path: window / object.scale / shape props sampled\n");
+                }
+
+                const wmove::CompiledChart cc = wmove::CompileChart(path);
+                bool bakeOk = cc.objectTable.size() == 2 &&
+                              cc.objectTable[0].samples.size() > 1 &&
+                              cc.objectTable[0].samples[0].hasStyle &&
+                              std::fabs(cc.objectTable[0].samples[0].degree) < 1e-9 &&
+                              std::fabs(cc.objectTable[0].samples[0].shapeRadius - 0.05) < 1e-9 &&
+                              cc.objectTable[1].hasShapeWidth;
+                wchar_t tempDir[MAX_PATH] = L"";
+                if (bakeOk && GetTempPathW(MAX_PATH, tempDir) > 0) {
+                    std::wstring file = std::wstring(tempDir) + L"wmove-path-selftest.wmb";
+                    std::wstring fileErr;
+                    wmove::CompiledChart loaded;
+                    bakeOk = wmove::SaveCompiled(cc, file, fileErr) &&
+                             wmove::LoadCompiled(file, loaded, fileErr) &&
+                             loaded.objectTable.size() == 2 &&
+                             loaded.objectTable[0].samples.size() > 1 &&
+                             loaded.objectTable[0].samples[0].hasStyle &&
+                             std::fabs(loaded.objectTable[0].samples[0].degree) < 1e-9 &&
+                             loaded.objectTable[1].hasShapeWidth;
+                    DeleteFileW(file.c_str());
+                }
+                if (!bakeOk) {
+                    printf("[FAIL] param path: v9 style samples did not roundtrip\n");
+                    ++failures;
+                } else {
+                    printf("[OK] param path: v9 style samples roundtrip\n");
+                }
             }
         }
 
@@ -1953,7 +2050,8 @@ int RunSelfTest() {
               L"value: (120, 240))\n",
               L"指向窗口时不支持 bpm", "animateParameter bpm on window" },
             { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
-              L"layer: 0)\nanimateParameter(0, 500, object: window(0), parameter: rotation, "
+              L"layer: 0)\naddObject(index: 0, x: 0, y: 0, width: 10, height: 10, text: \"x\")\n"
+              L"animateParameter(0, 500, object: object[0], parameter: wobble, "
               L"value: (0, 90))\n",
               L"不认识", "animateParameter unknown parameter" },
             { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "

@@ -185,11 +185,21 @@ struct ObjectShowSegment {
 
 // animateParameter(t1, t2, object: obj(N), parameter: x|y|width|height,
 //                  value: (from, to))
-// One geometry property of one object ramps over the span, in that field's own
-// unit (percent stays percent, px stays px). Screen-space objects are normalized
-// to the chart's coordinate unit at parse time, so a segment can mix px/pt in its
-// two endpoints; space:view objects must keep the field's existing unit.
-enum class ObjectParamProp { X, Y, Width, Height };
+// One property of one object ramps over the span, in that field's own unit
+// (percent stays percent, px stays px). Paths may also target a window or an
+// object directly, e.g. `parameter: window[0].x` or `object[1].shape.radius`.
+enum class ObjectParamProp {
+    X,
+    Y,
+    Width,
+    Height,
+    Scale,
+    Degree,
+    Transparent,
+    ShapeWidth,
+    ShapeHeight,
+    ShapeRadius
+};
 
 struct ObjectParamSegment {
     size_t           line = 0;
@@ -307,8 +317,9 @@ struct ChartColor {
 };
 
 // Shape kinds understood by the painter. `round` is an ellipse inscribed in the
-// object box; `rounded` is a rectangle with a corner radius. `none` means "no
-// fill" (text-only object, the legacy behaviour).
+// object box; when an explicit radius is given it becomes a circle of that
+// radius (centred in the shape box). `rounded` is a rectangle with a corner
+// radius. `none` means "no fill" (text-only object, the legacy behaviour).
 enum class ObjectShapeKind : int {
     None = 0,
     Rectangle = 1,
@@ -390,6 +401,16 @@ struct ChartObject {
     bool             hasShapeRadius = false;   // radius was written on the object
     double           transparent = 0.0;
     double           degree = 0.0;
+    // Uniform scale around the object-box centre. 1 = original size. Shape-only
+    // width/height overrides (when written) keep the text box unchanged and
+    // centre the fill inside it.
+    double           scale = 1.0;
+    double           shapeWidth = 0.0;
+    double           shapeHeight = 0.0;
+    bool             shapeWidthPercent = true;
+    bool             shapeHeightPercent = true;
+    bool             hasShapeWidth = false;
+    bool             hasShapeHeight = false;
 };
 
 // showObject(t1, t2, object: N [, window: W | (A, B, …)]) is declared next to
@@ -481,6 +502,14 @@ struct DrawnObject {
     int              shapeKind = 0;   // ObjectShapeKind
     double           shapeRadius = 0.0;
     bool             shapeRadiusPercent = true;
+    bool             shapeRadiusSet = false;   // round + explicit radius = circle
+    // Optional per-object shape box. When unset the painter uses the object box.
+    double           shapeWidth = 0.0;
+    double           shapeHeight = 0.0;
+    bool             shapeWidthPercent = true;
+    bool             shapeHeightPercent = true;
+    bool             hasShapeWidth = false;
+    bool             hasShapeHeight = false;
     int              colorR = 232;
     int              colorG = 235;
     int              colorB = 246;
@@ -505,6 +534,21 @@ struct ObjectGeometry {
     bool   yPercent = false;
     bool   wPercent = false;
     bool   hPercent = false;
+
+    // Animated style state. Geometry above is the unscaled object box; the
+    // consumer applies `scale` (and the shape-only box below) when painting.
+    double scale = 1.0;
+    double degree = 0.0;
+    double transparent = 0.0;
+    double shapeWidth = 0.0;       // unset = object box width
+    double shapeHeight = 0.0;      // unset = object box height
+    bool   shapeWidthPercent = true;
+    bool   shapeHeightPercent = true;
+    bool   hasShapeWidth = false;
+    bool   hasShapeHeight = false;
+    double shapeRadius = 0.0;
+    bool   shapeRadiusPercent = true;
+    bool   shapeRadiusSet = false;
 
     bool   hasBox = false;
     double boxX = 0.0;      // left edge, screen px

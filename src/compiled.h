@@ -43,11 +43,18 @@ struct CompiledShow {
 
 // One row of an object's animation: absolute geometry in declaration units
 // (percent stays percent, px stays px), so playback is pure interpolation.
+// v9 rows also carry the animated style state.
 struct CompiledObjectSample {
     double x = 0.0;
     double y = 0.0;
     double w = 0.0;
     double h = 0.0;
+    bool   hasStyle = false;
+    double degree = 0.0;
+    double transparent = 0.0;
+    double shapeWidth = 0.0;      // already scaled, same unit as the object
+    double shapeHeight = 0.0;     // already scaled
+    double shapeRadius = 0.0;     // already scaled for px radii
 };
 
 // A reusable colour of the score (see ChartColor). The object table stores only
@@ -96,8 +103,16 @@ struct CompiledObject {
     int          shapeKind = 0;    // ObjectShapeKind; 0 = no fill
     double       shapeRadius = 0.0;
     bool         shapeRadiusPercent = true;
+    bool         shapeRadiusSet = false;
     double       transparent = 0.0;
     double       degree = 0.0;
+    double       scale = 1.0;
+    double       shapeWidth = 0.0;
+    double       shapeHeight = 0.0;
+    bool         shapeWidthPercent = true;
+    bool         shapeHeightPercent = true;
+    bool         hasShapeWidth = false;
+    bool         hasShapeHeight = false;
     std::vector<CompiledShow> shows;
     std::vector<CompiledObjectSample> samples;
 };

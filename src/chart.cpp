@@ -377,6 +377,123 @@ bool ParseShapeKind(const std::wstring& text, ObjectShapeKind& kind) {
     return false;
 }
 
+bool ParseInteger(const std::wstring& text, int& value);
+
+// animateParameter path support: `window[0].x`, `object[1].scale`,
+// `object.shape.radius`, `object[1].shape.width`. Numbering is written as an
+// array index. A path without an index still records which namespace it wants,
+// so `object.shape.radius` can rely on the `object: obj(N)` target.
+enum class ParamTargetKind { None, Window, Object, Clock };
+
+struct ParamPath {
+    bool             valid = false;
+    bool             hasTarget = false;   // an explicit [index] was written
+    ParamTargetKind  kind = ParamTargetKind::None;
+    int              index = -1;
+    std::wstring     prop;                // lower-case, dots kept
+    bool             extended = false;    // not one of the old x/y/w/h/bpm slots
+};
+
+bool ParseIndexedName(const std::wstring& token, ParamTargetKind& kind, int& index,
+                      bool& hasIndex, std::wstring& bare) {
+    std::wstring t = Lower(token);
+    Trim(t);
+    const size_t lb = t.find(L'[');
+    bare = t;
+    hasIndex = false;
+    if (lb == std::wstring::npos) {
+        if (t == L"window" || t == L"windows" || t == L"win" || t == L"w") {
+            kind = ParamTargetKind::Window;
+            return true;
+        }
+        if (t == L"object" || t == L"objects" || t == L"obj") {
+            kind = ParamTargetKind::Object;
+            return true;
+        }
+        if (t == L"clock" || t == L"timers" || t == L"timer" || t == L"c") {
+            kind = ParamTargetKind::Clock;
+            return true;
+        }
+        return false;
+    }
+    if (t.back() != L']') {
+        return false;
+    }
+    bare = t.substr(0, lb);
+    const std::wstring inside = t.substr(lb + 1, t.size() - lb - 2);
+    int value = 0;
+    if (!ParseInteger(inside, value) || value < 0 || value > 65535) {
+        return false;
+    }
+    if (bare == L"window" || bare == L"windows" || bare == L"win" || bare == L"w") {
+        kind = ParamTargetKind::Window;
+    } else if (bare == L"object" || bare == L"objects" || bare == L"obj") {
+        kind = ParamTargetKind::Object;
+    } else if (bare == L"clock" || bare == L"timers" || bare == L"timer" || bare == L"c") {
+        kind = ParamTargetKind::Clock;
+    } else {
+        return false;
+    }
+    hasIndex = true;
+    index = value;
+    return true;
+}
+
+bool ParseParamPath(const std::wstring& raw, ParamPath& out) {
+    std::wstring text = Lower(raw);
+    Trim(text);
+    if (text.empty()) {
+        return false;
+    }
+    std::vector<std::wstring> parts;
+    std::wstring piece;
+    for (wchar_t ch : text) {
+        if (ch == L'.') {
+            if (piece.empty()) {
+                return false;
+            }
+            parts.push_back(piece);
+            piece.clear();
+        } else {
+            piece.push_back(ch);
+        }
+    }
+    if (piece.empty()) {
+        return false;
+    }
+    parts.push_back(piece);
+
+    ParamTargetKind kind = ParamTargetKind::None;
+    int index = -1;
+    bool hasIndex = false;
+    std::wstring bare;
+    if (ParseIndexedName(parts[0], kind, index, hasIndex, bare)) {
+        out.kind = kind;
+        out.hasTarget = hasIndex;
+        out.index = index;
+        parts.erase(parts.begin());
+    }
+    if (parts.empty()) {
+        return false;   // `window[0]` alone has no property
+    }
+    std::wstring prop;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i].find(L'[') != std::wstring::npos) {
+            return false;
+        }
+        if (i != 0) {
+            prop += L".";
+        }
+        prop += parts[i];
+    }
+    out.prop = prop;
+    out.valid = true;
+    out.extended = !(prop == L"x" || prop == L"left" || prop == L"y" || prop == L"top" ||
+                     prop == L"width" || prop == L"w" || prop == L"height" || prop == L"h" ||
+                     prop == L"bpm" || prop == L"speed");
+    return true;
+}
+
 // Shape radius: bare / chart-unit numbers follow CoordUnits (fraction in
 // percent charts, pixels otherwise); `px` is absolute; `pt` and `%` are a
 // fraction of the shorter object side.
@@ -390,6 +507,26 @@ bool ParseShapeRadius(const std::wstring& text, bool chartPercent, double& value
     case InlineUnit::Chart:
         value = lit.value;
         percent = chartPercent;
+        return true;
+    case InlineUnit::Pixels:
+        value = lit.value;
+        percent = false;
+        return true;
+    case InlineUnit::Percent:
+        value = lit.value;
+        percent = true;
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ParseShapeRadiusLiteral(const NumberLiteral& lit, bool defaultPercent, double& value,
+                             bool& percent) {
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        value = lit.value;
+        percent = defaultPercent;
         return true;
     case InlineUnit::Pixels:
         value = lit.value;
@@ -2857,8 +2994,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(call.line, L"addShape 必须指定 type（rectangle / round / rounded）");
             return false;
         }
-        if (shape.kind != ObjectShapeKind::Rounded && hasRadius) {
-            error = AtLine(call.line, L"addShape 的 radius 只对 rounded 有效");
+        if (hasRadius && shape.kind == ObjectShapeKind::Rectangle) {
+            error = AtLine(call.line, L"addShape 的 radius 只对 rounded / round 有效");
             return false;
         }
         if (const ChartShape* existing = chart.FindShape(shape.index)) {
@@ -2896,6 +3033,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         NumberLiteral litY;
         NumberLiteral litW;
         NumberLiteral litH;
+        NumberLiteral litShapeW;
+        NumberLiteral litShapeH;
+        bool hasShapeWidthParam = false;
+        bool hasShapeHeightParam = false;
         bool hasIndex = false;
         bool hasX = false;
         bool hasY = false;
@@ -3048,6 +3189,25 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     error = AtLine(call.line, L"addObject 的 degree 超出允许范围");
                     return false;
                 }
+            } else if (name == L"scale" || name == L"zoom") {
+                if (!ParseNumber(value, obj.scale) || obj.scale < 0.0 || obj.scale > 1000.0) {
+                    error = AtLine(call.line, L"addObject 的 scale 要是 0 到 1000 的数");
+                    return false;
+                }
+            } else if (name == L"shapewidth" || name == L"shape_width" ||
+                       name == L"shapew" || name == L"shape_w") {
+                if (!ParseLiteral(value, litShapeW)) {
+                    error = AtLine(call.line, L"addObject 的 shapeWidth 不是数字，或单位不对");
+                    return false;
+                }
+                hasShapeWidthParam = true;
+            } else if (name == L"shapeheight" || name == L"shape_height" ||
+                       name == L"shapeh" || name == L"shape_h") {
+                if (!ParseLiteral(value, litShapeH)) {
+                    error = AtLine(call.line, L"addObject 的 shapeHeight 不是数字，或单位不对");
+                    return false;
+                }
+                hasShapeHeightParam = true;
             } else if (name == L"space" || name == L"frame" || name == L"coord") {
                 const std::wstring mode = Lower(value);
                 if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
@@ -3184,6 +3344,44 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(call.line, L"addObject 的坐标单位不对（可用 px / pt；时间单位不能当坐标）");
             return false;
         }
+        if (hasShapeWidthParam) {
+            bool ok = true;
+            bool percent = false;
+            if (obj.freeSpace) {
+                ok = ScreenValue(litShapeW, true, obj.shapeWidth, percent);
+            } else {
+                ok = ViewValue(litShapeW, obj.shapeWidth, percent);
+            }
+            obj.shapeWidthPercent = percent;
+            if (!ok) {
+                error = AtLine(call.line, L"addObject 的 shapeWidth 单位不对（可用 px / pt）");
+                return false;
+            }
+            obj.hasShapeWidth = true;
+        }
+        if (hasShapeHeightParam) {
+            bool ok = true;
+            bool percent = false;
+            if (obj.freeSpace) {
+                ok = ScreenValue(litShapeH, false, obj.shapeHeight, percent);
+            } else {
+                ok = ViewValue(litShapeH, obj.shapeHeight, percent);
+            }
+            obj.shapeHeightPercent = percent;
+            if (!ok) {
+                error = AtLine(call.line, L"addObject 的 shapeHeight 单位不对（可用 px / pt）");
+                return false;
+            }
+            obj.hasShapeHeight = true;
+        }
+        if (obj.hasShapeWidth && obj.shapeWidth <= 0.0) {
+            error = AtLine(call.line, L"addObject 的 shapeWidth 要大于 0");
+            return false;
+        }
+        if (obj.hasShapeHeight && obj.shapeHeight <= 0.0) {
+            error = AtLine(call.line, L"addObject 的 shapeHeight 要大于 0");
+            return false;
+        }
         if (obj.width <= 0.0 || obj.height <= 0.0 ||
             std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
             error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
@@ -3255,15 +3453,32 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (!obj.hasShapeRadius) {
                 obj.shapeRadius = shape->radius;
                 obj.shapeRadiusPercent = shape->radiusPercent;
+                if (shape->kind == ObjectShapeKind::Round && shape->radius > 0.0) {
+                    obj.hasShapeRadius = true;
+                }
             }
         }
         if (obj.shapeKind == ObjectShapeKind::None) {
             obj.shapeRadius = 0.0;
             obj.shapeRadiusPercent = true;
-        } else if (obj.hasShapeRadius && obj.shapeKind != ObjectShapeKind::Rounded) {
-            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
-                                        L" 的 radius 只对 rounded 形状有效");
-            return false;
+            if (obj.hasShapeWidth || obj.hasShapeHeight) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 shapeWidth / shapeHeight 需要 shape");
+                return false;
+            }
+        } else {
+            if (obj.hasShapeRadius && obj.shapeKind == ObjectShapeKind::Rectangle) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 radius 只对 rounded / round 形状有效");
+                return false;
+            }
+            if ((obj.hasShapeWidth || obj.hasShapeHeight) &&
+                obj.shapeKind == ObjectShapeKind::Round) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 shapeWidth / shapeHeight 只对 rectangle / "
+                                            L"rounded 有效；round 用 radius");
+                return false;
+            }
         }
     }
 
@@ -3664,6 +3879,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             int  objectClock = -1;
 
             std::wstring paramName;   // x / y / width / height / bpm
+            ParamPath paramPath;      // extended dot path, e.g. object.shape.radius
             bool   seen[5] = { false, false, false, false, false };   // 0 x, 1 y, 2 w, 3 h, 4 bpm
             NumberLiteral pairValue[5][2];
 
@@ -3720,6 +3936,29 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     std::wstring kind;
                     std::wstring inner;
+                    ParamTargetKind bracketKind = ParamTargetKind::None;
+                    int bracketIndex = -1;
+                    bool bracketHasIndex = false;
+                    std::wstring bracketBare;
+                    if (ParseIndexedName(value, bracketKind, bracketIndex, bracketHasIndex,
+                                         bracketBare) &&
+                        bracketHasIndex) {
+                        if (bracketKind == ParamTargetKind::Window) {
+                            objectWindows.push_back(bracketIndex);
+                            objectIsClock = false;
+                            objectIsShape = false;
+                        } else if (bracketKind == ParamTargetKind::Object) {
+                            objectShape = bracketIndex;
+                            objectIsClock = false;
+                            objectIsShape = true;
+                        } else {
+                            objectClock = bracketIndex;
+                            objectIsClock = true;
+                            objectIsShape = false;
+                        }
+                        hasObject = true;
+                        continue;
+                    }
                     if (value.size() < 3 || value.back() != L')' ||
                         value.find(L'(') == std::wstring::npos) {
                         error = AtLine(call.line, L"animateParameter 的 object 要写成 object: obj(N)"
@@ -3779,12 +4018,26 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     std::wstring key = Lower(value);
                     Trim(key);
-                    if (SlotOf(key) < 0) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 只能是 x / y / width / height"
-                                                      L"x / y / width / height / bpm，不认识 “" + value + L"”");
+                    ParamPath path;
+                    if (!ParseParamPath(key, path)) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 不认识 “" +
+                                                      value + L"”（可用 x / y / width / height / "
+                                                      L"bpm，或 object.scale / object.shape.radius "
+                                                      L"/ window[0].x 这样的点路径）");
                         return false;
                     }
-                    paramName = key;
+                    if (!path.extended) {
+                        const int slot = SlotOf(path.prop);
+                        if (slot < 0) {
+                            error = AtLine(call.line, L"animateParameter 的 parameter 只能是 "
+                                                          L"x / y / width / height / bpm");
+                            return false;
+                        }
+                        paramName = path.prop;
+                    } else {
+                        paramName = path.prop;
+                    }
+                    paramPath = path;
                     continue;
                 }
 
@@ -3949,10 +4202,47 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
 
-            // Target: object(...) wins, then window/clock, then the <window=(…)> scope
+            // Target: an explicit path (`window[0].x`, `object[1].x`) wins,
+            // then object(...), then window/clock, then the <window=(…)> scope
             // in front of the line, then the main window (index 0).
             bool targetIsClock = false;
             std::vector<int> targets;
+            if (paramPath.valid && paramPath.hasTarget) {
+                if (paramPath.kind == ParamTargetKind::Window) {
+                    if (hasObject || hasClockTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                                                      L"窗口编号，不能再写 object / clock");
+                        return false;
+                    }
+                    targets.push_back(paramPath.index);
+                    hasWindowTarget = true;
+                } else if (paramPath.kind == ParamTargetKind::Object) {
+                    if (hasWindowTarget || hasClockTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                                                      L"对象编号，不能再写 window / clock");
+                        return false;
+                    }
+                    objectShape = paramPath.index;
+                    objectIsClock = false;
+                    objectIsShape = true;
+                    hasObject = true;
+                } else if (paramPath.kind == ParamTargetKind::Clock) {
+                    if (hasObject || hasWindowTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                                                      L"计时器编号，不能再写 object / window");
+                        return false;
+                    }
+                    clockTarget = paramPath.index;
+                    hasClockTarget = true;
+                    targetIsClock = true;
+                }
+            }
+            if (paramPath.valid && !paramPath.hasTarget &&
+                paramPath.kind == ParamTargetKind::Object && !hasObject) {
+                error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                                              L" 要先用 object: object[N] / obj(N) 指定对象");
+                return false;
+            }
             if (hasObject) {
                 targetIsClock = objectIsClock;
                 if (objectIsClock) {
@@ -3967,6 +4257,185 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (targets.empty()) {
                     targets.push_back(0);
                 }
+            }
+
+            // Extended dot paths: object.scale / object.shape.radius / …
+            if (paramPath.extended) {
+                if (targetIsClock) {
+                    error = AtLine(call.line, L"animateParameter 指向计时器时只能改 bpm");
+                    return false;
+                }
+                if (!hasObject || (!objectIsShape && !objectWindows.empty())) {
+                    error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                                                  L" 要用 object: object[N] / obj(N) 指定一个对象");
+                    return false;
+                }
+                const ChartObject* obj = chart.FindObject(objectShape);
+                if (obj == nullptr) {
+                    error = AtLine(call.line, L"animateParameter 指向的对象 " +
+                                                  std::to_wstring(objectShape) +
+                                                  L" 还没有用 addObject 声明");
+                    return false;
+                }
+                NumberLiteral fromLit;
+                NumberLiteral toLit;
+                if (hasValue) {
+                    fromLit = valueFrom;
+                    toLit = valueTo;
+                } else if (hasFrom && hasTo) {
+                    fromLit = fromOnly;
+                    toLit = toOnly;
+                } else {
+                    error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                                                  L" 要给初末值，写 value: (from, to)");
+                    return false;
+                }
+
+                ObjectParamProp prop = ObjectParamProp::X;
+                bool percent = false;
+                double from = 0.0;
+                double to = 0.0;
+                const std::wstring& p = paramPath.prop;
+                if (p == L"scale" || p == L"zoom" || p == L"size") {
+                    if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        return false;
+                    }
+                    from = fromLit.value;
+                    to = toLit.value;
+                    if (from < 0.0 || to < 0.0 || from > 1000.0 || to > 1000.0) {
+                        error = AtLine(call.line, L"animateParameter 的 scale 要在 0 到 1000 之间");
+                        return false;
+                    }
+                    prop = ObjectParamProp::Scale;
+                } else if (p == L"degree" || p == L"angle" || p == L"rotate" ||
+                           p == L"rotation") {
+                    if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        return false;
+                    }
+                    from = fromLit.value;
+                    to = toLit.value;
+                    if (std::fabs(from) > 100000.0 || std::fabs(to) > 100000.0) {
+                        error = AtLine(call.line, L"animateParameter 的角度超出允许范围");
+                        return false;
+                    }
+                    prop = ObjectParamProp::Degree;
+                } else if (p == L"transparent" || p == L"transparency" || p == L"opacity") {
+                    if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        return false;
+                    }
+                    from = fromLit.value;
+                    to = toLit.value;
+                    if (from < 0.0 || from > 1.0 || to < 0.0 || to > 1.0) {
+                        error = AtLine(call.line, L"animateParameter 的 transparent 要在 0 到 1 之间");
+                        return false;
+                    }
+                    if (p == L"opacity") {
+                        from = 1.0 - from;
+                        to = 1.0 - to;
+                    }
+                    prop = ObjectParamProp::Transparent;
+                } else if (p == L"shape.width" || p == L"shape.w" ||
+                           p == L"shape.height" || p == L"shape.h") {
+                    const bool isWidth = (p == L"shape.width" || p == L"shape.w");
+                    const bool view = !obj->freeSpace;
+                    if (view) {
+                        const bool defaultPercent =
+                            isWidth ? obj->wPercent : obj->hPercent;
+                        bool fromPercent = defaultPercent;
+                        bool toPercent = defaultPercent;
+                        if (!ViewLiteral(fromLit, defaultPercent, from, fromPercent) ||
+                            !ViewLiteral(toLit, defaultPercent, to, toPercent) ||
+                            fromPercent != toPercent) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 在 space:view 对象上要用同一种单位"
+                                                          L"（pt 与 px 不能互插）");
+                            return false;
+                        }
+                        percent = fromPercent;
+                    } else {
+                        if (!CoordLiteral(fromLit, isWidth, from) ||
+                            !CoordLiteral(toLit, isWidth, to)) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 单位不对（可用 px / pt）");
+                            return false;
+                        }
+                        percent = chart.coords == CoordUnits::Percent;
+                    }
+                    if (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                      L" 要大于 0（不超过 20000）");
+                        return false;
+                    }
+                    prop = isWidth ? ObjectParamProp::ShapeWidth
+                                   : ObjectParamProp::ShapeHeight;
+                } else if (p == L"shape.radius" || p == L"shape.corner" ||
+                           p == L"shape.r") {
+                    bool fromPercent = obj->shapeRadiusPercent;
+                    bool toPercent = obj->shapeRadiusPercent;
+                    if (!ParseShapeRadiusLiteral(fromLit, fromPercent, from, fromPercent) ||
+                        !ParseShapeRadiusLiteral(toLit, obj->shapeRadiusPercent, to,
+                                                 toPercent) ||
+                        fromPercent != toPercent) {
+                        error = AtLine(call.line, L"animateParameter 的 shape.radius "
+                                                      L"单位不对（可用 px / pt），且初末单位要一致");
+                        return false;
+                    }
+                    if (from < 0.0 || to < 0.0 || from > 20000.0 || to > 20000.0) {
+                        error = AtLine(call.line, L"animateParameter 的 shape.radius 超出允许范围");
+                        return false;
+                    }
+                    percent = fromPercent;
+                    prop = ObjectParamProp::ShapeRadius;
+                } else if (p == L"color" || p == L"colour" || p == L"textcolor" ||
+                           p == L"shape.kind" || p == L"shape.type") {
+                    error = AtLine(call.line, L"animateParameter 不能插值 " + p +
+                                                  L"（资源编号 / 枚举不是连续数值）");
+                    return false;
+                } else {
+                    error = AtLine(call.line, L"animateParameter 不认识对象参数 “" + p +
+                                                  L"”（可用 x / y / width / height / scale / "
+                                                  L"degree / transparent / shape.width / "
+                                                  L"shape.height / shape.radius）");
+                    return false;
+                }
+
+                if ((prop == ObjectParamProp::ShapeWidth ||
+                     prop == ObjectParamProp::ShapeHeight ||
+                     prop == ObjectParamProp::ShapeRadius) &&
+                    obj->shapeKind == ObjectShapeKind::None) {
+                    error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                  L" 只对带 shape 的对象有效");
+                    return false;
+                }
+                if ((prop == ObjectParamProp::ShapeWidth ||
+                     prop == ObjectParamProp::ShapeHeight) &&
+                    obj->shapeKind == ObjectShapeKind::Round) {
+                    error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                  L" 只对 rectangle / rounded 有效；round 用 shape.radius");
+                    return false;
+                }
+                if (prop == ObjectParamProp::ShapeRadius &&
+                    obj->shapeKind == ObjectShapeKind::Rectangle) {
+                    error = AtLine(call.line, L"animateParameter 的 shape.radius "
+                                                  L"只对 round / rounded 有效");
+                    return false;
+                }
+
+                ObjectParamSegment seg{};
+                seg.line = call.line;
+                seg.startMs = startMs;
+                seg.endMs = endMs;
+                seg.group = call.group;
+                seg.object = objectShape;
+                seg.prop = prop;
+                seg.from = from;
+                seg.to = to;
+                seg.percent = percent;
+                clock->objParams.push_back(seg);
+                continue;
             }
 
             // Which properties to animate.
@@ -5802,6 +6271,18 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
     out.yPercent = obj->yPercent;
     out.wPercent = obj->wPercent;
     out.hPercent = obj->hPercent;
+    out.scale = obj->scale;
+    out.degree = obj->degree;
+    out.transparent = obj->transparent;
+    out.shapeWidth = obj->shapeWidth;
+    out.shapeHeight = obj->shapeHeight;
+    out.shapeWidthPercent = obj->hasShapeWidth ? obj->shapeWidthPercent : obj->wPercent;
+    out.shapeHeightPercent = obj->hasShapeHeight ? obj->shapeHeightPercent : obj->hPercent;
+    out.hasShapeWidth = obj->hasShapeWidth;
+    out.hasShapeHeight = obj->hasShapeHeight;
+    out.shapeRadius = obj->shapeRadius;
+    out.shapeRadiusPercent = obj->shapeRadiusPercent;
+    out.shapeRadiusSet = obj->hasShapeRadius;
 
     // Where the object lives: an explicit system (screen / window / object) or
     // the client box of the window that shows it (the original behaviour).
@@ -5953,8 +6434,66 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
                 out.hPercent = hPct;
                 out.boxHeight = SH(value, hPct);
                 break;
+            case ObjectParamProp::Scale:
+                out.scale = value;
+                break;
+            case ObjectParamProp::Degree:
+                out.degree = value;
+                break;
+            case ObjectParamProp::Transparent:
+                out.transparent = std::clamp(value, 0.0, 1.0);
+                break;
+            case ObjectParamProp::ShapeWidth:
+                out.shapeWidth = value;
+                out.shapeWidthPercent = p.percent;
+                out.hasShapeWidth = true;
+                break;
+            case ObjectParamProp::ShapeHeight:
+                out.shapeHeight = value;
+                out.shapeHeightPercent = p.percent;
+                out.hasShapeHeight = true;
+                break;
+            case ObjectParamProp::ShapeRadius:
+                out.shapeRadius = value;
+                out.shapeRadiusPercent = p.percent;
+                out.shapeRadiusSet = true;
+                break;
             }
         }
+    }
+
+    // Uniform scale around the object-box centre. Width/height stay in their
+    // declaration unit (percent or px); the x/y offset is the same unit, so a
+    // view object scales consistently in pt space.
+    const double scale = std::clamp(out.scale, 0.0, 1000.0);
+    out.scale = scale;
+    const double baseW = out.width;
+    const double baseH = out.height;
+    const double oldBoxW = SW(baseW, wPct);
+    const double oldBoxH = SH(baseH, hPct);
+    out.width = baseW * scale;
+    out.height = baseH * scale;
+    out.x += (baseW - out.width) * 0.5;
+    out.y += (baseH - out.height) * 0.5;
+    sx += (oldBoxW - SW(out.width, wPct)) * 0.5;
+    sy += (oldBoxH - SH(out.height, hPct)) * 0.5;
+    out.boxWidth = SW(out.width, wPct);
+    out.boxHeight = SH(out.height, hPct);
+
+    if (!out.hasShapeWidth) {
+        out.shapeWidth = out.width;
+        out.shapeWidthPercent = wPct;
+    } else {
+        out.shapeWidth *= scale;
+    }
+    if (!out.hasShapeHeight) {
+        out.shapeHeight = out.height;
+        out.shapeHeightPercent = hPct;
+    } else {
+        out.shapeHeight *= scale;
+    }
+    if (!out.shapeRadiusPercent) {
+        out.shapeRadius *= scale;
     }
 
     out.boxX = sx;
@@ -6061,9 +6600,24 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         }
         d.text = o.text;
         d.shapeKind = static_cast<int>(o.shapeKind);
-        d.shapeRadius = o.shapeRadius;
-        d.shapeRadiusPercent = o.shapeRadiusPercent;
-        d.degree = o.degree;
+        d.shapeRadius = g.shapeRadius;
+        d.shapeRadiusPercent = g.shapeRadiusPercent;
+        d.shapeRadiusSet = g.shapeRadiusSet;
+        d.degree = g.degree;
+        d.hasShapeWidth = g.hasShapeWidth;
+        d.hasShapeHeight = g.hasShapeHeight;
+        if (g.hasShapeWidth) {
+            d.shapeWidth = o.freeSpace && g.shapeWidthPercent
+                               ? g.shapeWidth * Screen().w
+                               : g.shapeWidth;
+            d.shapeWidthPercent = o.freeSpace ? false : g.shapeWidthPercent;
+        }
+        if (g.hasShapeHeight) {
+            d.shapeHeight = o.freeSpace && g.shapeHeightPercent
+                                ? g.shapeHeight * Screen().h
+                                : g.shapeHeight;
+            d.shapeHeightPercent = o.freeSpace ? false : g.shapeHeightPercent;
+        }
         double alpha = 1.0;
         if (const ChartColor* c = chart.FindColor(o.colorIndex)) {
             d.colorR = c->r;
@@ -6071,7 +6625,7 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
             d.colorB = c->b;
             alpha = static_cast<double>(c->a) / 255.0;
         }
-        d.colorA = alpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
+        d.colorA = alpha * (1.0 - std::clamp(g.transparent, 0.0, 1.0));
 
         double textAlpha = 1.0;
         if (const ChartColor* tc = chart.FindColor(o.textColorIndex)) {
@@ -6087,7 +6641,7 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
                 textAlpha = static_cast<double>(base->a) / 255.0;
             }
         }
-        d.textA = textAlpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
+        d.textA = textAlpha * (1.0 - std::clamp(g.transparent, 0.0, 1.0));
         out.push_back(std::move(d));
     }
     std::sort(out.begin(), out.end(),

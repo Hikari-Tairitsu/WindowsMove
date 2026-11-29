@@ -1,0 +1,30 @@
+# object-path.txt -- 点路径参数动画：数组编号 + 对象所有可动数值属性
+Units: ms
+Duration: 5000
+CoordUnits: percent
+
+addWindow(index: 0, x: 0.06, y: 0.10, width: 0.88, height: 0.78, layer: 0)
+bindWindow(index: 0, target: self)
+
+addColor(index: 0, value: "#38BDF8")
+addColor(index: 1, value: "#F59E0B")
+addShape(index: 0, type: round)
+addShape(index: 1, type: rounded, radius: 0.10pt)
+
+# 圆：半径、缩放、旋转、透明度都走点路径
+addObject(index: 0, window: 0, space: view,
+          position: (0.10pt, 0.18pt), size: (0.24pt, 0.42pt),
+          shape: 0, radius: 0.08pt, color: 0, text: "PATH", scale: 0.8)
+animateParameter(0, 1600, parameter: window[0].x, value: (0.06, 0.14))
+animateParameter(0, 2200, parameter: object[0].scale, value: (0.8, 1.2))
+animateParameter(0, 1600, parameter: object[0].shape.radius, value: (0.08, 0.16))
+animateParameter(0, 2200, parameter: object[0].degree, value: (0, 140))
+animateParameter(0, 2200, parameter: object[0].transparent, value: (0, 0.30))
+
+# 圆角矩形：形状宽高独立于文字框
+addObject(index: 1, window: 0, space: view,
+          position: (0.54pt, 0.18pt), size: (0.30pt, 0.42pt),
+          shape: 1, color: 1, text: "SHAPE", shapeWidth: 0.24pt, shapeHeight: 0.24pt)
+animateParameter(0, 2200, parameter: object[1].shape.width, value: (0.24, 0.10))
+animateParameter(0, 2200, parameter: object[1].shape.height, value: (0.24, 0.36))
+animateParameter(0, 2200, parameter: object[1].degree, value: (-10, 30))
