@@ -1,6 +1,6 @@
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-11-28
+最后更新：2026-11-29
 ========================================================
 
 【一句话】
@@ -1415,3 +1415,73 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   - 渐变尚未实现，仅保留“颜色资源 + 对象引用”的扩展位。
   - 文字默认近白是有填充时的约定；纯文字对象仍用 color 作为文字色。
 * 提交并推送：da0e63d（4003233..da0e63d main -> main）。
+
+========================================================
+2026-11-29 animateParameter 点路径 / 对象 scale / wmb v9
+========================================================
+
+【一句话】
+animateParameter 现在能按“数组编号 + 点路径”驱动窗口和对象的全部可动数值属性；
+addObject 增加统一缩放 scale，形状可以独立设置宽高 / 半径；编译格式升到 v9。
+
+【本轮改动】
+* 路径解析（src/chart.cpp）：
+  - 新增 ParamTargetKind / ParamPath / ParseIndexedName / ParseParamPath。
+  - 编号统一用方括号，像访问数组：window[0].x、object[1].scale、clock[2].bpm。
+  - 支持 object.shape.radius、object.shape.width、object[1].shape.height 等点路径；
+    不带 [index] 的 object.shape.* 由 object: object[N] / obj(N) 指定对象。
+  - 旧写法 x: (...)、parameter: x、object: obj(N)、object: window(0) 全部保留。
+* 可动画属性（ObjectParamProp）：
+  - X / Y / Width / Height / Scale / Degree / Transparent /
+    ShapeWidth / ShapeHeight / ShapeRadius。
+  - color、textColor、shape.kind、text 不是连续数值，明确拒绝插值。
+  - 同一对象同一属性仍不允许区间重叠；跨属性可以并行。
+* addObject 新参数：
+  - scale / zoom：统一缩放，默认 1，范围 0~1000，围绕对象框中心，文字一起缩放。
+  - shapeWidth / shapeHeight（别名 shape_width/shapew、shape_height/shapeh）：
+    只覆盖填充形状尺寸，形状在对象框内居中，文字框不受影响。
+  - radius 现在 round 与 rounded 都可用；rectangle 写了会报错。
+* 绘制（src/player.cpp）：
+  - 形状盒与文字盒分离：文字按对象框排版，形状按 shapeBox 绘制。
+  - round + 显式 radius > 0 时按半径画正圆（百分比按短边比例，最大到短边一半）；
+    radius=0 时保持旧的内接椭圆行为。
+  - rounded 在 shapeBox 上画圆角矩形；rectangle 填充 shapeBox；旋转中心仍是对象框中心。
+  - SameObjects 比较新增形状盒、半径标志、shapeWidth/Height 和单位标记。
+* 编译格式 wmb v9（src/compiled.h / compiled.cpp）：
+  - kVersion 8 -> 9；CompiledObject 增加 scale、shapeWidth/Height、单位与 has 标志。
+  - CompiledObjectSample 增加 hasStyle、degree、transparent、shapeWidth/Height、shapeRadius。
+  - freeSpace / scale != 1 / 显式形状宽高的对象逐 4ms 采样样式；FillStyle 负责把
+    百分比形状宽高换算成像素。
+  - v3~v8 仍按旧布局读取，旧 wmb 可继续 --check / 播放。
+* 测试与示例：
+  - main.cpp 13c3 覆盖 window[0].x、object[0].scale、object.shape.radius、
+    object.degree、object.transparent、object[1].shape.width、shapeWidth/shapeHeight，
+    并检查 SampleObject 与 DrawnObject 的半径传播，v9 样式采样往返。
+  - 修正旧用例：rectangle 拒绝 radius；未知参数用例改用 object[0] + wobble。
+  - 新增 charts/window/object-path.txt，集中演示点路径、scale、形状宽高/半径。
+
+【验证】
+* build.bat 构建成功。
+* --selftest：PASS (0 failure(s))。
+* charts 递归 --check：27 个 txt，0 失败。
+* object-path.txt --diff：位置 0.00 px、尺寸 0.00 px、objects 0.0000。
+* 旧 v6/v7/v8 wmb（sweep-reveal-v7.wmb、sweep-reveal.wmb、object-style-v8.wmb）
+  --check 仍通过；path-test.wmb（v9）也通过。
+* 实机截图确认：1.6s 圆按动画半径变小，3.6s 因 path-test 基线 radius=0
+  回到内接椭圆，属于预期语义，不是半径失效。
+
+【文档】
+* SYNTAX.md：4.2 增加点路径与数组编号说明；5.4 增加 scale / shapeWidth / shapeHeight，
+  radius 改为 round/rounded；5.4.1 更新圆与圆角语义；5.6 重写对象动画属性表；
+  10.2 补 wmb v9 布局；报错表补路径/单位/不可插值错误。
+* SYNTAX.pdf 重出，29 页。
+* README.md、charts/README.md 补点路径、scale、object-path.txt。
+
+【已知边界】
+* scale 只有统一缩放，没有 scaleX / scaleY。
+* shapeWidth / shapeHeight 是对象级覆盖，形状在对象框内居中，不是独立定位。
+* round 的百分比半径按“短边比例”解释；文档与 player 已统一。
+* 新形状类型需要同时扩展 ObjectParamProp、校验表和 player 分支。
+
+【提交】
+* 6ff87de animateParameter: dot paths, object scale, shape size (wmb v9)
