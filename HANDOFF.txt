@@ -1318,3 +1318,32 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   samples，位置/尺寸/对象 0.00；实机截图 0.47s 已见 “OBJEC” 在窗口内，2.91s 右边缘
   固定、左侧切片显示对象右段。
 * 提交并推送：99adb06（player 重绘 + 场景下移）、8f235d6（1px 边缘稳定）。
+
+
+[2026-11-29] 修正抖动修复的位置：改回翻译/编译层，撤掉渲染层 settle
+* 用户指出：上一版在 player 里对 1px 边缘变化做“两帧确认”，会把谱面有意设计的
+  1px 抖动也一起吞掉。这个判断正确，8f235d6 的 Settle 已删除，WindowState 里的
+  pendingRight/pendingBottom/rightHold/bottomHold 也删除。
+* 定位到翻译层：SampleChart 在 Place 和尺寸段里先把中心/宽高 llround 成整数，
+  CompileChart 再按整数写 wmb，右边缘 = center + width/2 就带半像素误差。
+  旧 v6 的 sweep 行实测 right 在 1340.0 / 1339.5 / 1340.5 之间跳。
+* 修复：
+  - ChartSample 增加 hasExactCenter / exactCenterX/Y、hasExactSize / exactSizeW/H；
+    Place 与尺寸段在取整前填这些字段；wrotePosition 的 x/y 也优先用精确中心。
+  - CompileChart 用精确值写表；wmb 升到 v7，采样行改为 flags + 4 个 f64。
+  - LoadCompiled 读 v7 用 f64，v3~v6 仍按 i32 读入并转成 double；v6 旧文件不改
+    仍能播，但边缘精度仍是旧的，需重新编译才能消抖。
+  - SampleCompiled 带回精确中心/尺寸；player 有精确值时直接对 left/right/top/bottom
+    四边取整，不再对宽度取整后反推左边。v6 走旧路径。
+* 证据：
+  - v6 sweep 行 3004ms：center 1209 width 261 -> right 1339.5；3008ms width 263 ->
+    right 1340.5；v7 对应 3004ms center 1459.300 width 261.400 -> right 1590.000，
+    3008ms 1458.600/262.800 -> 1590.000，整个拉伸段 right 恒为 1590.000。
+  - 播放 v7 sweep 的逐帧 trace：3000~5000ms right changes 0；左边单调。
+  - 故意 1px 来回的测试谱（中心 230/231/229）播放后 x 值出现 99/100/101，
+    说明有意抖动没有被吞掉。
+* 验证：--selftest PASS 0 failure；charts 递归 --check 0 失败；sweep --diff 1501
+  samples，位置/尺寸/对象 0.00；旧 v6 wmb --check 仍通过；v7 wmb --check 通过。
+  SYNTAX.md 10.2 改为浮点行、v7 与 v3~v6 兼容，体积数字更新；SYNTAX.pdf 重出 25 页。
+* 提交：4960846（翻译层精确值 + wmb v7 + 撤 settle + 文档）。此前的 8f235d6
+  是被本提交取代的渲染层方案。
