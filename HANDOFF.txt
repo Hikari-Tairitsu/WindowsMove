@@ -1218,3 +1218,30 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
 * 当前边界：space:view 仍是“挂在窗口上”的旧模式且需要 window；默认
   不写 window 的对象已经完全独立。若要求所有对象任何情况下都不跟窗口，
   下一步是把 view 模式也改成固定取景框或直接移除。
+
+
+========================================================
+
+[2026-11-29] 层级关系确认：screen(-1) / window(0) / object
+* 用户确认的逻辑：window 可以看成特殊 object；screen 可以看成特殊
+  window；主窗口是 index 0；screen 是 index -1。
+* 可以固化的模型：
+  - screen(-1)：根视口，矩形固定为虚拟桌面，不可移动/缩放，不是
+    addWindow/bindWindow/showObject 的合法目标；
+  - window(0..255)：带原生表面/绑定的特殊 object，x/y 是中心，可移动、
+    可缩放、可层叠；index 0 是默认目标/主窗口；
+  - object(0..65535)：纯绘制矩形，x/y 是左上角，由 showObject 的窗口
+    当取景框裁切。
+* 当前实现里不能直接字面合并的三点：
+  1) 锚点不同：window 用中心，object 用左上，`(screen)` 绝对坐标也用
+     左上；若 screen 当 window(-1)，参考系原点要保持左上，不能简单套
+     window 的中心语义。
+  2) -1 现在是内部哨兵：call.reference=-1 表示“没写 reference”；
+     要支持 `<reference=-1>` / `window(-1)` 需要单独 hasReference 标志。
+  3) window 0..255 与 object 0..65535 索引重叠，`window(N)` 与
+     `object(N)` 必须保留类型前缀；window 已经能通过
+     animateParameter(object: window(N)) 当 object 来动画。
+* 待定实现：如果要把 screen=-1 落到语法，建议只在坐标引用里允许
+  `window(-1)`（等价 screen 矩形），不允许作为 movePosition/controlSize/
+  showObject 的目标；`<reference=-1>` 通过新增 hasReference 支持。
+* 本轮未改代码，仅记录设计结论。
