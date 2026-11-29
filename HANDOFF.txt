@@ -1296,3 +1296,25 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   charts 递归 --check 0 失败。
 * charts/README.md 的 window 表新增 sweep-reveal.txt 一行。
 * 提交并推送：c13ff88（b714966..c13ff88 main -> main）。
+
+
+[2026-11-29] 修复 sweep-reveal 的两个视觉问题
+* 问题 1：窗口扫过时对象不在窗口里。根因是播放器只在“对象列表变化”时重绘；
+  屏幕坐标对象的客户区位置会随窗口移动而变，但移动窗口本身不会让旧画面重绘，
+  窗口把启动时的空背景一直带着走，直到 3000ms 的拉伸触发 WM_SIZE 才重新画。
+  修复：Apply 里先 ApplyObjects 再 ApplyTo；窗口含 space=1 对象时，SetWindowPos
+  后 RedrawWindow(INVALIDATE|UPDATENOW|NOERASE) 同步重画，使对象始终钉在屏幕坐标。
+* 问题 2：拉伸抖动。4ms 编译采样把中心与宽高都存成整像素；右边缘固定时，
+  center 与 width 分别取整会让 right 在相邻帧之间 1589/1590 来回跳。修复：
+  - hasPosition && hasSize 时先取整 right/bottom，再由 right-w / bottom-h 反推 x/y；
+  - 对 1px 的 right/bottom 变化做两帧确认：只出现一帧就保持原边，连续两帧才接受，
+    真实运动大于 1px 直接通过。逐帧 trace 3000~5000ms 右边缘 0 次变化，左边缘单调。
+* 示例场景移到控制面板下方，避免扫掠被面板挡住：
+  - 对象 (650,580) 900x400；窗口初始 (350,580) 260x400，中心 (480,780)；
+  - 0~2500ms 中心 480->1460，右边缘 610->1590；
+  - 3000~5000ms 中心 1460->1110、宽 260->960，右边缘固定 1590，左边缘 1330->630；
+  - 5000~6000ms 保持。
+* 验证：--selftest PASS 0 failure；charts 递归 --check 0 失败；sweep --diff 1501
+  samples，位置/尺寸/对象 0.00；实机截图 0.47s 已见 “OBJEC” 在窗口内，2.91s 右边缘
+  固定、左侧切片显示对象右段。
+* 提交并推送：99adb06（player 重绘 + 场景下移）、8f235d6（1px 边缘稳定）。
