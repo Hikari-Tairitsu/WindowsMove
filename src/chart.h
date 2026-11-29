@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -292,7 +293,45 @@ struct WindowBinding {
     bool         self = false;    // player-generated window, title ignored
 };
 
-// addObject(index: N, x: …, y: …, width: …, height: …, text: "…")
+// addColor(index: N, value: "#RRGGBB" [, alpha: 0.5])
+// A reusable colour resource. Objects refer to it by index, which leaves room
+// for gradient stops later: the reference stays the same when a colour grows
+// from one RGBA value into a stop list.
+struct ChartColor {
+    int      index = 0;     // 0..65535, unique within the whole chart
+    size_t   line = 0;
+    uint8_t  r = 255;
+    uint8_t  g = 255;
+    uint8_t  b = 255;
+    uint8_t  a = 255;       // 0 = fully transparent, 255 = opaque
+};
+
+// Shape kinds understood by the painter. `round` is an ellipse inscribed in the
+// object box; `rounded` is a rectangle with a corner radius. `none` means "no
+// fill" (text-only object, the legacy behaviour).
+enum class ObjectShapeKind : int {
+    None = 0,
+    Rectangle = 1,
+    Round = 2,
+    Rounded = 3,
+};
+
+// addShape(index: N, type: rectangle | round | rounded [, radius: 24px])
+// `radius` only matters for `rounded`: a bare number is a fraction of the
+// shorter side (0.1 = 10%), a `px` value is absolute pixels, `pt` also means a
+// fraction. A shape is a resource so several objects can share one; future
+// kinds may add sides/points without changing addObject.
+struct ChartShape {
+    int              index = 0;
+    size_t           line = 0;
+    ObjectShapeKind  kind = ObjectShapeKind::Rectangle;
+    double           radius = 0.0;
+    bool             radiusPercent = true;   // true = fraction of min(w, h)
+};
+
+// addObject(index: N, x: …, y: …, width: …, height: …,
+//           [, text: "…"] [, shape: N | rectangle | round | rounded]
+//           [, color: N] [, textColor: N] [, transparent: 0.25] [, degree: 15] [, radius: 24px])
 // An object of the score, like a shape on a PowerPoint slide. It belongs to the
 // screen, not to a window: no `window` argument is needed. Its geometry lives in
 // absolute screen coordinates, and the windows listed by showObject are only
@@ -308,6 +347,14 @@ struct WindowBinding {
 // window client rectangle captured at t=0 (a fixed viewport, not a parent).
 // Objects are painted in ascending index order, so a bigger index covers a
 // smaller one.
+//
+// Style: `shape` fills the object box (a reference to addShape, or an inline
+// kind); `color` references addColor and paints the fill (or, on a text-only
+// object, the label); `textColor` references addColor for the label alone.
+// `transparent` is 0..1 (0 opaque, 1 invisible) and multiplies the colour's own
+// alpha; `degree` rotates fill and label clockwise around the box centre. Text
+// is optional when a shape is present, so a pure shape is valid. A filled object
+// defaults its label to near-white; textColor overrides that.
 struct ChartObject {
     int          index = 0;     // 0..65535, unique within the whole chart
     int          window = -1;   // optional default viewport; -1 = all stage windows
@@ -329,6 +376,20 @@ struct ChartObject {
     bool         freeSpace = true;
     CoordSystem  space{};
     std::wstring text;
+
+    // Style. `colorIndex` -1 = the default near-white label colour. `shapeIndex`
+    // -1 with `shapeKind != None` means an inline shape keyword; otherwise the
+    // kind/radius come from the referenced addShape (with an optional per-object
+    // `radius` override). `transparent` 0..1, `degree` clockwise.
+    int              colorIndex = -1;
+    int              textColorIndex = -1;   // -1 = default (see painter rules)
+    int              shapeIndex = -1;
+    ObjectShapeKind  shapeKind = ObjectShapeKind::None;
+    double           shapeRadius = 0.0;
+    bool             shapeRadiusPercent = true;
+    bool             hasShapeRadius = false;   // radius was written on the object
+    double           transparent = 0.0;
+    double           degree = 0.0;
 };
 
 // showObject(t1, t2, object: N [, window: W | (A, B, …)]) is declared next to
@@ -347,6 +408,8 @@ struct Chart {
     std::vector<Group> groups;       // operation groups mentioned by =[group:N]
     std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
     std::vector<ChartWindow> windows;   // addWindow declarations, in file order
+    std::vector<ChartColor> colors;     // addColor declarations, in file order
+    std::vector<ChartShape> shapes;     // addShape declarations, in file order
     std::vector<ChartObject> objects;   // addObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
 
@@ -360,6 +423,8 @@ struct Chart {
     const Group* FindGroup(int number) const;   // nullptr when the group is unused
     size_t WindowCount() const;
     const ChartWindow* FindWindow(int index) const;   // nullptr when undeclared
+    const ChartColor* FindColor(int index) const;     // nullptr when undeclared
+    const ChartShape* FindShape(int index) const;     // nullptr when undeclared
     const ChartObject* FindObject(int index) const;   // nullptr when undeclared
     const WindowBinding* FindBinding(int index) const;   // nullptr when unbound
     // Every window index the chart can touch, sorted: declarations, bindings and
@@ -410,6 +475,21 @@ struct DrawnObject {
     // client box); 1 = absolute screen pixels already resolved at this instant.
     int          space = 0;
     std::wstring text;
+    // Resolved style: the colour is already mixed with the object's own
+    // `transparent`, so the painter only needs the final alpha. `shapeKind`
+    // None means "text only" (legacy objects); otherwise the box is filled.
+    int              shapeKind = 0;   // ObjectShapeKind
+    double           shapeRadius = 0.0;
+    bool             shapeRadiusPercent = true;
+    int              colorR = 232;
+    int              colorG = 235;
+    int              colorB = 246;
+    double           colorA = 1.0;
+    int              textR = 232;
+    int              textG = 235;
+    int              textB = 246;
+    double           textA = 1.0;
+    double           degree = 0.0;
 };
 
 // Geometry of one object on the master timeline, in declaration units. The box

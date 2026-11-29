@@ -404,7 +404,13 @@ addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题
 | `window` | 否 | 可选的老式“默认取景窗”。省略时对象不绑窗口，默认在每个舞台窗里都出现；写了就必须先 `addWindow` 声明 |
 | `x` / `y` 或 `position: (x, y)` | 是 | 对象的左上角；默认屏幕坐标，`space: view` 时是显示窗口客户区坐标 |
 | `width` / `height` 或 `size: (w, h)` | 是 | 对象框大小，必须大于 0 |
-| `text` | 是 | 要画的文字，建议加双引号；引号里的 `#`、`//`、逗号不会被当成注释或分隔 |
+| `text` | 否 | 要画的文字，建议加双引号；引号里的 `#`、`//`、逗号不会被当成注释或分隔。没有 `shape` 时必填 |
+| `shape` | 否 | 填充对象框：`addShape` 的编号，或直接写 `rectangle` / `round` / `rounded`；纯形状对象可以不带 `text` |
+| `color` | 否 | `addColor` 的编号，填充色；没有 `shape` 时它同时是文字颜色 |
+| `textColor` | 否 | `addColor` 的编号，单独指定文字颜色；有填充时默认近白色，避免和底色糊在一起 |
+| `transparent` | 否 | 0~1，`0` 不透明、`1` 全透明；会再乘上颜色自身的 alpha。`opacity` 是它的反义别名 |
+| `degree` | 否 | 旋转角度（度），正值为顺时针，绕对象框中心旋转填充和文字 |
+| `radius` | 否 | 覆盖 `shape` 的圆角半径；裸数字按 CoordUnits（px 谱是像素，percent 谱是比例），`px` 绝对像素，`pt` 是短边比例。只对 `rounded` 有效 |
 | `space` | 否 | `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版，需要 `window`）；和 `<transform:(…)>` 二选一 |
 
 几个约定：
@@ -413,9 +419,53 @@ addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题
 * `space: view` 回到旧的「挂在窗口上」行为：按正在显示它的窗口客户区排版，`percent` 按客户区宽高算；窗口移动、缩放会带着文字走，同一个对象在大窗和小窗里各按自己的比例摆。`object-demo.txt` / `object-show.txt` 用这个模式。
 * `space: view` 下四个几何字段可以各自带单位，例如 `position: (32px, 0.1pt), size: (480px, 0.12pt)`：`px` 是客户区像素，`pt` 是客户区比例。它的参数动画必须沿用该字段的单位，不能从 `pt` 插值到 `px`；屏幕坐标对象则允许 `px/pt` 混写，解析时统一折成屏幕坐标。
 * 跨窗口渲染：默认屏幕坐标下，`showObject` 列出的每个窗口只是**取景框**，各自裁出屏幕几何里落在自己客户区的那一块。对象比窗口大时，不同窗口会看到同一长句的不同片段；窗口移动不会带着对象走，只有对象自己动才会动。示例 `charts\window\object-cross-window.txt`。
-* 文字在对象框里居中、单行；太长会先缩字号、再省略。
+* 文字在对象框里居中、单行；太长会先缩字号、再省略。有 `shape` 时形状先铺底、文字后画。
 * **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，落在它身上的对象会被安静忽略（和空窗口一个待遇）。
 * **不写 `showObject` 的对象默认出现在每个舞台窗里**；如果 `addObject` 里写了 `window`，就只待在那个默认取景窗。`window` 只影响默认可见性，不改变屏幕坐标。
+
+### 5.4.1 样式资源：`addColor(...)` 与 `addShape(...)`
+
+颜色和形状都先声明成资源，`addObject` 只写编号；这样多个对象能共用一套样式，后面加渐变色、圆角之外的形状参数也不用改对象语法。完整示例 `charts\window\object-style.txt`。
+
+```
+addColor(index: 0, value: "#38BDF8")
+addColor(index: 1, rgb: (255, 150, 60), alpha: 0.75)
+addShape(index: 0, type: rounded, radius: 36px)
+addShape(index: 1, type: round)
+
+addObject(index: 0, position: (0.04pt, 0.08pt), size: (0.46pt, 0.30pt),
+          window: 0, space: view, shape: 0, color: 0, text: "圆角矩形")
+addObject(index: 1, position: (0.52pt, 0.08pt), size: (0.43pt, 0.30pt),
+          window: 0, space: view, shape: 1, color: 1,
+          transparent: 0.35, degree: 20, text: "椭圆")
+```
+
+`addColor` 的参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `index` | 颜色编号，全谱唯一（0~65535） |
+| `value` / `hex` | `"#RRGGBB"`、`"#AARRGGBB"`（alpha 在前）、`rgb(r,g,b)`、`rgba(r,g,b,a)` 或常见颜色名（red / white / black / blue / …） |
+| `rgb` / `rgba` | `(r, g, b)` 或 `(r, g, b, a)`，分量 0~255；第 4 个分量 `0~1` 按比例、`2~255` 按字节 |
+| `r` / `g` / `b` | 分开写 0~255 的分量，三个必须一起给 |
+| `alpha` | 0~1，覆盖颜色自带的 alpha；`opacity` 是别名（语义相同） |
+
+`addShape` 的参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `index` | 形状编号，全谱唯一（0~65535） |
+| `type` | `rectangle`（矩形）、`round`（框内接椭圆）、`rounded`（圆角矩形） |
+| `radius` | 圆角半径；裸数字按 CoordUnits（px 谱为像素，percent 谱为短边比例），`px` 为绝对像素，`pt` 为短边比例。只对 `rounded` 有效 |
+
+说明：
+
+* `shape` 也可以不建资源，直接写关键字 `shape: round`；需要精确圆角时再建 `addShape`。
+* `transparent` 是“透明度”，`0` 不透明、`1` 完全看不见；和颜色的 alpha 相乘。例如颜色 alpha 0.8、对象 `transparent: 0.25`，最终 alpha 是 0.6。
+* `degree` 正值为顺时针；形状和文字一起转，旋转中心是对象框中心。旋转后的内容仍受显示窗口裁剪。
+* 形状只有填充，没有描边；`round` 是把整个框的内接椭圆填满，不是圆角矩形。
+* 目前样式是静态的：`animateParameter` 仍只驱动 x / y / width / height；颜色、透明度、角度暂不支持参数动画。
+
 
 窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
 
@@ -749,7 +799,10 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `addWindow` 的 `anchor` 写了不认识的名字 / 比例对越界 | 报错，列出可用锚点 |
 | `addWindow` 带 `=[group:N]` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
 | `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
-| `addObject` 写了 `window` 但没声明 / `text` 为空 / 宽高越界 | 报错 |
+| `addObject` 写了 `window` 但没声明 / 既没有 `text` 也没有 `shape` / 宽高越界 | 报错 |
+| `addObject` 的 `shape` / `color` / `textColor` 指向没声明的资源 | 报错 |
+| `addColor` / `addShape` 的 `index` 重复、颜色格式不认识、`radius` 给错形状 | 报错 |
+| `addColor` / `addShape` 挂计时器 / 窗口 / 组标记 | 报错 |
 | `addObject` 的 `space` 不是 `screen` / `view`，或 `space: view` 和 `<transform:(…)>` / `<reference=N>` 同时写 | 报错 |
 | `showObject` 指向没声明的对象 | 报错，带行号 |
 | `showObject` 的 `window` 列表为空 / 编号没声明 | 报错 |
@@ -832,6 +885,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * 每行 1 个 32 位整数的 `flags` + 4 个 64 位浮点数的 `x` / `y` / `w` / `h`，`flags` 的位表示这一行到底有没有位置 / 尺寸（`1` 位置、`2` 尺寸、`4` 仅 x、`8` 仅 y）；中心与宽高保留亚像素，右边缘固定时不会因取整来回跳；
 * 采样时取“最近的一行”，并对**同一个 flag** 的两行做线性插值，所以 4 ms 的表在 60 fps 下不会顿；
 * 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题 / 匹配方式 / 是否自行生成，再跟它的采样行表；v7 的采样行是浮点，v3~v6 的整数行仍可读；
+* v8 在窗口表之后增加了颜色表（编号 + RGBA）和形状表（编号 + 类型 + 半径），对象行再增加颜色编号 / 文字颜色编号 / 形状类型 / 半径 / 透明度 / 角度；旧 v3~v7 文件按缺省样式读入，仍可播放；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
 体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 35 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 211 KB（3 个窗口 × 2000 行，浮点采样行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。

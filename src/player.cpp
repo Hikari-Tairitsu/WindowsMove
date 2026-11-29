@@ -1,4 +1,4 @@
-#ifndef _WIN32_WINNT
+﻿#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
 
@@ -12,8 +12,21 @@
 #include <iterator>
 #include <utility>
 
+#include <gdiplus.h>
+
 namespace wmove {
 namespace {
+
+namespace gdip = Gdiplus;
+
+bool EnsureGdiplus() {
+    static const bool ready = [] {
+        gdip::GdiplusStartupInput input;
+        ULONG_PTR token = 0;
+        return gdip::GdiplusStartup(&token, &input, nullptr) == gdip::Ok;
+    }();
+    return ready;
+}
 
 constexpr double kMinSpeed = 0.1;
 constexpr double kMaxSpeed = 10.0;
@@ -74,6 +87,9 @@ void FillVGradient(HDC dc, const RECT& rc, COLORREF top, COLORREF bottom) {
 }
 
 void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
+    if (!EnsureGdiplus()) {
+        return;
+    }
     const int w = rc.right - rc.left;
     const int hgt = rc.bottom - rc.top;
     // Objects in an explicit coordinate system are already in screen pixels;
@@ -82,61 +98,126 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
     if (content.hwnd != nullptr) {
         ClientToScreen(content.hwnd, &origin);
     }
-    SetBkMode(dc, TRANSPARENT);
+
+    gdip::Graphics graphics(dc);
+    graphics.SetSmoothingMode(gdip::SmoothingModeAntiAlias);
+    graphics.SetTextRenderingHint(gdip::TextRenderingHintAntiAlias);
+    graphics.SetPixelOffsetMode(gdip::PixelOffsetModeHalf);
+    graphics.SetClip(gdip::Rect(0, 0, w, hgt));
+
     for (const DrawnObject& o : content.objects) {
         const auto axis = [&](double v, int span, bool percent) {
-            return static_cast<int>(std::lround(percent ? v * span : v));
+            return static_cast<double>(percent ? v * span : v);
         };
-        int left = 0;
-        int top = 0;
-        int bw = 0;
-        int bh = 0;
+        double left = 0.0;
+        double top = 0.0;
+        double bw = 0.0;
+        double bh = 0.0;
         if (o.space == 1) {
-            left = rc.left + static_cast<int>(std::lround(o.x)) - origin.x;
-            top = rc.top + static_cast<int>(std::lround(o.y)) - origin.y;
-            bw = static_cast<int>(std::lround(o.width));
-            bh = static_cast<int>(std::lround(o.height));
+            left = static_cast<double>(rc.left) + o.x - origin.x;
+            top = static_cast<double>(rc.top) + o.y - origin.y;
+            bw = o.width;
+            bh = o.height;
         } else {
-            left = rc.left + axis(o.x, w, o.xPercent);
-            top = rc.top + axis(o.y, hgt, o.yPercent);
+            left = static_cast<double>(rc.left) + axis(o.x, w, o.xPercent);
+            top = static_cast<double>(rc.top) + axis(o.y, hgt, o.yPercent);
             bw = axis(o.width, w, o.wPercent);
             bh = axis(o.height, hgt, o.hPercent);
         }
-        if (bw <= 1 || bh <= 2) {
+        if (bw <= 1.0 || bh <= 1.0) {
             continue;
         }
-        RECT box{left, top, left + bw, top + bh};
-
-        int size = std::clamp(static_cast<int>(bh * 0.72), 8, 400);
-        const int ppi = GetDeviceCaps(dc, LOGPIXELSY);
-        HFONT font = CreateFontW(-MulDiv(size, ppi, 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
-                                 FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
-                                 L"Segoe UI");
-        HGDIOBJ oldFont = SelectObject(dc, font);
-
-        // Keep the label inside its box: shrink when the run is too wide.
-        SIZE glyph{};
-        GetTextExtentPoint32W(dc, o.text.c_str(), static_cast<int>(o.text.size()), &glyph);
-        if (glyph.cx > bw && glyph.cx > 0) {
-            const int smaller = std::max(6, static_cast<int>(size * 0.95 * bw / glyph.cx));
-            SelectObject(dc, oldFont);
-            DeleteObject(font);
-            size = smaller;
-            font = CreateFontW(-MulDiv(size, ppi, 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE,
-                               FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                               CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
-                               L"Segoe UI");
-            SelectObject(dc, font);
+        if (o.colorA <= 0.0001) {
+            continue;
         }
 
-        SetTextColor(dc, RGB(232, 235, 246));
-        DrawTextW(dc, o.text.c_str(), -1, &box,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        const int alpha = static_cast<int>(std::lround(std::clamp(o.colorA, 0.0, 1.0) * 255.0));
+        const gdip::Color color(static_cast<BYTE>(alpha), static_cast<BYTE>(o.colorR),
+                                static_cast<BYTE>(o.colorG), static_cast<BYTE>(o.colorB));
+        const gdip::SolidBrush brush(color);
+        const int textAlpha =
+            static_cast<int>(std::lround(std::clamp(o.textA, 0.0, 1.0) * 255.0));
+        const gdip::SolidBrush textBrush(gdip::Color(static_cast<BYTE>(textAlpha),
+                                                     static_cast<BYTE>(o.textR),
+                                                     static_cast<BYTE>(o.textG),
+                                                     static_cast<BYTE>(o.textB)));
+        const gdip::RectF box(static_cast<float>(left), static_cast<float>(top),
+                              static_cast<float>(bw), static_cast<float>(bh));
 
-        SelectObject(dc, oldFont);
-        DeleteObject(font);
+        const gdip::GraphicsState state = graphics.Save();
+        if (std::fabs(o.degree) > 0.0001) {
+            const float cx = static_cast<float>(left + bw * 0.5);
+            const float cy = static_cast<float>(top + bh * 0.5);
+            graphics.TranslateTransform(cx, cy);
+            graphics.RotateTransform(static_cast<float>(o.degree));
+            graphics.TranslateTransform(-cx, -cy);
+        }
+
+        switch (static_cast<ObjectShapeKind>(o.shapeKind)) {
+        case ObjectShapeKind::Rectangle:
+            graphics.FillRectangle(&brush, box);
+            break;
+        case ObjectShapeKind::Round:
+            graphics.FillEllipse(&brush, box);
+            break;
+        case ObjectShapeKind::Rounded: {
+            const float shorter = static_cast<float>(std::min(bw, bh));
+            float radius = o.shapeRadiusPercent
+                              ? static_cast<float>(o.shapeRadius) * shorter
+                              : static_cast<float>(o.shapeRadius);
+            radius = std::clamp<float>(radius, 0.0f, shorter * 0.5f);
+            if (radius <= 0.5f) {
+                graphics.FillRectangle(&brush, box);
+            } else {
+                const float d = radius * 2.0f;
+                gdip::GraphicsPath path;
+                path.AddArc(box.X, box.Y, d, d, 180.0f, 90.0f);
+                path.AddArc(box.X + box.Width - d, box.Y, d, d, 270.0f, 90.0f);
+                path.AddArc(box.X + box.Width - d, box.Y + box.Height - d, d, d, 0.0f, 90.0f);
+                path.AddArc(box.X, box.Y + box.Height - d, d, d, 90.0f, 90.0f);
+                if (path.GetLastStatus() == gdip::Ok) {
+                    path.CloseFigure();
+                    graphics.FillPath(&brush, &path);
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+
+        if (!o.text.empty()) {
+            gdip::FontFamily family(L"Segoe UI");
+            int size = std::clamp(static_cast<int>(bh * 0.72), 8, 400);
+            gdip::StringFormat format;
+            format.SetAlignment(gdip::StringAlignmentCenter);
+            format.SetLineAlignment(gdip::StringAlignmentCenter);
+            format.SetFormatFlags(gdip::StringFormatFlagsNoWrap);
+            format.SetTrimming(gdip::StringTrimmingEllipsisCharacter);
+
+            {
+                gdip::Font probe(&family, static_cast<float>(size), gdip::FontStyleRegular,
+                                 gdip::UnitPixel);
+                gdip::StringFormat measureFormat;
+                measureFormat.SetFormatFlags(gdip::StringFormatFlagsNoWrap);
+                gdip::RectF measured;
+                graphics.MeasureString(o.text.c_str(), -1, &probe,
+                                       gdip::PointF(0.0f, 0.0f), &measureFormat, &measured);
+                if (measured.Width > box.Width && measured.Width > 0.0f && size > 6) {
+                    size = std::max(6, static_cast<int>(size * 0.96f * box.Width /
+                                                        measured.Width));
+                }
+            }
+            gdip::Font font(&family, static_cast<float>(size), gdip::FontStyleRegular,
+                            gdip::UnitPixel);
+            if (textAlpha > 0) {
+                graphics.DrawString(o.text.c_str(), -1, &font, box, &format, &textBrush);
+            }
+        }
+
+        graphics.Restore(state);
     }
+    graphics.Flush();
 }
 
 void RenderStageBackground(HDC dc, int w, int hgt, COLORREF accent) {
@@ -541,7 +622,13 @@ bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObjec
         const DrawnObject& q = b[i];
         if (p.index != q.index || p.xPercent != q.xPercent || p.yPercent != q.yPercent ||
             p.wPercent != q.wPercent || p.hPercent != q.hPercent || p.space != q.space ||
-            p.text != q.text || !close(p.x, q.x) || !close(p.y, q.y) ||
+            p.text != q.text || p.shapeKind != q.shapeKind ||
+            p.shapeRadiusPercent != q.shapeRadiusPercent ||
+            p.colorR != q.colorR || p.colorG != q.colorG || p.colorB != q.colorB ||
+            p.textR != q.textR || p.textG != q.textG || p.textB != q.textB ||
+            !close(p.shapeRadius, q.shapeRadius) || !close(p.colorA, q.colorA) ||
+            !close(p.textA, q.textA) || !close(p.degree, q.degree) ||
+            !close(p.x, q.x) || !close(p.y, q.y) ||
             !close(p.width, q.width) || !close(p.height, q.height)) {
             return false;
         }

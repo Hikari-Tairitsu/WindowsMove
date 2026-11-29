@@ -50,6 +50,26 @@ struct CompiledObjectSample {
     double h = 0.0;
 };
 
+// A reusable colour of the score (see ChartColor). The object table stores only
+// the index, so a later gradient extension can grow this row into stops without
+// changing every object.
+struct CompiledColor {
+    int index = 0;
+    int r = 255;
+    int g = 255;
+    int b = 255;
+    int a = 255;
+};
+
+// A reusable shape (see ChartShape). Radius is kept symbolic because it may be
+// a fraction of the object box; the painter resolves it per object.
+struct CompiledShape {
+    int index = 0;
+    int kind = 1;              // ObjectShapeKind
+    double radius = 0.0;
+    bool radiusPercent = true;
+};
+
 // A display object of the score (see ChartObject). It belongs to the chart, not
 // to a window: `window` is just where it is shown by default. `samples` is empty
 // for a static object and otherwise has one row per stepMs plus the exact end.
@@ -69,6 +89,15 @@ struct CompiledObject {
     double       width = 0.0;
     double       height = 0.0;
     std::wstring text;
+    // Style: -1 = default. `shapeKind` is resolved from addShape or an inline
+    // keyword at compile time, with the object's optional radius override.
+    int          color = -1;       // index into CompiledChart::colors
+    int          textColor = -1;    // -1 = derive from color / default
+    int          shapeKind = 0;    // ObjectShapeKind; 0 = no fill
+    double       shapeRadius = 0.0;
+    bool         shapeRadiusPercent = true;
+    double       transparent = 0.0;
+    double       degree = 0.0;
     std::vector<CompiledShow> shows;
     std::vector<CompiledObjectSample> samples;
 };
@@ -98,6 +127,8 @@ struct CompiledChart {
     int shows = 0;
     std::wstring targetTitle;
     std::vector<CompiledWindow> windows;
+    std::vector<CompiledColor> colors;
+    std::vector<CompiledShape> shapes;
     std::vector<CompiledObject> objectTable;            // ascending index
     std::vector<std::vector<CompiledSample>> samples;   // one row per window
 

@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 7;
+constexpr uint32_t kVersion = 8;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -115,6 +115,24 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
     out.objects = static_cast<int>(chart.ObjectCount());
     out.targetTitle = chart.targetTitle;
 
+    for (const ChartColor& c : chart.colors) {
+        CompiledColor cc;
+        cc.index = c.index;
+        cc.r = c.r;
+        cc.g = c.g;
+        cc.b = c.b;
+        cc.a = c.a;
+        out.colors.push_back(cc);
+    }
+    for (const ChartShape& s : chart.shapes) {
+        CompiledShape cs;
+        cs.index = s.index;
+        cs.kind = static_cast<int>(s.kind);
+        cs.radius = s.radius;
+        cs.radiusPercent = s.radiusPercent;
+        out.shapes.push_back(cs);
+    }
+
     const std::vector<int> needed = chart.NeededWindows();
     for (int idx : needed) {
         CompiledWindow w;
@@ -218,6 +236,13 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         co.width = o->width;
         co.height = o->height;
         co.text = o->text;
+        co.color = o->colorIndex;
+        co.textColor = o->textColorIndex;
+        co.shapeKind = static_cast<int>(o->shapeKind);
+        co.shapeRadius = o->shapeRadius;
+        co.shapeRadiusPercent = o->shapeRadiusPercent;
+        co.transparent = o->transparent;
+        co.degree = o->degree;
 
         bool animated = false;
         for (const Clock& c : chart.clocks) {
@@ -331,6 +356,24 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         }
     }
 
+    // Reusable colour / shape tables (v8). Objects below only store their index
+    // or resolved kind, so gradients can later grow the colour row in place.
+    PutU32(out, static_cast<uint32_t>(chart.colors.size()));
+    for (const CompiledColor& c : chart.colors) {
+        PutI32(out, c.index);
+        PutI32(out, c.r);
+        PutI32(out, c.g);
+        PutI32(out, c.b);
+        PutI32(out, c.a);
+    }
+    PutU32(out, static_cast<uint32_t>(chart.shapes.size()));
+    for (const CompiledShape& s : chart.shapes) {
+        PutI32(out, s.index);
+        PutI32(out, s.kind);
+        PutF64(out, s.radius);
+        PutI32(out, s.radiusPercent ? 1 : 0);
+    }
+
     // Global object table: base geometry, show spans and animation rows.
     PutU32(out, static_cast<uint32_t>(chart.objectTable.size()));
     for (const CompiledObject& o : chart.objectTable) {
@@ -339,6 +382,13 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutI32(out, (o.xPercent ? 1 : 0) | (o.yPercent ? 2 : 0) |
                         (o.wPercent ? 4 : 0) | (o.hPercent ? 8 : 0));
         PutI32(out, o.space);
+        PutI32(out, o.color);
+        PutI32(out, o.textColor);
+        PutI32(out, o.shapeKind);
+        PutF64(out, o.shapeRadius);
+        PutI32(out, o.shapeRadiusPercent ? 1 : 0);
+        PutF64(out, o.transparent);
+        PutF64(out, o.degree);
         PutF64(out, o.x);
         PutF64(out, o.y);
         PutF64(out, o.width);
@@ -538,6 +588,44 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         c.samples.push_back(std::move(row));
     }
 
+    if (version >= 8) {
+        uint32_t colorCount = 0;
+        if (!Reader(in, pos, colorCount) || colorCount > 4096) {
+            error = L"编译文件的颜色表损坏";
+            return false;
+        }
+        for (uint32_t i = 0; i < colorCount; ++i) {
+            CompiledColor color;
+            if (!ReaderI32(in, pos, color.index) || !ReaderI32(in, pos, color.r) ||
+                !ReaderI32(in, pos, color.g) || !ReaderI32(in, pos, color.b) ||
+                !ReaderI32(in, pos, color.a)) {
+                error = L"编译文件的颜色表损坏";
+                return false;
+            }
+            color.r = std::clamp(color.r, 0, 255);
+            color.g = std::clamp(color.g, 0, 255);
+            color.b = std::clamp(color.b, 0, 255);
+            color.a = std::clamp(color.a, 0, 255);
+            c.colors.push_back(color);
+        }
+        uint32_t shapeCount = 0;
+        if (!Reader(in, pos, shapeCount) || shapeCount > 4096) {
+            error = L"编译文件的形状表损坏";
+            return false;
+        }
+        for (uint32_t i = 0; i < shapeCount; ++i) {
+            CompiledShape shape;
+            int32_t percent = 0;
+            if (!ReaderI32(in, pos, shape.index) || !ReaderI32(in, pos, shape.kind) ||
+                !ReaderF64(in, pos, shape.radius) || !ReaderI32(in, pos, percent)) {
+                error = L"编译文件的形状表损坏";
+                return false;
+            }
+            shape.radiusPercent = percent != 0;
+            c.shapes.push_back(shape);
+        }
+    }
+
     if (version >= 4) {
         uint32_t count2 = 0;
         if (!Reader(in, pos, count2) || count2 > 4096) {
@@ -557,6 +645,18 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             if (version >= 5 && !ReaderI32(in, pos, space)) {
                 error = L"编译文件的对象表损坏";
                 return false;
+            }
+            if (version >= 8) {
+                int32_t radiusPercent = 0;
+                if (!ReaderI32(in, pos, o.color) || !ReaderI32(in, pos, o.textColor) ||
+                    !ReaderI32(in, pos, o.shapeKind) ||
+                    !ReaderF64(in, pos, o.shapeRadius) ||
+                    !ReaderI32(in, pos, radiusPercent) ||
+                    !ReaderF64(in, pos, o.transparent) || !ReaderF64(in, pos, o.degree)) {
+                    error = L"编译文件的对象表损坏";
+                    return false;
+                }
+                o.shapeRadiusPercent = radiusPercent != 0;
             }
             if (!ReaderF64(in, pos, o.x) || !ReaderF64(in, pos, o.y) ||
                 !ReaderF64(in, pos, o.width) || !ReaderF64(in, pos, o.height) ||
@@ -728,6 +828,14 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
                                           int windowIndex) {
     std::vector<DrawnObject> out;
     const double step = chart.stepMs > 0.05 ? chart.stepMs : 4.0;
+    const auto findColor = [&](int index) -> const CompiledColor* {
+        for (const CompiledColor& c : chart.colors) {
+            if (c.index == index) {
+                return &c;
+            }
+        }
+        return nullptr;
+    };
     for (const CompiledObject& o : chart.objectTable) {
         bool visible = false;
         if (o.shows.empty()) {
@@ -794,6 +902,37 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
         d.hPercent = o.hPercent;
         d.space = o.space;
         d.text = o.text;
+        d.shapeKind = o.shapeKind;
+        d.shapeRadius = o.shapeRadius;
+        d.shapeRadiusPercent = o.shapeRadiusPercent;
+        d.degree = o.degree;
+        double alpha = 1.0;
+        if (const CompiledColor* c = findColor(o.color)) {
+            d.colorR = c->r;
+            d.colorG = c->g;
+            d.colorB = c->b;
+            alpha = static_cast<double>(c->a) / 255.0;
+        }
+        d.colorA = alpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
+
+        // Text: an explicit textColor wins. Otherwise a filled object keeps the
+        // default near-white label so it stays readable on its own fill; a
+        // text-only object uses `color` exactly as the old colour would.
+        double textAlpha = 1.0;
+        if (const CompiledColor* tc = findColor(o.textColor)) {
+            d.textR = tc->r;
+            d.textG = tc->g;
+            d.textB = tc->b;
+            textAlpha = static_cast<double>(tc->a) / 255.0;
+        } else if (o.shapeKind == 0 && o.color >= 0) {
+            if (const CompiledColor* base = findColor(o.color)) {
+                d.textR = base->r;
+                d.textG = base->g;
+                d.textB = base->b;
+                textAlpha = static_cast<double>(base->a) / 255.0;
+            }
+        }
+        d.textA = textAlpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
         out.push_back(std::move(d));
     }
     std::stable_sort(out.begin(), out.end(),

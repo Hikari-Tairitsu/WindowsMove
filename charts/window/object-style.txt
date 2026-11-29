@@ -1,0 +1,36 @@
+# addObject 的样式：shape / color / transparent / degree
+# 颜色与形状都是可复用资源，后面的 object 只写编号。
+# 这里用 space:view，让四个对象按窗口客户区比例排版，缩放窗口也不会跑出画面。
+Target:WindowsMove
+Units:ms
+CoordUnits:px
+Duration:6000
+
+addWindow(index: 0, x: 220, y: 260, width: 1450, height: 760, layer: 0)
+bindWindow(index: 0, target: self)
+
+# 颜色：十六进制 / rgb / 名称都可以；alpha 是颜色自身的透明度。
+addColor(index: 0, value: "#38BDF8")
+addColor(index: 1, rgb: (255, 150, 60), alpha: 0.75)
+addColor(index: 2, value: "white")
+addColor(index: 3, value: "#0B1220")
+
+# 形状：rectangle / round / rounded；rounded 可以给圆角半径。
+addShape(index: 0, type: rounded, radius: 36px)
+addShape(index: 1, type: round)
+addShape(index: 2, type: rectangle)
+
+# object 的 shape 可以写 addShape 的编号，也可以直接写关键字。
+# 有填充时文字默认近白色；白底矩形用 textColor 换成深色。
+addObject(index: 0, window: 0, space: view,
+          position: (0.04pt, 0.08pt), size: (0.46pt, 0.30pt),
+          shape: 0, color: 0, text: "圆角矩形")
+addObject(index: 1, window: 0, space: view,
+          position: (0.52pt, 0.08pt), size: (0.43pt, 0.30pt),
+          shape: 1, color: 1, transparent: 0.35, text: "椭圆 · 35% 透明")
+addObject(index: 2, window: 0, space: view,
+          position: (0.10pt, 0.46pt), size: (0.48pt, 0.28pt),
+          shape: 2, color: 2, textColor: 3, degree: -12, text: "旋转 -12°")
+addObject(index: 3, window: 0, space: view,
+          position: (0.64pt, 0.46pt), size: (0.20pt, 0.26pt),
+          shape: rectangle, color: 0, degree: 90)

@@ -246,6 +246,165 @@ bool ParseLiteral(const std::wstring& text, NumberLiteral& out) {
     return true;
 }
 
+// Colour literals: "#RRGGBB" / "#AARRGGBB", "rgb(r,g,b)" / "rgba(r,g,b,a)", or
+// one of a few common names. A quoted value is accepted because the score lexer
+// treats an unquoted '#' as a comment start.
+bool HexDigit(wchar_t c, int& value) {
+    if (c >= L'0' && c <= L'9') {
+        value = static_cast<int>(c - L'0');
+        return true;
+    }
+    if (c >= L'a' && c <= L'f') {
+        value = static_cast<int>(c - L'a') + 10;
+        return true;
+    }
+    if (c >= L'A' && c <= L'F') {
+        value = static_cast<int>(c - L'A') + 10;
+        return true;
+    }
+    return false;
+}
+
+bool ParseColorText(const std::wstring& text, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
+    std::wstring t = text;
+    Trim(t);
+    if (t.size() >= 2 && t.front() == L'"' && t.back() == L'"') {
+        t = t.substr(1, t.size() - 2);
+    }
+    Trim(t);
+    const std::wstring low = Lower(t);
+
+    struct Named { const wchar_t* name; int r; int g; int b; int a; };
+    static const Named kNamed[] = {
+        { L"black", 0, 0, 0, 255 },       { L"white", 255, 255, 255, 255 },
+        { L"red", 255, 64, 64, 255 },     { L"green", 64, 200, 120, 255 },
+        { L"blue", 64, 128, 255, 255 },   { L"cyan", 80, 220, 230, 255 },
+        { L"magenta", 230, 90, 210, 255 },{ L"yellow", 245, 220, 90, 255 },
+        { L"orange", 255, 150, 60, 255 }, { L"purple", 160, 110, 235, 255 },
+        { L"pink", 255, 130, 170, 255 },  { L"gray", 140, 145, 155, 255 },
+        { L"grey", 140, 145, 155, 255 },  { L"transparent", 0, 0, 0, 0 },
+    };
+    for (const Named& n : kNamed) {
+        if (low == n.name) {
+            r = static_cast<uint8_t>(n.r);
+            g = static_cast<uint8_t>(n.g);
+            b = static_cast<uint8_t>(n.b);
+            a = static_cast<uint8_t>(n.a);
+            return true;
+        }
+    }
+
+    if (low.compare(0, 3, L"rgb") == 0 && low.find(L'(') != std::wstring::npos &&
+        low.back() == L')') {
+        const size_t open = low.find(L'(');
+        const std::wstring inner = low.substr(open + 1, low.size() - open - 2);
+        std::vector<std::wstring> parts = SplitArgs(inner);
+        if (parts.size() == 3 || parts.size() == 4) {
+            double v[4] = {0.0, 0.0, 0.0, 255.0};
+            for (size_t i = 0; i < parts.size(); ++i) {
+                if (!ParseNumber(parts[i], v[i])) {
+                    return false;
+                }
+            }
+            for (int i = 0; i < 3; ++i) {
+                if (v[i] < -0.0 || v[i] > 255.0) {
+                    return false;
+                }
+            }
+            if (parts.size() == 4 && v[3] < 0.0) {
+                return false;
+            }
+            if (parts.size() == 4 && v[3] > 1.0 && v[3] <= 255.0) {
+                v[3] = v[3];   // already 0..255
+            } else if (parts.size() == 4) {
+                v[3] = v[3] * 255.0;
+            }
+            r = static_cast<uint8_t>(std::lround(v[0]));
+            g = static_cast<uint8_t>(std::lround(v[1]));
+            b = static_cast<uint8_t>(std::lround(v[2]));
+            a = static_cast<uint8_t>(std::lround(std::clamp(v[3], 0.0, 255.0)));
+            return true;
+        }
+        return false;
+    }
+
+    if (low.size() >= 2 && low[0] == L'0' && low[1] == L'x') {
+        t = t.substr(2);
+    } else if (!t.empty() && t[0] == L'#') {
+        t = t.substr(1);
+    } else {
+        return false;
+    }
+    if (t.size() != 6 && t.size() != 8) {
+        return false;
+    }
+    int digits[8] = {0};
+    for (size_t i = 0; i < t.size(); ++i) {
+        if (!HexDigit(t[i], digits[i])) {
+            return false;
+        }
+    }
+    if (t.size() == 8) {
+        // #AARRGGBB, matching Windows' COLORREF-style ordering of alpha first.
+        a = static_cast<uint8_t>((digits[0] << 4) | digits[1]);
+        r = static_cast<uint8_t>((digits[2] << 4) | digits[3]);
+        g = static_cast<uint8_t>((digits[4] << 4) | digits[5]);
+        b = static_cast<uint8_t>((digits[6] << 4) | digits[7]);
+    } else {
+        a = 255;
+        r = static_cast<uint8_t>((digits[0] << 4) | digits[1]);
+        g = static_cast<uint8_t>((digits[2] << 4) | digits[3]);
+        b = static_cast<uint8_t>((digits[4] << 4) | digits[5]);
+    }
+    return true;
+}
+
+bool ParseShapeKind(const std::wstring& text, ObjectShapeKind& kind) {
+    const std::wstring v = Lower(text);
+    if (v == L"rectangle" || v == L"rect" || v == L"square" || v == L"box") {
+        kind = ObjectShapeKind::Rectangle;
+        return true;
+    }
+    if (v == L"round" || v == L"circle" || v == L"ellipse" || v == L"oval") {
+        kind = ObjectShapeKind::Round;
+        return true;
+    }
+    if (v == L"rounded" || v == L"roundrect" || v == L"round_rectangle" ||
+        v == L"rounded_rectangle" || v == L"round-rect") {
+        kind = ObjectShapeKind::Rounded;
+        return true;
+    }
+    return false;
+}
+
+// Shape radius: bare / chart-unit numbers follow CoordUnits (fraction in
+// percent charts, pixels otherwise); `px` is absolute; `pt` and `%` are a
+// fraction of the shorter object side.
+bool ParseShapeRadius(const std::wstring& text, bool chartPercent, double& value,
+                      bool& percent) {
+    NumberLiteral lit;
+    if (!ParseLiteral(text, lit)) {
+        return false;
+    }
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        value = lit.value;
+        percent = chartPercent;
+        return true;
+    case InlineUnit::Pixels:
+        value = lit.value;
+        percent = false;
+        return true;
+    case InlineUnit::Percent:
+        value = lit.value;
+        percent = true;
+        return true;
+    default:
+        return false;
+    }
+}
+
+
 // Window reference anchor, as a fraction of the window box. `center` (default)
 // is (0.5, 0.5); `top-left` is (0, 0); a pair `(0.25, 0.75)` is accepted too.
 bool ParseAnchor(const std::wstring& text, double& ax, double& ay) {
@@ -1272,6 +1431,24 @@ const ChartObject* Chart::FindObject(int index) const {
     for (const ChartObject& o : objects) {
         if (o.index == index) {
             return &o;
+        }
+    }
+    return nullptr;
+}
+
+const ChartColor* Chart::FindColor(int index) const {
+    for (const ChartColor& c : colors) {
+        if (c.index == index) {
+            return &c;
+        }
+    }
+    return nullptr;
+}
+
+const ChartShape* Chart::FindShape(int index) const {
+    for (const ChartShape& s : shapes) {
+        if (s.index == index) {
+            return &s;
         }
     }
     return nullptr;
@@ -2431,7 +2608,269 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.windows.push_back(win);
     }
 
-    // addObject: a text object drawn inside one chart window's client area.
+    // addColor / addShape: reusable style resources, declared before the objects
+    // that refer to them. Keeping them as tables (instead of inline values) is
+    // what lets one colour or corner style be shared, and leaves room for
+    // gradients / extra shape parameters later.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addcolor" && fn != L"add_color" && fn != L"color") {
+            if (fn != L"addshape" && fn != L"add_shape" && fn != L"shape") {
+                continue;
+            }
+        }
+        if (fn == L"addcolor" || fn == L"add_color" || fn == L"color") {
+            if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
+                error = AtLine(call.line, L"addColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+                return false;
+            }
+            if (call.reference >= 0 || call.hasTransform) {
+                error = AtLine(call.line, L"addColor 是声明，不接受 <reference> / <transform>");
+                return false;
+            }
+            ChartColor color;
+            color.line = call.line;
+            bool hasIndex = false;
+            bool hasValue = false;
+            bool hasRgb = false;
+            bool hasComponents = false;
+            int componentMask = 0;
+            bool hasAlpha = false;
+            int rr = 255;
+            int gg = 255;
+            int bb = 255;
+            double alpha = 255.0;
+
+            auto Byte = [&](const std::wstring& text, int& out) -> bool {
+                int v = 0;
+                if (!ParseInteger(text, v) || v < 0 || v > 255) {
+                    return false;
+                }
+                out = v;
+                return true;
+            };
+            auto Triple = [&](const std::wstring& text, int& r, int& g, int& b,
+                              double* a) -> bool {
+                std::wstring t = text;
+                Trim(t);
+                if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
+                    return false;
+                }
+                std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+                if (parts.size() != 3 && parts.size() != 4) {
+                    return false;
+                }
+                if (!Byte(parts[0], r) || !Byte(parts[1], g) || !Byte(parts[2], b)) {
+                    return false;
+                }
+                if (a != nullptr && parts.size() == 4) {
+                    if (!ParseNumber(parts[3], *a)) {
+                        return false;
+                    }
+                    *a = (*a <= 1.0) ? (*a * 255.0) : *a;
+                    if (*a < 0.0 || *a > 255.0) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            for (const std::wstring& arg : SplitArgs(call.args)) {
+                if (arg.empty()) {
+                    continue;
+                }
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    error = AtLine(call.line, L"addColor 的参数要写成 name: value，例如 "
+                                                  L"addColor(index: 0, value: \"#1E90FF\")");
+                    return false;
+                }
+                if (name == L"index" || name == L"id" || name == L"n") {
+                    if (!ParseInteger(value, color.index) || color.index < 0 || color.index > 65535) {
+                        error = AtLine(call.line, L"addColor 的 index 要是 0 到 65535 的整数");
+                        return false;
+                    }
+                    hasIndex = true;
+                } else if (name == L"value" || name == L"hex" || name == L"color" ||
+                           name == L"fill") {
+                    if (hasValue) {
+                        error = AtLine(call.line, L"addColor 的 value / hex 只能写一个");
+                        return false;
+                    }
+                    if (!ParseColorText(value, color.r, color.g, color.b, color.a)) {
+                        error = AtLine(call.line,
+                                       L"addColor 的颜色要写成 \"#RRGGBB\" / \"#AARRGGBB\"、"
+                                       L"rgb(r,g,b)、rgba(r,g,b,a) 或常见颜色名");
+                        return false;
+                    }
+                    hasValue = true;
+                } else if (name == L"rgb" || name == L"rgba") {
+                    if (hasRgb) {
+                        error = AtLine(call.line, L"addColor 的 rgb / rgba 只能写一个");
+                        return false;
+                    }
+                    double a = 255.0;
+                    if (!Triple(value, rr, gg, bb, &a)) {
+                        error = AtLine(call.line, L"addColor 的 rgb 要写成 (r, g, b)，rgba 要写成 (r, g, b, a)");
+                        return false;
+                    }
+                    if (!hasAlpha && name == L"rgba") {
+                        alpha = a;
+                    }
+                    hasRgb = true;
+                } else if (name == L"r" || name == L"red") {
+                    if (!Byte(value, rr)) {
+                        error = AtLine(call.line, L"addColor 的 r 要是 0 到 255 的整数");
+                        return false;
+                    }
+                    hasComponents = true;
+                    componentMask |= 1;
+                } else if (name == L"g" || name == L"green") {
+                    if (!Byte(value, gg)) {
+                        error = AtLine(call.line, L"addColor 的 g 要是 0 到 255 的整数");
+                        return false;
+                    }
+                    hasComponents = true;
+                    componentMask |= 2;
+                } else if (name == L"b" || name == L"blue") {
+                    if (!Byte(value, bb)) {
+                        error = AtLine(call.line, L"addColor 的 b 要是 0 到 255 的整数");
+                        return false;
+                    }
+                    hasComponents = true;
+                    componentMask |= 4;
+                } else if (name == L"alpha" || name == L"a" || name == L"opacity") {
+                    double v = 0.0;
+                    if (!ParseNumber(value, v) || v < 0.0 || v > 1.0) {
+                        error = AtLine(call.line, L"addColor 的 alpha 要是 0 到 1（0 全透明，1 不透明）");
+                        return false;
+                    }
+                    alpha = (name == L"opacity" || name == L"a") ? v * 255.0 : v * 255.0;
+                    hasAlpha = true;
+                } else {
+                    error = AtLine(call.line, L"addColor 不支持参数 “" + name +
+                                                  L"”（可用 index / value / rgb / rgba / "
+                                                  L"r / g / b / alpha）");
+                    return false;
+                }
+            }
+            if (!hasIndex) {
+                error = AtLine(call.line, L"addColor 必须指定 index");
+                return false;
+            }
+            if (hasValue && hasRgb) {
+                error = AtLine(call.line, L"addColor 的 value 和 rgb 只能二选一");
+                return false;
+            }
+            if (hasValue && hasComponents) {
+                error = AtLine(call.line, L"addColor 的 value 和 r/g/b 只能二选一");
+                return false;
+            }
+            if (hasRgb && hasComponents) {
+                error = AtLine(call.line, L"addColor 的 rgb 和 r/g/b 只能二选一");
+                return false;
+            }
+            if (hasComponents && componentMask != 7) {
+                error = AtLine(call.line, L"addColor 的 r、g、b 要三个一起写");
+                return false;
+            }
+            if (!hasValue && !hasRgb && !hasComponents) {
+                error = AtLine(call.line, L"addColor 必须指定颜色（value / hex、rgb / rgba 或 r/g/b）");
+                return false;
+            }
+            if (hasRgb || hasComponents) {
+                color.r = static_cast<uint8_t>(rr);
+                color.g = static_cast<uint8_t>(gg);
+                color.b = static_cast<uint8_t>(bb);
+                color.a = static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0, 255.0)));
+            } else if (hasAlpha) {
+                color.a = static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0, 255.0)));
+            }
+            if (const ChartColor* existing = chart.FindColor(color.index)) {
+                error = AtLine(call.line, L"addColor 的 index " + std::to_wstring(color.index) +
+                                              L" 和第 " + std::to_wstring(existing->line) +
+                                              L" 行重复了");
+                return false;
+            }
+            chart.colors.push_back(color);
+            continue;
+        }
+
+        if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
+            error = AtLine(call.line, L"addShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            return false;
+        }
+        if (call.reference >= 0 || call.hasTransform) {
+            error = AtLine(call.line, L"addShape 是声明，不接受 <reference> / <transform>");
+            return false;
+        }
+        ChartShape shape;
+        shape.line = call.line;
+        bool hasIndex = false;
+        bool hasType = false;
+        bool hasRadius = false;
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addShape 的参数要写成 name: value，例如 "
+                                              L"addShape(index: 0, type: round)");
+                return false;
+            }
+            if (name == L"index" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, shape.index) || shape.index < 0 || shape.index > 65535) {
+                    error = AtLine(call.line, L"addShape 的 index 要是 0 到 65535 的整数");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"type" || name == L"kind" || name == L"shape") {
+                if (!ParseShapeKind(value, shape.kind)) {
+                    error = AtLine(call.line, L"addShape 的 type 要写成 rectangle / round / rounded");
+                    return false;
+                }
+                hasType = true;
+            } else if (name == L"radius" || name == L"corner" || name == L"round") {
+                if (!ParseShapeRadius(value, chartPercent, shape.radius, shape.radiusPercent)) {
+                    error = AtLine(call.line, L"addShape 的 radius 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                if (shape.radius < 0.0) {
+                    error = AtLine(call.line, L"addShape 的 radius 不能是负数");
+                    return false;
+                }
+                hasRadius = true;
+            } else {
+                error = AtLine(call.line, L"addShape 不支持参数 “" + name +
+                                              L"”（可用 index / type / radius）");
+                return false;
+            }
+        }
+        if (!hasIndex) {
+            error = AtLine(call.line, L"addShape 必须指定 index");
+            return false;
+        }
+        if (!hasType) {
+            error = AtLine(call.line, L"addShape 必须指定 type（rectangle / round / rounded）");
+            return false;
+        }
+        if (shape.kind != ObjectShapeKind::Rounded && hasRadius) {
+            error = AtLine(call.line, L"addShape 的 radius 只对 rounded 有效");
+            return false;
+        }
+        if (const ChartShape* existing = chart.FindShape(shape.index)) {
+            error = AtLine(call.line, L"addShape 的 index " + std::to_wstring(shape.index) +
+                                          L" 和第 " + std::to_wstring(existing->line) +
+                                          L" 行重复了");
+            return false;
+        }
+        chart.shapes.push_back(shape);
+    }
+
+    // addObject: a text / shape object drawn inside one chart window's client area.
     // Only the declaration is stored for now; the player paints it on the stage.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
@@ -2465,6 +2904,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         bool hasText = false;
         bool hasSpace = false;
         bool spaceView = false;
+        bool hasShapeParam = false;
+        bool hasRadiusParam = false;
 
         auto PairLiteral = [&](const std::wstring& text, NumberLiteral& a,
                                NumberLiteral& b) -> bool {
@@ -2547,6 +2988,66 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     obj.text = obj.text.substr(1, obj.text.size() - 2);
                 }
                 hasText = true;
+            } else if (name == L"shape" || name == L"fill") {
+                if (hasShapeParam) {
+                    error = AtLine(call.line, L"addObject 的 shape 只能写一个");
+                    return false;
+                }
+                int shapeIndex = -1;
+                if (ParseInteger(value, shapeIndex)) {
+                    if (shapeIndex < 0 || shapeIndex > 65535) {
+                        error = AtLine(call.line, L"addObject 的 shape 索引要是 0 到 65535 的整数");
+                        return false;
+                    }
+                    obj.shapeIndex = shapeIndex;
+                } else if (!ParseShapeKind(value, obj.shapeKind)) {
+                    error = AtLine(call.line, L"addObject 的 shape 要写成 addShape 的编号，"
+                                                  L"或 rectangle / round / rounded");
+                    return false;
+                }
+                hasShapeParam = true;
+            } else if (name == L"radius" || name == L"corner") {
+                if (!ParseShapeRadius(value, chartPercent, obj.shapeRadius,
+                                      obj.shapeRadiusPercent)) {
+                    error = AtLine(call.line, L"addObject 的 radius 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                if (obj.shapeRadius < 0.0) {
+                    error = AtLine(call.line, L"addObject 的 radius 不能是负数");
+                    return false;
+                }
+                obj.hasShapeRadius = true;
+                hasRadiusParam = true;
+            } else if (name == L"color" || name == L"colour") {
+                if (!ParseInteger(value, obj.colorIndex) || obj.colorIndex < 0 ||
+                    obj.colorIndex > 65535) {
+                    error = AtLine(call.line, L"addObject 的 color 要是 addColor 的编号（0 到 65535）");
+                    return false;
+                }
+            } else if (name == L"textcolor" || name == L"text_color" || name == L"labelcolor" ||
+                       name == L"label_color" || name == L"fontcolor") {
+                if (!ParseInteger(value, obj.textColorIndex) || obj.textColorIndex < 0 ||
+                    obj.textColorIndex > 65535) {
+                    error = AtLine(call.line, L"addObject 的 textColor 要是 addColor 的编号（0 到 65535）");
+                    return false;
+                }
+            } else if (name == L"transparent" || name == L"transparency" || name == L"opacity") {
+                double v = 0.0;
+                if (!ParseNumber(value, v) || v < 0.0 || v > 1.0) {
+                    error = AtLine(call.line, L"addObject 的 transparent 要是 0 到 1（0 不透明，1 全透明）");
+                    return false;
+                }
+                obj.transparent = (name == L"opacity") ? (1.0 - v) : v;
+            } else if (name == L"degree" || name == L"angle" || name == L"rotate" ||
+                       name == L"rotation") {
+                if (!ParseNumber(value, obj.degree)) {
+                    error = AtLine(call.line, L"addObject 的 degree 不是数字（单位是度，顺时针为正）");
+                    return false;
+                }
+                if (std::fabs(obj.degree) > 100000.0) {
+                    error = AtLine(call.line, L"addObject 的 degree 超出允许范围");
+                    return false;
+                }
             } else if (name == L"space" || name == L"frame" || name == L"coord") {
                 const std::wstring mode = Lower(value);
                 if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
@@ -2564,7 +3065,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else {
                 error = AtLine(call.line, L"addObject 不支持参数 “" + name +
                                               L"”（可用 index / window / x / y / position / "
-                                              L"width / height / size / text / space）");
+                                              L"width / height / size / text / space / shape / "
+                                              L"color / textColor / transparent / degree / radius）");
                 return false;
             }
         }
@@ -2581,8 +3083,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(call.line, L"addObject 必须指定尺寸（width / height 或 size: (w, h)）");
             return false;
         }
-        if (!hasText || obj.text.empty()) {
-            error = AtLine(call.line, L"addObject 必须指定 text");
+        if (!hasText && !hasShapeParam) {
+            error = AtLine(call.line, L"addObject 至少要有一个 text 或 shape");
+            return false;
+        }
+        if (hasRadiusParam && !hasShapeParam) {
+            error = AtLine(call.line, L"addObject 的 radius 只对 shape 有效");
             return false;
         }
         if (spaceView && obj.window < 0) {
@@ -2718,6 +3224,47 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         }
         chart.objects.push_back(std::move(obj));
+    }
+
+    // Colours and shapes may be declared after their first use, so resolve the
+    // references once the whole file has been read.
+    for (ChartObject& obj : chart.objects) {
+        if (obj.colorIndex >= 0 && chart.FindColor(obj.colorIndex) == nullptr) {
+            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) + L" 的 color " +
+                                        std::to_wstring(obj.colorIndex) +
+                                        L" 还没有用 addColor 声明");
+            return false;
+        }
+        if (obj.textColorIndex >= 0 && chart.FindColor(obj.textColorIndex) == nullptr) {
+            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                        L" 的 textColor " +
+                                        std::to_wstring(obj.textColorIndex) +
+                                        L" 还没有用 addColor 声明");
+            return false;
+        }
+        if (obj.shapeIndex >= 0) {
+            const ChartShape* shape = chart.FindShape(obj.shapeIndex);
+            if (shape == nullptr) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 shape " +
+                                            std::to_wstring(obj.shapeIndex) +
+                                            L" 还没有用 addShape 声明");
+                return false;
+            }
+            obj.shapeKind = shape->kind;
+            if (!obj.hasShapeRadius) {
+                obj.shapeRadius = shape->radius;
+                obj.shapeRadiusPercent = shape->radiusPercent;
+            }
+        }
+        if (obj.shapeKind == ObjectShapeKind::None) {
+            obj.shapeRadius = 0.0;
+            obj.shapeRadiusPercent = true;
+        } else if (obj.hasShapeRadius && obj.shapeKind != ObjectShapeKind::Rounded) {
+            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                        L" 的 radius 只对 rounded 形状有效");
+            return false;
+        }
     }
 
     // bindWindow: ties a declared window to a real top-level window by its title.
@@ -4299,6 +4846,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
             target->params.push_back(seg);
+        } else if (fn == L"addcolor" || fn == L"add_color" || fn == L"color" ||
+                   fn == L"addshape" || fn == L"add_shape" || fn == L"shape") {
+            // Declarations were parsed in their own pass; nothing timed here.
+            continue;
         } else {
             error = AtLine(call.line, L"不认识的函数 “" + call.name + L"”");
             return false;
@@ -5509,6 +6060,34 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
             d.hPercent = g.hPercent;
         }
         d.text = o.text;
+        d.shapeKind = static_cast<int>(o.shapeKind);
+        d.shapeRadius = o.shapeRadius;
+        d.shapeRadiusPercent = o.shapeRadiusPercent;
+        d.degree = o.degree;
+        double alpha = 1.0;
+        if (const ChartColor* c = chart.FindColor(o.colorIndex)) {
+            d.colorR = c->r;
+            d.colorG = c->g;
+            d.colorB = c->b;
+            alpha = static_cast<double>(c->a) / 255.0;
+        }
+        d.colorA = alpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
+
+        double textAlpha = 1.0;
+        if (const ChartColor* tc = chart.FindColor(o.textColorIndex)) {
+            d.textR = tc->r;
+            d.textG = tc->g;
+            d.textB = tc->b;
+            textAlpha = static_cast<double>(tc->a) / 255.0;
+        } else if (o.shapeKind == ObjectShapeKind::None && o.colorIndex >= 0) {
+            if (const ChartColor* base = chart.FindColor(o.colorIndex)) {
+                d.textR = base->r;
+                d.textG = base->g;
+                d.textB = base->b;
+                textAlpha = static_cast<double>(base->a) / 255.0;
+            }
+        }
+        d.textA = textAlpha * (1.0 - std::clamp(o.transparent, 0.0, 1.0));
         out.push_back(std::move(d));
     }
     std::sort(out.begin(), out.end(),

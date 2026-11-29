@@ -220,9 +220,10 @@ int RunApp(HINSTANCE instance, const std::wstring& chartFile) {
 
 void PrintChartSummary(const wmove::Chart& chart) {
     printf("params  : %zu   moves: %zu   sizes: %zu   objects: %zu   shows: %zu   "
-           "pairs: %zu   clocks: %zu\n",
+           "pairs: %zu   clocks: %zu   colors: %zu   shapes: %zu\n",
            chart.ParamAnimCount(), chart.MoveCount(), chart.SizeCount(), chart.ObjectCount(),
-           chart.ShowCount(), chart.transforms.size(), chart.clocks.size());
+           chart.ShowCount(), chart.transforms.size(), chart.clocks.size(),
+           chart.colors.size(), chart.shapes.size());
     if (!chart.groups.empty()) {
         printf("groups  :");
         for (const wmove::Group& g : chart.groups) {
@@ -355,8 +356,10 @@ int RunCheckCompiled(const std::wstring& file) {
     printf("\n");
     printf("duration: %.2f s   step: %.2f ms   loop: %s   windows: %zu\n", c.durationMs / 1000.0,
            c.stepMs, c.loop ? "on" : "off", c.windows.size());
-    printf("segments: moves %d   sizes %d   clocks %d   params %d   objects %d   shows %d\n",
-           c.moves, c.sizes, c.clocks, c.params, c.objects, c.shows);
+    printf("segments: moves %d   sizes %d   clocks %d   params %d   objects %d   shows %d   "
+           "colors %zu   shapes %zu\n",
+           c.moves, c.sizes, c.clocks, c.params, c.objects, c.shows, c.colors.size(),
+           c.shapes.size());
     for (const wmove::CompiledWindow& w : c.windows) {
         printf("  #%d layer %.2f", w.index, w.layer);
         if (w.hasRect) {
@@ -434,6 +437,16 @@ int RunDiff(const std::wstring& file) {
                     d = std::fmax(d, std::fabs(a[k].y - b[k].y));
                     d = std::fmax(d, std::fabs(a[k].width - b[k].width));
                     d = std::fmax(d, std::fabs(a[k].height - b[k].height));
+                    if (a[k].shapeKind != b[k].shapeKind || a[k].degree != b[k].degree ||
+                        a[k].shapeRadius != b[k].shapeRadius ||
+                        a[k].shapeRadiusPercent != b[k].shapeRadiusPercent ||
+                        a[k].colorR != b[k].colorR || a[k].colorG != b[k].colorG ||
+                        a[k].colorB != b[k].colorB || std::fabs(a[k].colorA - b[k].colorA) > 1e-9 ||
+                        a[k].textR != b[k].textR || a[k].textG != b[k].textG ||
+                        a[k].textB != b[k].textB || std::fabs(a[k].textA - b[k].textA) > 1e-9) {
+                        d = 1000000.0;
+                        break;
+                    }
                 }
                 if (d > worstObj) {
                     worstObj = d;
@@ -1001,6 +1014,126 @@ int RunSelfTest() {
                     printf("[OK] addObject: position/size/text parsed and compiled (%zu object)\n",
                            oc.objects.size());
                 }
+            }
+        }
+
+        // 13c2) object style: reusable colours / shapes, opacity and rotation.
+        {
+            const wchar_t* styleChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"addColor(index: 0, value: \"#3366CC\")\n"
+                L"addColor(index: 1, rgb: (255, 0, 0), alpha: 0.5)\n"
+                L"addColor(index: 2, r: 10, g: 20, b: 30, alpha: 0.75)\n"
+                L"addShape(index: 0, type: rounded, radius: 0.1)\n"
+                L"addObject(index: 0, position: (0.1, 0.1), size: (0.8, 0.3), "
+                L"shape: 0, color: 0, textColor: 1, transparent: 0.25, degree: 30, radius: 0.2)\n"
+                L"addObject(index: 1, position: (0.1, 0.6), size: (0.8, 0.3), "
+                L"shape: round, color: 1, text: \"ellipse\")\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
+            wmove::Chart style;
+            std::wstring err;
+            if (!wmove::ParseChartText(styleChart, style, err)) {
+                printf("[FAIL] object style: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::CompiledChart cc = wmove::CompileChart(style);
+                const bool tables = cc.colors.size() == 3 && cc.shapes.size() == 1 &&
+                                    cc.colors[0].r == 0x33 && cc.colors[0].g == 0x66 &&
+                                    cc.colors[0].b == 0xCC && cc.colors[1].a == 128 &&
+                                    cc.colors[2].r == 10 && cc.colors[2].g == 20 &&
+                                    cc.colors[2].b == 30 && cc.colors[2].a == 191 &&
+                                    cc.shapes[0].kind == static_cast<int>(
+                                                            wmove::ObjectShapeKind::Rounded);
+                const bool fields = cc.objectTable.size() == 2 &&
+                                    cc.objectTable[0].color == 0 &&
+                                    cc.objectTable[0].textColor == 1 &&
+                                    cc.objectTable[0].shapeKind == static_cast<int>(
+                                                                    wmove::ObjectShapeKind::Rounded) &&
+                                    cc.objectTable[0].shapeRadiusPercent &&
+                                    std::fabs(cc.objectTable[0].shapeRadius - 0.2) < 1e-9 &&
+                                    std::fabs(cc.objectTable[0].transparent - 0.25) < 1e-9 &&
+                                    std::fabs(cc.objectTable[0].degree - 30.0) < 1e-9 &&
+                                    cc.objectTable[1].shapeKind == static_cast<int>(
+                                                                    wmove::ObjectShapeKind::Round);
+                const wmove::DrawnObject a = wmove::ObjectsForWindow(cc, 0.0, 0)[0];
+                const bool drawn = a.shapeKind == static_cast<int>(
+                                                       wmove::ObjectShapeKind::Rounded) &&
+                                   a.colorR == 0x33 && a.colorG == 0x66 && a.colorB == 0xCC &&
+                                   std::fabs(a.colorA - 0.75) < 0.01 &&
+                                   a.textR == 255 && std::fabs(a.textA - 0.375) < 0.01 &&
+                                   std::fabs(a.degree - 30.0) < 1e-9;
+                if (!tables || !fields || !drawn) {
+                    printf("[FAIL] object style: tables=%d fields=%d drawn=%d\n", tables ? 1 : 0,
+                           fields ? 1 : 0, drawn ? 1 : 0);
+                    ++failures;
+                } else {
+                    printf("[OK] object style: color/shape tables, opacity & rotation compiled\n");
+                }
+
+                wchar_t tempDir[MAX_PATH] = L"";
+                bool roundtrip = false;
+                if (GetTempPathW(MAX_PATH, tempDir) > 0) {
+                    std::wstring path = std::wstring(tempDir) + L"wmove-object-style-selftest.wmb";
+                    std::wstring fileErr;
+                    if (wmove::SaveCompiled(cc, path, fileErr)) {
+                        wmove::CompiledChart loaded;
+                        if (wmove::LoadCompiled(path, loaded, fileErr)) {
+                            roundtrip = loaded.colors.size() == 3 && loaded.shapes.size() == 1 &&
+                                        loaded.colors[2].r == 10 && loaded.colors[2].a == 191 &&
+                                        loaded.objectTable.size() == 2 &&
+                                        loaded.objectTable[0].color == 0 &&
+                                        loaded.objectTable[0].textColor == 1 &&
+                                        std::fabs(loaded.objectTable[0].shapeRadius - 0.2) < 1e-9 &&
+                                        std::fabs(loaded.objectTable[0].degree - 30.0) < 1e-9 &&
+                                        std::fabs(loaded.objectTable[0].transparent - 0.25) < 1e-9;
+                        }
+                    }
+                    DeleteFileW(path.c_str());
+                }
+                if (!roundtrip) {
+                    printf("[FAIL] object style: v8 save/load roundtrip lost style fields\n");
+                    ++failures;
+                } else {
+                    printf("[OK] object style: v8 save/load roundtrip keeps style fields\n");
+                }
+            }
+
+            const wchar_t* badRadius =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"addObject(index: 0, position: (0.1, 0.1), size: (0.8, 0.3), "
+                L"shape: round, radius: 0.1, text: \"x\")\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
+            wmove::Chart bad;
+            std::wstring badErr;
+            const bool rejected = !wmove::ParseChartText(badRadius, bad, badErr) &&
+                                  badErr.find(L"radius") != std::wstring::npos;
+            if (!rejected) {
+                printf("[FAIL] object style: radius on non-rounded shape was accepted\n");
+                ++failures;
+            } else {
+                printf("[OK] object style: radius rejected for non-rounded shape\n");
+            }
+
+            const wchar_t* badColor =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"addColor(index: 0, r: 10)\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
+            const bool colorRejected =
+                !wmove::ParseChartText(badColor, bad, badErr) &&
+                badErr.find(L"r、g、b") != std::wstring::npos;
+            if (!colorRejected) {
+                printf("[FAIL] object style: incomplete addColor components were accepted\n");
+                ++failures;
+            } else {
+                printf("[OK] object style: addColor requires r/g/b together\n");
             }
         }
 
