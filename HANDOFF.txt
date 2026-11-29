@@ -1347,3 +1347,71 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   SYNTAX.md 10.2 改为浮点行、v7 与 v3~v6 兼容，体积数字更新；SYNTAX.pdf 重出 25 页。
 * 提交：4960846（翻译层精确值 + wmb v7 + 撤 settle + 文档）。此前的 8f235d6
   是被本提交取代的渲染层方案。
+
+
+[2026-11-29] 对象样式：addColor / addShape / transparent / degree（wmb v8）
+* 需求：给 addObject 补 shape、transparent、color、degree；颜色做成资源对象，
+  为后续渐变色留扩展位；圆 / 矩形等统一视为带特殊属性的 shape。
+* 资源层：
+  - 新增 addColor(index, value|hex|rgb|rgba|r/g/b, alpha)，生成 ChartColor
+    { index, line, r, g, b, a }，存 chart.colors；index 全谱唯一 0~65535。
+    value 支持 "#RRGGBB" / "#AARRGGBB"（alpha 在前）、常见颜色名、rgb()、
+    rgba()（第 4 分量 0~1 按比例，2~255 按字节）；r/g/b 必须三个一起写。
+  - 新增 addShape(index, type, radius)，生成 ChartShape
+    { index, line, kind, radius, radiusPercent }，存 chart.shapes。
+    type：rectangle/rect/square/box、round/circle/ellipse/oval、
+    rounded/roundrect/round_rectangle 等；radius 只对 rounded 有效。
+  - radius 裸数字按 CoordUnits（px 谱像素、percent 谱短边比例）；px 绝对像素，
+    pt / % 短边比例；对象级 radius 覆盖 addShape 半径，且只对 rounded 有效。
+* addObject：
+  - shape 可写 addShape 编号，也可直接写 rectangle / round / rounded 关键字；
+  - color 是填充色；没有 shape 时同时作为文字颜色；
+  - 新增 textColor 单独指定文字色；有填充时文字默认近白 RGB(232,235,246)，
+    否则彩色底上同色文字不可见（实机截图确认过）；
+  - transparent 0~1（0 不透明、1 全透明），最终 alpha = 颜色 alpha × (1-transparent)；
+    opacity 是反义别名（opacity = 1 - transparent）；
+  - degree 正值为顺时针，绕对象框中心旋转填充和文字；别名 angle/rotate/rotation；
+  - text 改为可选：只要同时有 shape 即可；纯形状对象合法，既无 text 又无 shape 报错。
+* 编译层 wmb v8：
+  - CompiledChart 增加 colors / shapes；CompiledObject 增加 color、textColor、
+    shapeKind、shapeRadius、shapeRadiusPercent、transparent、degree。
+  - 文件在窗口表之后写颜色表（index + 5 个 i32）和形状表
+    （index/kind i32、radius f64、percent i32），再写对象表；对象行在 space 后
+    依次写 color/textColor/shapeKind（i32）、shapeRadius（f64）、
+    radiusPercent（i32）、transparent/degree（f64），再是原有 x/y/w/h/text/shows/samples。
+  - LoadCompiled 仅 version>=8 读新表/新字段；v3~v7 仍按旧布局读，样式取默认值。
+* 播放器 player.cpp：
+  - 引入 GDI+（build.bat 链接 gdiplus.lib，EnsureGdiplus 静态启动）。
+  - DrawStageObjects 改为 GDI+：抗锯齿、SetClip(0,0,w,h)；Rectangle 用
+    FillRectangle，Round 用 FillEllipse，Rounded 用 GraphicsPath 四段 AddArc
+    （半径 clamp 到短边一半）；SolidBrush 的 alpha 用 colorA。
+  - 旋转：Translate(cx,cy) -> Rotate(degree) -> Translate(-cx,-cy)，形状和文字一起转。
+  - 文字用 Segoe UI、UnitPixel、居中/单行/省略；先无裁剪 MeasureString(PointF(0,0))
+    量宽，再按框宽收缩字号，最后 DrawString。
+  - DrawnObject 增加 shapeKind/shapeRadius/shapeRadiusPercent/colorR/G/B/A/
+    textR/G/B/A/degree；ObjectsForWindow 的 chart 与 compiled 两条路径都解析样式。
+  - SameObjects 比较新增样式字段，静态样式变化也会触发重绘。
+* 测试与验证：
+  - --selftest 新增 13c2：addColor 十六进制 + rgb/alpha + r/g/b 分量、
+    addShape rounded radius、纯形状对象无 text、textColor、transparent 0.25、
+    degree 30、对象 radius 覆盖；另测“radius 用在非 rounded 上被拒”、
+    “r/g/b 缺一个被拒”、v8 SaveCompiled/LoadCompiled 样式字段往返。
+    PASS 0 failure。
+  - charts 递归 --check：26 个 txt，0 失败。
+  - object-style.txt --diff 1501 samples：位置/尺寸 0.00、objects 0.0000；
+    --diff 现在同时比较 shapeKind/degree/radius/color/textColor，不只几何。
+  - object-style.txt --compile -> v8 wmb 约 53.6 KB，--check 显示 colors 4 shapes 3。
+  - 旧 v6/v7 wmb（sweep-reveal-v7.wmb、sweep-reveal.wmb）--check 仍通过。
+  - 实机截图 object-style-stage4.png 验证圆角矩形、椭圆、透明叠加、白色矩形
+    degree:-12、文字随形状旋转、纯形状对象。
+* 文档：
+  - SYNTAX.md 5.4 参数表新增 shape/color/textColor/transparent/degree/radius，
+    text 改为“无 shape 时必填”；新增 5.4.1 资源说明与完整示例；
+    10.2 补 v8 颜色表/形状表/对象字段；报错表补对应错误；SYNTAX.pdf 重出 27 页。
+  - README 功能行补 addColor/addShape；charts/README.md 新增 object-style.txt。
+* 已知边界：
+  - 样式目前静态；animateParameter 仍只支持 x/y/width/height，
+    颜色、透明度、角度还没有参数动画。
+  - 渐变尚未实现，仅保留“颜色资源 + 对象引用”的扩展位。
+  - 文字默认近白是有填充时的约定；纯文字对象仍用 color 作为文字色。
+* 提交并推送：da0e63d（4003233..da0e63d main -> main）。
