@@ -1282,3 +1282,17 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
   animateParameter 对窗口自身的坐标锚定；如果用户要 anchor 也改变动作曲线点
   或缩放锚点，需要下一轮扩展（多窗口共享一条曲线时还要按窗口分别换算）。
 * 提交并推送：e8f227d（8944516..e8f227d main -> main）。
+
+[2026-11-29] 示例：窗口扫掠 + 右边固定向左展开
+* 新增 charts\window\sweep-reveal.txt（6 s，单舞台窗）：
+  - 对象固定在屏幕 (400,300) 900x400，不写 window/space:view；
+  - 窗口初始 260x400，中心 (230,500)，0~2500ms 中心走到 1210，右边缘
+    从 360 扫到 1340，掠过整个对象；
+  - 2500~3000ms 停在对象右边缘；3000~5000ms 右边缘固定 1340，宽度
+    260->960，中心 1210->860，左边缘 1080->380，向左展开到整对象；
+  - 5000~6000ms 保持全可见。
+* 验证：--check 2 moves / 1 size / 1 object / 1 show，初始 260x400 at
+  (100,300)，时长 6.00 s；--diff 1501 samples，位置/尺寸/对象 0.00；
+  charts 递归 --check 0 失败。
+* charts/README.md 的 window 表新增 sweep-reveal.txt 一行。
+* 提交并推送：c13ff88（b714966..c13ff88 main -> main）。
