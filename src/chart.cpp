@@ -246,6 +246,68 @@ bool ParseLiteral(const std::wstring& text, NumberLiteral& out) {
     return true;
 }
 
+// Window reference anchor, as a fraction of the window box. `center` (default)
+// is (0.5, 0.5); `top-left` is (0, 0); a pair `(0.25, 0.75)` is accepted too.
+bool ParseAnchor(const std::wstring& text, double& ax, double& ay) {
+    std::wstring t = text;
+    Trim(t);
+    const std::wstring low = Lower(t);
+    if (low == L"center" || low == L"centre" || low == L"middle") {
+        ax = 0.5;
+        ay = 0.5;
+        return true;
+    }
+    if (low == L"top-left" || low == L"topleft" || low == L"left-top" ||
+        low == L"lefttop") {
+        ax = 0.0;
+        ay = 0.0;
+        return true;
+    }
+    if (low == L"top-right" || low == L"topright" || low == L"right-top" ||
+        low == L"righttop") {
+        ax = 1.0;
+        ay = 0.0;
+        return true;
+    }
+    if (low == L"bottom-left" || low == L"bottomleft" || low == L"left-bottom" ||
+        low == L"leftbottom") {
+        ax = 0.0;
+        ay = 1.0;
+        return true;
+    }
+    if (low == L"bottom-right" || low == L"bottomright" || low == L"right-bottom" ||
+        low == L"rightbottom") {
+        ax = 1.0;
+        ay = 1.0;
+        return true;
+    }
+    if (low == L"top") { ax = 0.5; ay = 0.0; return true; }
+    if (low == L"bottom") { ax = 0.5; ay = 1.0; return true; }
+    if (low == L"left") { ax = 0.0; ay = 0.5; return true; }
+    if (low == L"right") { ax = 1.0; ay = 0.5; return true; }
+
+    if (t.size() >= 2 && t.front() == L'(' && t.back() == L')') {
+        const std::vector<std::wstring> pair = SplitArgs(t.substr(1, t.size() - 2));
+        if (pair.size() != 2) {
+            return false;
+        }
+        NumberLiteral lx;
+        NumberLiteral ly;
+        if (!ParseLiteral(pair[0], lx) || !ParseLiteral(pair[1], ly)) {
+            return false;
+        }
+        // A pair is a fraction, not a coordinate: 0..1 only, no px/pt suffix.
+        if (lx.unit == InlineUnit::Chart && ly.unit == InlineUnit::Chart &&
+            lx.value >= 0.0 && lx.value <= 1.0 &&
+            ly.value >= 0.0 && ly.value <= 1.0) {
+            ax = lx.value;
+            ay = ly.value;
+            return true;
+        }
+    }
+    return false;
+}
+
 // Inline time value -> the chart's own time unit (the caller still multiplies by
 // timeScale). `bt` needs a BPM; ms / s / m convert directly.
 bool LiteralToChartTime(const NumberLiteral& lit, double timeScale, double bpm,
@@ -436,6 +498,10 @@ bool ParseCoordSystem(const std::wstring& text, CoordSystem& out) {
         return false;
     }
     if (kind == L"window" || kind == L"win" || kind == L"w") {
+        if (number == -1) {
+            out = CoordSystem{};   // window(-1) == screen, origin top-left
+            return true;
+        }
         if (number < 0 || number > 255) {
             return false;
         }
@@ -556,10 +622,19 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             }
             mark.windows = numbers;
         } else if (name == L"reference" || name == L"ref") {
+            std::wstring v = value;
+            Trim(v);
+            const std::wstring lv = Lower(v);
             int number = 0;
-            if (!ParseInteger(value, number) || number < 0 || number > 255) {
-                error = AtLine(line, L"<reference=N> 的 N 要是 0 到 255 的窗口编号");
+            if (lv == L"screen" || lv == L"world" || lv == L"abs" || lv == L"absolute") {
+                number = kScreenRef;
+            } else if (!ParseInteger(v, number) || number < -1 || number > 255) {
+                error = AtLine(line, L"<reference=N> 的 N 要是 0 到 255 的窗口编号，"
+                                     L"或者 screen / -1 表示屏幕");
                 return false;
+            }
+            if (number == -1) {
+                number = kScreenRef;   // -1 和 screen 同义，锚点都是虚拟屏左上角
             }
             mark.reference = number;
             mark.hasReference = true;
@@ -2304,8 +2379,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     return false;
                 }
                 hasLayer = true;
+            } else if (name == L"anchor" || name == L"origin" || name == L"pivot") {
+                if (!ParseAnchor(value, win.anchorX, win.anchorY)) {
+                    error = AtLine(call.line,
+                                   L"addWindow 的 anchor 要写成 center / top-left / top / "
+                                   L"bottom / left / right，或 (x, y)（0~1 的比例）");
+                    return false;
+                }
             } else if (name == L"target" || name == L"title" || name == L"handle" || name == L"hwnd") {
-                error = AtLine(call.line, L"addWindow 目前只接受 index / x / y / width / height / layer");
+                error = AtLine(call.line,
+                               L"addWindow 目前只接受 index / x / y / width / height / layer / anchor");
                 return false;
             } else {
                 error = AtLine(call.line, L"addWindow 不支持参数 “" + name + L"”");
@@ -2534,8 +2617,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             obj.space = call.fromCoord;
         } else if (call.reference >= 0) {
             obj.freeSpace = true;
-            obj.space.kind = CoordKind::Window;
-            obj.space.index = call.reference;
+            if (call.reference == kScreenRef) {
+                obj.space = CoordSystem{};   // reference=screen / -1
+            } else {
+                obj.space.kind = CoordKind::Window;
+                obj.space.index = call.reference;
+            }
         } else if (hasSpace && spaceView) {
             obj.freeSpace = false;
         } else {
@@ -2939,7 +3026,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                           L"> 指向的计时器还没用 addClock 定义");
             return false;
         }
-        if (call.reference >= 0) {
+        if (call.reference >= 0 && call.reference != kScreenRef) {
             if (call.reference != 0 && chart.FindWindow(call.reference) == nullptr) {
                 error = AtLine(call.line, L"<reference=" + std::to_wstring(call.reference) +
                                               L"> 的窗口还没有用 addWindow 声明");
@@ -3572,8 +3659,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         seg.toCoord = call.toCoord;
                     } else if (call.reference >= 0) {
                         seg.hasTransform = true;
-                        seg.fromCoord.kind = CoordKind::Window;
-                        seg.fromCoord.index = call.reference;
+                        if (call.reference == kScreenRef) {
+                            seg.fromCoord = CoordSystem{};   // screen top-left
+                        } else {
+                            seg.fromCoord.kind = CoordKind::Window;
+                            seg.fromCoord.index = call.reference;
+                        }
                         seg.toCoord = seg.fromCoord;
                     }
                     clock->objParams.push_back(seg);
@@ -4547,11 +4638,26 @@ struct LocalFrame {
     double top = 0.0;
     double w = 0.0;
     double h = 0.0;
+    // Reference point inside the rect, relative to left/top. The screen frame
+    // pins it to (0, 0); an ordinary window defaults to its centre.
+    double ax = 0.0;
+    double ay = 0.0;
 };
 
 LocalFrame FrameOf(const Chart& chart, double tMs, int refIndex, int depth) {
     LocalFrame f;
     if (refIndex < 0) {
+        return f;
+    }
+    if (refIndex == kScreenRef) {
+        // screen == window(-1): the virtual desktop, origin fixed at top-left.
+        f.ok = true;
+        f.left = Screen().left;
+        f.top = Screen().top;
+        f.w = Screen().w;
+        f.h = Screen().h;
+        f.ax = 0.0;
+        f.ay = 0.0;
         return f;
     }
 
@@ -4597,6 +4703,12 @@ LocalFrame FrameOf(const Chart& chart, double tMs, int refIndex, int depth) {
     f.h = h;
     f.left = cx - w / 2.0;
     f.top = cy - h / 2.0;
+    f.ax = w / 2.0;
+    f.ay = h / 2.0;
+    if (const ChartWindow* w0 = chart.FindWindow(refIndex)) {
+        f.ax = w0->anchorX * w;
+        f.ay = w0->anchorY * h;
+    }
     return f;
 }
 
@@ -4609,9 +4721,9 @@ double LocalToScreenX(const Chart& chart, const LocalFrame& f, double x) {
         return x;
     }
     if (chart.coords == CoordUnits::Percent) {
-        return f.left + f.w / 2.0 + (x - Screen().left);
+        return f.left + f.ax + (x - Screen().left);
     }
-    return f.left + f.w / 2.0 + x;
+    return f.left + f.ax + x;
 }
 
 double LocalToScreenY(const Chart& chart, const LocalFrame& f, double y) {
@@ -4619,9 +4731,9 @@ double LocalToScreenY(const Chart& chart, const LocalFrame& f, double y) {
         return y;
     }
     if (chart.coords == CoordUnits::Percent) {
-        return f.top + f.h / 2.0 + (y - Screen().top);
+        return f.top + f.ay + (y - Screen().top);
     }
-    return f.top + f.h / 2.0 + y;
+    return f.top + f.ay + y;
 }
 
 // Sizes keep their own (absolute) meaning under a reference frame.
@@ -4634,7 +4746,8 @@ double LocalToScreenH(const Chart&, const LocalFrame&, double h) {
 }
 
 // A coordinate system resolved to a point in screen pixels. Screen is the
-// virtual desktop's top-left, a window / object is its centre at this instant.
+// virtual desktop's top-left, a window is its anchor (centre by default), an
+// object is its centre.
 struct CoordOrigin {
     bool   ok = false;
     double x = 0.0;
@@ -4656,8 +4769,8 @@ CoordOrigin OriginOf(const Chart& chart, double tMs, const CoordSystem& system, 
         const LocalFrame f = FrameOf(chart, tMs, system.index, depth + 1);
         if (f.ok) {
             out.ok = true;
-            out.x = f.left + f.w / 2.0;
-            out.y = f.top + f.h / 2.0;
+            out.x = f.left + f.ax;
+            out.y = f.top + f.ay;
         }
         return out;
     }

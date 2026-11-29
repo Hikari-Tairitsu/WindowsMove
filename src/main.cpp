@@ -239,6 +239,9 @@ void PrintChartSummary(const wmove::Chart& chart) {
         for (const wmove::ChartWindow& w : chart.windows) {
             printf("  #%d %.0fx%.0f at (%ld,%ld) layer %.2f", w.index, w.width, w.height,
                    static_cast<long>(w.x), static_cast<long>(w.y), w.layer);
+            if (std::fabs(w.anchorX - 0.5) > 1e-9 || std::fabs(w.anchorY - 0.5) > 1e-9) {
+                printf(" anchor (%.2f,%.2f)", w.anchorX, w.anchorY);
+            }
         }
         printf("\n");
     }
@@ -510,7 +513,11 @@ int RunCheck(const std::wstring& file) {
                 }
             }
             if (m.reference >= 0) {
-                printf("  ref=%d", m.reference);
+                if (m.reference == wmove::kScreenRef) {
+                    printf("  ref=screen");
+                } else {
+                    printf("  ref=%d", m.reference);
+                }
             }
             printf("\n");
         }
@@ -530,7 +537,11 @@ int RunCheck(const std::wstring& file) {
                 }
             }
             if (s.reference >= 0) {
-                printf("  ref=%d", s.reference);
+                if (s.reference == wmove::kScreenRef) {
+                    printf("  ref=screen");
+                } else {
+                    printf("  ref=%d", s.reference);
+                }
             }
             printf("\n");
         }
@@ -1261,6 +1272,123 @@ int RunSelfTest() {
             }
         }
 
+        // 13j) screen is window(-1): reference=screen and reference=-1 both mean
+        // the fixed top-left of the virtual desktop, no window offset added.
+        {
+            const wchar_t* head =
+                L"Units:ms\nDuration:2000\n"
+                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n";
+            const wchar_t* a =
+                L"<window=(0), reference=screen>\n"
+                L"movePosition(0, 1000, 10px, 20px, 500px, 20px)\n";
+            const wchar_t* b =
+                L"<window=(0), reference=-1>\n"
+                L"movePosition(0, 1000, 10px, 20px, 500px, 20px)\n";
+            wmove::Chart ca;
+            wmove::Chart cb;
+            std::wstring ea;
+            std::wstring eb;
+            if (!wmove::ParseChartText(std::wstring(head) + a, ca, ea) ||
+                !wmove::ParseChartText(std::wstring(head) + b, cb, eb)) {
+                printf("[FAIL] reference=screen / -1 parse: ");
+                PrintW(ea.empty() ? eb : ea);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::ChartSample sa = wmove::SampleChart(ca, 500.0, 0);
+                const wmove::ChartSample sb = wmove::SampleChart(cb, 500.0, 0);
+                const bool ok = sa.hasPosition && sb.hasPosition &&
+                                sa.center.x == sb.center.x && sa.center.y == sb.center.y &&
+                                std::fabs(sa.center.x - 255.0) < 2.0;
+                if (!ok) {
+                    printf("[FAIL] reference=screen: screen=(%ld,%ld) minus1=(%ld,%ld)\n",
+                           static_cast<long>(sa.center.x), static_cast<long>(sa.center.y),
+                           static_cast<long>(sb.center.x), static_cast<long>(sb.center.y));
+                    ++failures;
+                } else {
+                    printf("[OK] reference=screen == reference=-1: fixed screen top-left\n");
+                }
+            }
+        }
+
+        // 13k) transform window(-1) is screen; a window's optional anchor moves
+        // the reference point without touching its initial left/top rect.
+        {
+            const wchar_t* t1 =
+                L"Units:ms\nDuration:1000\n"
+                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"movePosition(0, 1000, 0, 0, 100px, 0)<transform=(window(-1), screen)>\n";
+            const wchar_t* t2 =
+                L"Units:ms\nDuration:1000\n"
+                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"movePosition(0, 1000, 0, 0, 100px, 0)<transform=(screen, screen)>\n";
+            wmove::Chart c1;
+            wmove::Chart c2;
+            std::wstring e1;
+            std::wstring e2;
+            if (!wmove::ParseChartText(t1, c1, e1) || !wmove::ParseChartText(t2, c2, e2)) {
+                printf("[FAIL] window(-1) transform parse: ");
+                PrintW(e1.empty() ? e2 : e1);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::ChartSample s1 = wmove::SampleChart(c1, 500.0, 0);
+                const wmove::ChartSample s2 = wmove::SampleChart(c2, 500.0, 0);
+                const bool ok = s1.hasPosition && s2.hasPosition &&
+                                s1.center.x == s2.center.x && s1.center.y == s2.center.y &&
+                                std::fabs(s1.center.x - 50.0) < 2.0;
+                if (!ok) {
+                    printf("[FAIL] window(-1) transform: (%ld,%ld) vs (%ld,%ld)\n",
+                           static_cast<long>(s1.center.x), static_cast<long>(s1.center.y),
+                           static_cast<long>(s2.center.x), static_cast<long>(s2.center.y));
+                    ++failures;
+                } else {
+                    printf("[OK] transform window(-1) == screen: same path\n");
+                }
+            }
+        }
+
+        {
+            const wchar_t* tail =
+                L"addWindow(index: 1, x: 400px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"<window=(1), reference=0>\n"
+                L"movePosition(0, 1000, 0, 0, 0, 0)\n";
+            const wchar_t* anchored =
+                L"Units:ms\nDuration:1000\n"
+                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, "
+                L"layer: 0, anchor: top-left)\n";
+            const wchar_t* centred =
+                L"Units:ms\nDuration:1000\n"
+                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n";
+            wmove::Chart ca;
+            wmove::Chart cc;
+            std::wstring ea;
+            std::wstring ec;
+            if (!wmove::ParseChartText(std::wstring(anchored) + tail, ca, ea) ||
+                !wmove::ParseChartText(std::wstring(centred) + tail, cc, ec)) {
+                printf("[FAIL] window anchor parse: ");
+                PrintW(ea.empty() ? ec : ea);
+                printf("\n");
+                ++failures;
+            } else {
+                const wmove::ChartSample sa = wmove::SampleChart(ca, 500.0, 1);
+                const wmove::ChartSample sc = wmove::SampleChart(cc, 500.0, 1);
+                const bool ok = sa.hasPosition && sc.hasPosition &&
+                                std::fabs(sa.center.x - 100.0) < 2.0 &&
+                                std::fabs(sa.center.y - 100.0) < 2.0 &&
+                                std::fabs(sc.center.x - 200.0) < 2.0 &&
+                                std::fabs(sc.center.y - 150.0) < 2.0;
+                if (!ok) {
+                    printf("[FAIL] window anchor: top-left=(%ld,%ld) centre=(%ld,%ld)\n",
+                           static_cast<long>(sa.center.x), static_cast<long>(sa.center.y),
+                           static_cast<long>(sc.center.x), static_cast<long>(sc.center.y));
+                    ++failures;
+                } else {
+                    printf("[OK] window anchor: top-left refs (100,100), default refs (200,150)\n");
+                }
+            }
+        }
+
         struct BindBad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const BindBad bindBad[] = {
             { L"Units:ms\nDuration:1000\nbindWindow(index: 0)\n",
@@ -1761,6 +1889,10 @@ int RunSelfTest() {
             { L"Units:ms\nDuration:1000\n"
               L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: deep)\n",
               L"layer 不是数字", "addWindow bad layer" },
+            { L"Units:ms\nDuration:1000\n"
+              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "
+              L"anchor: diagonal)\n",
+              L"anchor 要写成", "addWindow bad anchor" },
             { L"Units:ms\nDuration:1000\n"
               L"addWindow(index: 1, x: 0, y: 0, height: 100, layer: 1)=[group:1]\n",
               L"不能打组", "addWindow with group tag" },

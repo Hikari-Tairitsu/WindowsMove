@@ -50,6 +50,11 @@ enum class CoordKind {
     Object,
 };
 
+// Internal id of `window(-1)` / `<reference=screen>` / `<reference=-1>`.
+// Window ids are 0..255, so 256 cannot collide. The screen frame is fixed at
+// the virtual desktop and its origin is always the top-left corner.
+constexpr int kScreenRef = 256;
+
 struct CoordSystem {
     CoordKind kind = CoordKind::Screen;
     int       index = 0;
@@ -268,6 +273,10 @@ struct ChartWindow {
     double width = 0.0;   // initial size (px, already converted)
     double height = 0.0;
     double layer = 0.0;   // z axis, may be negative
+    // Reference anchor, a fraction of the window box: (0.5, 0.5) = centre
+    // (the historical default), (0, 0) = top-left, (1, 1) = bottom-right.
+    double anchorX = 0.5;
+    double anchorY = 0.5;
 };
 
 // bindWindow(index: N, target: "窗口标题" [, match: fuzzy|exact])

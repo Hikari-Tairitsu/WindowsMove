@@ -171,7 +171,7 @@ animateParameter(0, 500, clock: 2, bpm: (120, 360))          旧写法，仍然�
 
 ---
 
-## 5. 窗口声明：`addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)`
+## 5. 窗口声明：`addWindow(index: N, x: …, y: …, width: …, height: …, layer: …, anchor: …)`
 
 一个谱面现在是「一组窗口」而不是单个窗口。用 `addWindow` 声明它要驱动的窗口，每条声明给一个编号、一组初始位置/尺寸，以及必填的图层：
 
@@ -185,6 +185,8 @@ addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 - **`0` 号就是 `Target:` 那个主窗口**，它被当成一条普通的 `addWindow`：写 `addWindow(index: 0, …)` 就表态了它的初始位置/尺寸/图层，播放开始时窗口会先被摆到这个状态；不写则沿用窗口当前的状态（但用 `animateParameter` 驱动它时必须写）
 - `x` / `y` 是初始左上角（按 `CoordUnits` 解释，百分比就是虚拟桌面的 0~1）
 - `width` / `height` 是初始尺寸（同样按 `CoordUnits`），必须大于 0
+- `anchor` 可选，是这个窗口被 `reference=N` / `(window,N)` 参考时的**锚点**：默认 `center`（窗口中心，老行为），可写 `top-left`、`top`、`bottom`、`left`、`right`、`top-right`、`bottom-left`、`bottom-right`，或比例对 `(0.25, 0.75)`
+- `anchor` 只改「参考原点」，不改 `x` / `y` 的初始左上角含义，也不改 `movePosition` 曲线点的中心含义；`screen` / `window(-1)` 永远固定左上角，没有 `anchor`
 - `layer` **必须写**，是浮点数，相当于 z 轴：**layer 大的画在上面；layer 相同的，index 小的在上面**
 - `layer` 可以负数、可以小数（例如 `1.5` 插在 1 和 2 之间）
 - **播放时这套层级会真的作用到桌面上**：每次开始播放（以及绑定的窗口集合变化时）程序把这一批真实窗口按 `(layer 升序, 同层 index 降序)` 从下往上排好，靠 `SetWindowPos` 串成一条链，于是 layer 高的盖住 layer 低的、同层里编号小的盖住编号大的
@@ -224,7 +226,7 @@ controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       # 什么都不写 → 默认窗口
 规则：
 
 - 尖括号里用逗号分隔多个键，键名和值之间用 `=` 或 `:` 都行；
-  目前认三个键：`clock`（别名 `c` / `timer` / `t`）、`window`（别名 `windows` / `win` / `w`）、`reference`（别名 `ref`，见 5.3）
+  尖括号里还可以写 `transform` / `overlay` / `offset` / `group`（见 5.3.1、5.7）。`reference`（别名 `ref`）的值可以是 0~255 的窗口编号，也可以是 `screen` / `-1`（见 5.3）
 - `window=(…)` 里写 `index`，逗号分隔；每一项是 0~255 的整数，`0` 是主窗口，其余必须声明过（0 号被 `animateParameter` 直接点名时要先声明它的初始状态）
 - **作用域只到「下一条语句」或「下一个块」**：单条语句写法管下一行语句，`<…>{` 写法管到配对的 `}`
 - 优先级：语句自己那行的标记 > 所在块的标记 > 更外层块的标记 > 默认窗口 `0`
@@ -316,7 +318,7 @@ bindWindow(index: 1, target: self)
 
 ---
 
-## 5.3 相对坐标：`<reference=N>`
+## 5.3 相对坐标：`<reference=N>` / `<reference=screen>`
 
 尖括号里还可以写 `reference=N`，表示**接下来的坐标都写成「第 N 号窗口的位置 + 一个偏移」**：
 
@@ -327,19 +329,23 @@ bindWindow(index: 1, target: self)
 }
 ```
 
-`reference=0` 时，1 号的坐标不再是屏幕上的绝对位置，而是**相对 0 号窗口中心**的偏移：`(0, 0)` 正好落在 0 号中心，`(0.01, 0)` 就是往右挪 1% 屏宽。0 号自己移动或缩放时，1 号跟着它跑。
+`reference=0` 时，1 号的坐标不再是屏幕上的绝对位置，而是**相对 0 号窗口锚点的偏移**：默认锚点是中心，`(0, 0)` 正好落在 0 号中心，`(0.01, 0)` 就是往右挪 1% 屏宽。0 号自己移动或缩放时，1 号跟着它跑。窗口声明时可以写 `anchor: top-left`，把参考原点改成左上角（见第 5 章）。
+
+`reference=screen` 和 `reference=-1` 完全等价，表示**虚拟屏幕左上角**，不加任何窗口偏移；这就是原来的绝对坐标，可以拿来在一堆相对语句里显式回到屏幕。
 
 **怎么算**：
 
 | 写法 | 含义 |
 | --- | --- |
-| `(0, 0)` | 参考窗口此刻的中心 |
+| `reference=0` 的 `(0, 0)` | 参考窗口此刻的锚点（默认中心） |
+| `reference=screen` / `-1` 的 `(0, 0)` | 虚拟屏幕左上角，和绝对坐标一致 |
 | `percent` 的 `(0.1, -0.05)` | 往右 10% 屏宽、往上 5% 屏高的偏移 |
 | `px` 的 `(100, 50)` | 往右下 100 / 50 像素的偏移 |
 | 偏移可以正负任意 | 超出屏幕或被参考窗口挡住都无所谓，只是位置 |
 
 - 偏移量的单位**默认跟 `CoordUnits` 一致**：percent 就是屏幕宽高的比例（不是参考窗口的比例），px 就是像素；单个数字可以写 `100px` / `0.5pt` 覆盖全局（见 2.1）
-- 参考的是参考窗口的**中心**（`movePosition` / `animateParameter` 的 x/y 本来就是中心坐标）
+- 参考的是参考窗口的**锚点**：默认是中心（`movePosition` / `animateParameter` 的 x/y 本来就是中心坐标）；`addWindow(..., anchor: top-left)` 后改成左上角
+- `reference=screen` / `-1` 没有窗口偏移，锚点固定是虚拟屏左上角
 - **尺寸不受参考影响**：`controlSize`、`animateParameter` 的 width / height 仍然是绝对值，参考只改位置
 - 参考窗口的位置是**按当前时刻实时取的**：参考窗口自己在动、在缩放，被参考的窗口就跟着动；参考链最多 8 层，可以 A 参考 B、B 参考 C
 - `addWindow` 的初始状态与 `reference` 无关，永远是绝对坐标
@@ -350,10 +356,10 @@ bindWindow(index: 1, target: self)
 - 键名 `reference` 的别名是 `ref`
 - 作用域和 `clock` / `window` 完全一样：单条语句形式管下一行，`<…>{` 形式管整块，块可以嵌套，内层写了就覆盖外层，不写就继承
 - `reference` 只能给**排动作**的语句用（`movePosition` / `controlSize` / `controlState` / `animateParameter`）；写在 `addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上会报错
-- 被参考的窗口要存在（`0` 号可以直接用，其余要先 `addWindow` 声明）
-- 不能参考自己：`reference=N` 的 N 不能出现在同一条语句的 `window=(…)` 里；只写 `<reference=0>` 又不写 window（默认就是 0 号）也会被拦下
+- 被参考的窗口要存在（`0` 号可以直接用，其余要先 `addWindow` 声明）；`screen` / `-1` 不需要声明
+- 不能参考自己：`reference=N` 的 N 不能出现在同一条语句的 `window=(…)` 里；只写 `<reference=0>` 又不写 window（默认就是 0 号）也会被拦下。`reference=screen` / `-1` 不受这条限制，它本来就不是某个窗口
 
-负值完全合法，正好用来做环绕：`charts\orbit-demo.txt` 里小窗口绕着大窗口公转、大窗口本身又绕 0 号公转（偏移一路取正负）。普通示例见 `charts\window\reference-demo.txt`：0 号当母窗口慢慢漂，1 号以它的中心为原点在它附近游走，2 号始终待在它右侧 14% 屏宽的位置上下滑。
+坐标偏移本身取负值完全合法，正好用来做环绕：`charts\orbit-demo.txt` 里小窗口绕着大窗口公转、大窗口本身又绕 0 号公转（偏移一路取正负）。普通示例见 `charts\window\reference-demo.txt`：0 号当母窗口慢慢漂，1 号以它的中心为原点在它附近游走，2 号始终待在它右侧 14% 屏宽的位置上下滑。注意 `reference=-1` 不是负号的窗口编号，而是 `screen` 的别名。
 
 ### 5.3.1 坐标系：`<transform:(起点, 终点)>`
 
@@ -370,10 +376,11 @@ bindWindow(index: 1, target: self)
 
 | 坐标系 | 写法 | 原点 |
 | --- | --- | --- |
-| 屏幕 | `screen` | 虚拟屏幕左上角（和原来的绝对坐标一致） |
-| 某窗口 | `(window, N)` 或 `window(N)` | 第 N 号窗口此刻的中心 |
+| 屏幕 | `screen` / `window(-1)` | 虚拟屏幕左上角（和原来的绝对坐标一致，锚点固定） |
+| 某窗口 | `(window, N)` 或 `window(N)` | 第 N 号窗口此刻的锚点（默认中心，可用 `anchor` 改） |
 | 某对象 | `(object, N)` | 第 N 号对象的中心（对象要先 `addObject` 声明） |
 
+- `screen` 和 `window(-1)` 是同一个坐标系，写哪个都一样；它就是 5.1 里 `reference=screen` / `reference=-1` 的 transform 写法。
 - 括号里的坐标就是**相对这个原点**的偏移；`percent` 谱里偏移是屏幕宽高的比例，`px` 谱里是像素。
 - `A` 和 `B` 可以不同：这时原点随时间从 A 的坐标系滑到 B 的坐标系，一条语句就能「从屏幕上飞进某个窗口」。想要固定坐标系就写同一个（`(screen, screen)`）。
 - `transform` 和 `reference` **互斥**，一条语句只能选一种。`reference=N` 等价于 `transform:((window,N), (window,N))`，老谱子不用改。
@@ -739,6 +746,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | 同一个 `index` 声明两次 | 报错，指出前一次的行号 |
 | `addWindow` 少了 `layer` | 报错："必须指定 layer" |
 | `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
+| `addWindow` 的 `anchor` 写了不认识的名字 / 比例对越界 | 报错，列出可用锚点 |
 | `addWindow` 带 `=[group:N]` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
 | `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
 | `addObject` 写了 `window` 但没声明 / `text` 为空 / 宽高越界 | 报错 |
@@ -765,7 +773,8 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `<window=(…)>` 写了没声明过的编号（`0` 除外） | 报错，带行号 |
 | `<window=(…)>` 挂在 `addClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
 | 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window / reference / transform / overlay / offset / group" |
-| `<reference=N>` 的窗口没声明（`0` 之外） | 报错，带行号 |
+| `<reference=N>` 的窗口没声明（`0` 之外，`screen` / `-1` 除外） | 报错，带行号 |
+| `<reference=N>` 的 N 不是 0~255 / `screen` / `-1` | 报错，指出范围 |
 | `<reference=N>` 的 N 同时出现在 `window=(…)` 里 | 报错："不能是这个语句自己动的窗口" |
 | 只写 `<reference=0>` 动默认 0 号窗口 | 报错："自己参考自己" |
 | `<reference=N>` 写在 `addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上 | 报错："只能给排动作的语句用" |
