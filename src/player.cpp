@@ -807,13 +807,16 @@ void WindowPlayer::Tick() {
 
 void WindowPlayer::Apply(double positionMs) {
     ApplyZOrder(false);
+    // Refresh the object lists first: moving/resizing a window repaints its
+    // screen-space objects synchronously, and that paint should use the
+    // objects of this frame, not the previous one.
+    ApplyObjects(positionMs);
     for (WindowState& st : wins_) {
         if (!IsWindow(st.hwnd)) {
             continue;
         }
         ApplyTo(st, positionMs);
     }
-    ApplyObjects(positionMs);
 
     // Every bound window is gone: stop asking the host for more frames.
     const bool any = std::any_of(wins_.begin(), wins_.end(),
@@ -830,8 +833,8 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
     }
 
     const bool hasSize = s.hasSize;
-    int w = hasSize ? static_cast<int>(s.size.cx) : st.curW;
-    int h = hasSize ? static_cast<int>(s.size.cy) : st.curH;
+    int w = hasSize ? static_cast<int>(std::lround(s.size.cx)) : st.curW;
+    int h = hasSize ? static_cast<int>(std::lround(s.size.cy)) : st.curH;
     if (w <= 0 || h <= 0) {
         RECT wr{};
         if (GetWindowRect(st.hwnd, &wr)) {
@@ -864,6 +867,18 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
         }
         x = static_cast<int>(std::lround(cx - w / 2.0));
         y = static_cast<int>(std::lround(cy - h / 2.0));
+
+        // When the chart drives both the centre and the size, keep the right
+        // and bottom edges at their rounded positions and derive the top-left
+        // from them. Rounding the width independently made the right edge flip
+        // by one pixel every few frames while the left edge slid, which reads
+        // as a shimmer during a right-anchored reveal.
+        if (hasSize && s.hasPosition) {
+            const int right = static_cast<int>(std::lround(cx + w / 2.0));
+            const int bottom = static_cast<int>(std::lround(cy + h / 2.0));
+            x = right - w;
+            y = bottom - h;
+        }
     } else {
         // Size-only moment: keep the current top-left corner.
         RECT wr{};
@@ -889,6 +904,18 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
     }
 
     SetWindowPos(st.hwnd, nullptr, x, y, hasSize ? w : 0, hasSize ? h : 0, flags);
+
+    // Screen-space objects do not travel with the window: their position in
+    // the client area changes whenever the window moves or resizes, so the
+    // cached picture must be repainted. Without this the window carried its
+    // old content along and the object only appeared on the next resize.
+    StageContent* content =
+        reinterpret_cast<StageContent*>(GetWindowLongPtrW(st.hwnd, GWLP_USERDATA));
+    if (content && std::any_of(content->objects.begin(), content->objects.end(),
+                               [](const DrawnObject& o) { return o.space == 1; })) {
+        RedrawWindow(st.hwnd, nullptr, nullptr,
+                     RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+    }
 
     st.hasApplied = true;
     st.lastX = x;

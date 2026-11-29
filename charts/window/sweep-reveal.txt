@@ -1,26 +1,27 @@
 # 一个窗口从左到右扫过屏幕上的对象，再把右边缘固定在对象右侧、向左拉长
 # 对象是屏幕坐标，不跟窗口走；窗口只是取景框。
+# 场景放在控制面板（约 y 40..520）下方，避免扫掠过程被面板遮住。
 Target:WindowsMove
 Units:ms
 CoordUnits:px
 Duration:6000
 
-# 初始：窗口在对象左侧，260 x 400，中心 (230, 500)
-addWindow(index: 0, x: 100px, y: 300px, width: 260px, height: 400px, layer: 0)
+# 初始：窗口在对象左侧，260 x 400，中心 (480, 780)
+addWindow(index: 0, x: 350px, y: 580px, width: 260px, height: 400px, layer: 0)
 bindWindow(index: 0, target: self)
 
-# 对象固定在屏幕 (400, 300)，900 x 400
-addObject(index: 0, position: (400px, 300px), size: (900px, 400px),
-          text: "OBJECT · 从左到右扫过 · 再从右向左展开")
 showObject(0ms, 6000ms, object: 0, window: 0)
+# 对象固定在屏幕 (650, 580)，900 x 400
+addObject(index: 0, position: (650px, 580px), size: (900px, 400px),
+          text: "OBJECT · 从左到右扫过 · 再从右向左展开")
 
-# 0~2500ms：窗口中心 230 -> 1210，右边缘 360 -> 1340，扫过整个对象
-<window=(0)>movePosition(0ms, 2500ms, 230px, 500px, 1210px, 500px)
+# 0~2500ms：窗口中心 480 -> 1460，右边缘 610 -> 1590，扫过整个对象
+<window=(0)>movePosition(0ms, 2500ms, 480px, 780px, 1460px, 780px)
 
 # 2500~3000ms：停在对象右边缘，保留一个 260px 的右侧切片
-# 3000~5000ms：右边缘固定 1340，宽度 260 -> 960，中心 1210 -> 860
-#              左边缘 1080 -> 380，向左展开到整个对象
-<window=(0)>movePosition(3000ms, 5000ms, 1210px, 500px, 860px, 500px)
+# 3000~5000ms：右边缘固定 1590，宽度 260 -> 960，中心 1460 -> 1110
+#              左边缘 1330 -> 630，向左展开到整个对象
+<window=(0)>movePosition(3000ms, 5000ms, 1460px, 780px, 1110px, 780px)
 <window=(0)>controlSize(3000ms, 5000ms, 260px, 400px, 960px, 400px)
 
 # 5000~6000ms：保持全对象可见
