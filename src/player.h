@@ -76,6 +76,13 @@ private:
         int  lastW = 0;
         int  lastH = 0;
         bool lastSized = false;
+        // A one-pixel change of the right/bottom edge is often just rounding
+        // noise while the other edge slides. Hold it for one extra frame and
+        // only accept it when the new value persists.
+        int  pendingRight = 0;
+        int  pendingBottom = 0;
+        int  rightHold = 0;
+        int  bottomHold = 0;
     };
 
     bool   Begin(const std::vector<WindowTarget>& targets, double speedScale, HWND keepAbove);

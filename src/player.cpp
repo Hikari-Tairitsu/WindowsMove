@@ -874,8 +874,39 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
         // by one pixel every few frames while the left edge slid, which reads
         // as a shimmer during a right-anchored reveal.
         if (hasSize && s.hasPosition) {
-            const int right = static_cast<int>(std::lround(cx + w / 2.0));
-            const int bottom = static_cast<int>(std::lround(cy + h / 2.0));
+            int right = static_cast<int>(std::lround(cx + w / 2.0));
+            int bottom = static_cast<int>(std::lround(cy + h / 2.0));
+
+            // Compiled samples are whole pixels, so an edge that the chart
+            // really holds still can be computed one pixel higher or lower from
+            // frame to frame. Accept a one-pixel change only when it survives
+            // two frames; larger changes are real motion and go through.
+            auto Settle = [](int next, int previous, int& pending, int& hold) {
+                if (next == previous) {
+                    hold = 0;
+                    return previous;
+                }
+                if (std::abs(next - previous) == 1) {
+                    if (next == pending) {
+                        ++hold;
+                    } else {
+                        pending = next;
+                        hold = 1;
+                    }
+                    if (hold < 2) {
+                        return previous;
+                    }
+                    hold = 0;
+                    return next;
+                }
+                pending = next;
+                hold = 0;
+                return next;
+            };
+            if (st.hasApplied && st.lastSized) {
+                right = Settle(right, st.lastX + st.lastW, st.pendingRight, st.rightHold);
+                bottom = Settle(bottom, st.lastY + st.lastH, st.pendingBottom, st.bottomHold);
+            }
             x = right - w;
             y = bottom - h;
         }
