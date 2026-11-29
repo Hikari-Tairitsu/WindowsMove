@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 6;
+constexpr uint32_t kVersion = 7;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -104,6 +104,7 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
     CompiledChart out;
     out.durationMs = chart.durationMs;
     out.stepMs = (stepMs > 0.05) ? stepMs : 4.0;
+    out.subpixelSamples = true;
     out.loop = chart.loop;
     out.units = static_cast<int>(chart.units);
     out.coords = static_cast<int>(chart.coords);
@@ -147,21 +148,21 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
             CompiledSample cs;
             if (s.hasPosition) {
                 cs.flags |= kSamplePosition;
-                cs.x = Round(s.center.x);
-                cs.y = Round(s.center.y);
+                cs.x = s.hasExactCenter ? s.exactCenterX : static_cast<double>(Round(s.center.x));
+                cs.y = s.hasExactCenter ? s.exactCenterY : static_cast<double>(Round(s.center.y));
             }
             if (s.hasSize) {
                 cs.flags |= kSampleSize;
-                cs.w = Round(s.size.cx);
-                cs.h = Round(s.size.cy);
+                cs.w = s.hasExactSize ? s.exactSizeW : static_cast<double>(Round(s.size.cx));
+                cs.h = s.hasExactSize ? s.exactSizeH : static_cast<double>(Round(s.size.cy));
             }
             if (s.hasX) {
                 cs.flags |= kSampleX;
-                cs.x = Round(s.x);
+                cs.x = s.x;
             }
             if (s.hasY) {
                 cs.flags |= kSampleY;
-                cs.y = Round(s.y);
+                cs.y = s.y;
             }
             row.push_back(cs);
         }
@@ -170,21 +171,21 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         CompiledSample last;
         if (end.hasPosition) {
             last.flags |= kSamplePosition;
-            last.x = Round(end.center.x);
-            last.y = Round(end.center.y);
+            last.x = end.hasExactCenter ? end.exactCenterX : static_cast<double>(Round(end.center.x));
+            last.y = end.hasExactCenter ? end.exactCenterY : static_cast<double>(Round(end.center.y));
         }
         if (end.hasSize) {
             last.flags |= kSampleSize;
-            last.w = Round(end.size.cx);
-            last.h = Round(end.size.cy);
+            last.w = end.hasExactSize ? end.exactSizeW : static_cast<double>(Round(end.size.cx));
+            last.h = end.hasExactSize ? end.exactSizeH : static_cast<double>(Round(end.size.cy));
         }
         if (end.hasX) {
             last.flags |= kSampleX;
-            last.x = Round(end.x);
+            last.x = end.x;
         }
         if (end.hasY) {
             last.flags |= kSampleY;
-            last.y = Round(end.y);
+            last.y = end.y;
         }
         row.push_back(last);
         out.samples.push_back(std::move(row));
@@ -323,10 +324,10 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutU32(out, static_cast<uint32_t>(row.size()));
         for (const CompiledSample& s : row) {
             PutI32(out, s.flags);
-            PutI32(out, s.x);
-            PutI32(out, s.y);
-            PutI32(out, s.w);
-            PutI32(out, s.h);
+            PutF64(out, s.x);
+            PutF64(out, s.y);
+            PutF64(out, s.w);
+            PutF64(out, s.h);
         }
     }
 
@@ -403,6 +404,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     }
 
     CompiledChart c;
+    c.subpixelSamples = version >= 7;
     if (!ReaderF64(in, pos, c.durationMs) || !ReaderF64(in, pos, c.stepMs)) {
         error = L"编译文件头损坏";
         return false;
@@ -476,11 +478,30 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         row.resize(rows);
         for (uint32_t k = 0; k < rows; ++k) {
             CompiledSample& s = row[k];
-            if (!ReaderI32(in, pos, s.flags) || !ReaderI32(in, pos, s.x) ||
-                !ReaderI32(in, pos, s.y) || !ReaderI32(in, pos, s.w) ||
-                !ReaderI32(in, pos, s.h)) {
+            if (!ReaderI32(in, pos, s.flags)) {
                 error = L"编译文件的轨迹表损坏";
                 return false;
+            }
+            if (version >= 7) {
+                if (!ReaderF64(in, pos, s.x) || !ReaderF64(in, pos, s.y) ||
+                    !ReaderF64(in, pos, s.w) || !ReaderF64(in, pos, s.h)) {
+                    error = L"编译文件的轨迹表损坏";
+                    return false;
+                }
+            } else {
+                int32_t sx = 0;
+                int32_t sy = 0;
+                int32_t sw = 0;
+                int32_t sh = 0;
+                if (!ReaderI32(in, pos, sx) || !ReaderI32(in, pos, sy) ||
+                    !ReaderI32(in, pos, sw) || !ReaderI32(in, pos, sh)) {
+                    error = L"编译文件的轨迹表损坏";
+                    return false;
+                }
+                s.x = static_cast<double>(sx);
+                s.y = static_cast<double>(sy);
+                s.w = static_cast<double>(sw);
+                s.h = static_cast<double>(sh);
             }
         }
         if (version == 3) {
@@ -658,10 +679,16 @@ ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowInde
         out.hasPosition = true;
         out.center.x = static_cast<LONG>(std::lround(bx));
         out.center.y = static_cast<LONG>(std::lround(by));
+        out.hasExactCenter = chart.subpixelSamples;
+        out.exactCenterX = bx;
+        out.exactCenterY = by;
         if (a.flags & kSampleSize) {
             out.hasSize = true;
             out.size.cx = static_cast<LONG>(std::lround(bw));
             out.size.cy = static_cast<LONG>(std::lround(bh));
+            out.hasExactSize = chart.subpixelSamples;
+            out.exactSizeW = bw;
+            out.exactSizeH = bh;
         }
         out.hasX = true;
         out.hasY = true;
@@ -672,13 +699,19 @@ ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowInde
 
     if (a.flags & kSamplePosition) {
         out.hasPosition = true;
-        out.center.x = a.x;
-        out.center.y = a.y;
+        out.center.x = static_cast<LONG>(std::lround(a.x));
+        out.center.y = static_cast<LONG>(std::lround(a.y));
+        out.hasExactCenter = chart.subpixelSamples;
+        out.exactCenterX = a.x;
+        out.exactCenterY = a.y;
     }
     if (a.flags & kSampleSize) {
         out.hasSize = true;
-        out.size.cx = a.w;
-        out.size.cy = a.h;
+        out.size.cx = static_cast<LONG>(std::lround(a.w));
+        out.size.cy = static_cast<LONG>(std::lround(a.h));
+        out.hasExactSize = chart.subpixelSamples;
+        out.exactSizeW = a.w;
+        out.exactSizeH = a.h;
     }
     if (a.flags & kSampleX) {
         out.hasX = true;

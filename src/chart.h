@@ -380,6 +380,15 @@ struct ChartSample {
     bool  hasY = false;
     double x = 0.0;
     double y = 0.0;
+    // Sub-pixel geometry before the legacy integer fields above were rounded.
+    // Compilation stores these so a fixed edge does not acquire whole-pixel
+    // jitter from rounding; consumers that need smooth resizing use them.
+    bool  hasExactCenter = false;
+    double exactCenterX = 0.0;
+    double exactCenterY = 0.0;
+    bool  hasExactSize = false;
+    double exactSizeW = 0.0;
+    double exactSizeH = 0.0;
 };
 
 // One object as it should be painted at a given moment: the declaration merged

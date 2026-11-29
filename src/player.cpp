@@ -868,47 +868,23 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
         x = static_cast<int>(std::lround(cx - w / 2.0));
         y = static_cast<int>(std::lround(cy - h / 2.0));
 
-        // When the chart drives both the centre and the size, keep the right
-        // and bottom edges at their rounded positions and derive the top-left
-        // from them. Rounding the width independently made the right edge flip
-        // by one pixel every few frames while the left edge slid, which reads
-        // as a shimmer during a right-anchored reveal.
-        if (hasSize && s.hasPosition) {
-            int right = static_cast<int>(std::lround(cx + w / 2.0));
-            int bottom = static_cast<int>(std::lround(cy + h / 2.0));
-
-            // Compiled samples are whole pixels, so an edge that the chart
-            // really holds still can be computed one pixel higher or lower from
-            // frame to frame. Accept a one-pixel change only when it survives
-            // two frames; larger changes are real motion and go through.
-            auto Settle = [](int next, int previous, int& pending, int& hold) {
-                if (next == previous) {
-                    hold = 0;
-                    return previous;
-                }
-                if (std::abs(next - previous) == 1) {
-                    if (next == pending) {
-                        ++hold;
-                    } else {
-                        pending = next;
-                        hold = 1;
-                    }
-                    if (hold < 2) {
-                        return previous;
-                    }
-                    hold = 0;
-                    return next;
-                }
-                pending = next;
-                hold = 0;
-                return next;
-            };
-            if (st.hasApplied && st.lastSized) {
-                right = Settle(right, st.lastX + st.lastW, st.pendingRight, st.rightHold);
-                bottom = Settle(bottom, st.lastY + st.lastH, st.pendingBottom, st.bottomHold);
-            }
-            x = right - w;
-            y = bottom - h;
+        // The compiler keeps sub-pixel centre/size. When both are available,
+        // round the four edges directly instead of rounding width and deriving
+        // the left edge from it. A held right edge then stays on the same pixel
+        // even while the left edge slides.
+        if (hasSize && s.hasPosition && s.hasExactCenter && s.hasExactSize) {
+            const int left = static_cast<int>(
+                std::lround(s.exactCenterX - s.exactSizeW / 2.0));
+            const int right = static_cast<int>(
+                std::lround(s.exactCenterX + s.exactSizeW / 2.0));
+            const int top = static_cast<int>(
+                std::lround(s.exactCenterY - s.exactSizeH / 2.0));
+            const int bottom = static_cast<int>(
+                std::lround(s.exactCenterY + s.exactSizeH / 2.0));
+            x = left;
+            y = top;
+            w = right - left;
+            h = bottom - top;
         }
     } else {
         // Size-only moment: keep the current top-left corner.

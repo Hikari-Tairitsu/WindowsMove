@@ -28,10 +28,10 @@ enum CompiledFlags : int {
 
 struct CompiledSample {
     int32_t flags = 0;   // bit mask above; 0 = this window says nothing here
-    int32_t x = 0;       // window centre x, when kSamplePosition / kSampleX
-    int32_t y = 0;       // window centre y, when kSamplePosition / kSampleY
-    int32_t w = 0;       // size, when kSampleSize
-    int32_t h = 0;
+    double  x = 0.0;     // window centre x, when kSamplePosition / kSampleX
+    double  y = 0.0;     // window centre y, when kSamplePosition / kSampleY
+    double  w = 0.0;     // size, when kSampleSize
+    double  h = 0.0;
 };
 
 // A visibility span baked from showObject, on the master timeline.
@@ -86,6 +86,7 @@ struct CompiledWindow {
 struct CompiledChart {
     double durationMs = 0.0;
     double stepMs = 4.0;       // table resolution
+    bool subpixelSamples = false;   // v7 rows carry fractional centre/size
     bool loop = false;
     int units = 0;             // ChartUnits as stored by the parser, display only
     int coords = 0;            // CoordUnits, display only

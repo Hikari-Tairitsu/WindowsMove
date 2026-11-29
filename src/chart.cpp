@@ -4927,6 +4927,9 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 POINT p{};
                 p.x = static_cast<LONG>(std::llround(x));
                 p.y = static_cast<LONG>(std::llround(y));
+                out.hasExactCenter = true;
+                out.exactCenterX = x;
+                out.exactCenterY = y;
                 return p;
             };
             const Group* g = (m.group != 0) ? chart.FindGroup(m.group) : nullptr;
@@ -4983,6 +4986,17 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             const LocalFrame frame =
                 (s.reference >= 0) ? FrameOf(chart, tMs, s.reference, depth) : LocalFrame{};
             const Group* g = (s.group != 0) ? chart.FindGroup(s.group) : nullptr;
+            auto EmitSize = [&](double w, double h) {
+                if (frame.ok) {
+                    w = LocalToScreenW(chart, frame, w);
+                    h = LocalToScreenH(chart, frame, h);
+                }
+                out.hasExactSize = true;
+                out.exactSizeW = w;
+                out.exactSizeH = h;
+                out.size.cx = static_cast<LONG>(std::llround(w));
+                out.size.cy = static_cast<LONG>(std::llround(h));
+            };
             double lt = local;
             if (g) {
                 if (tMs < g->startMs) {
@@ -4990,10 +5004,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 }
                 out.hasSize = true;
                 if (tMs >= g->endMs) {
-                    out.size.cx = static_cast<LONG>(std::llround(
-                        LocalToScreenW(chart, frame, static_cast<double>(s.to.cx))));
-                    out.size.cy = static_cast<LONG>(std::llround(
-                        LocalToScreenH(chart, frame, static_cast<double>(s.to.cy))));
+                    EmitSize(static_cast<double>(s.to.cx), static_cast<double>(s.to.cy));
                     continue;
                 }
                 lt = GroupLocal(*g);
@@ -5003,10 +5014,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 }
                 out.hasSize = true;
                 if (local >= s.endMs) {
-                    out.size.cx = static_cast<LONG>(std::llround(
-                        LocalToScreenW(chart, frame, static_cast<double>(s.to.cx))));
-                    out.size.cy = static_cast<LONG>(std::llround(
-                        LocalToScreenH(chart, frame, static_cast<double>(s.to.cy))));
+                    EmitSize(static_cast<double>(s.to.cx), static_cast<double>(s.to.cy));
                     continue;
                 }
             }
@@ -5023,12 +5031,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                        (static_cast<double>(s.to.cx) - s.from.cx) * u;
             double h = static_cast<double>(s.from.cy) +
                        (static_cast<double>(s.to.cy) - s.from.cy) * u;
-            if (frame.ok) {
-                w = LocalToScreenW(chart, frame, w);
-                h = LocalToScreenH(chart, frame, h);
-            }
-            out.size.cx = static_cast<LONG>(std::llround(w));
-            out.size.cy = static_cast<LONG>(std::llround(h));
+            EmitSize(w, h);
         }
         // Mirror this clock's centre into the per-axis fields only when this clock
         // actually produced a position; a later clock that only tweaks bpm must not
@@ -5036,8 +5039,8 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
         if (wrotePosition) {
             out.hasX = true;
             out.hasY = true;
-            out.x = static_cast<double>(out.center.x);
-            out.y = static_cast<double>(out.center.y);
+            out.x = out.hasExactCenter ? out.exactCenterX : static_cast<double>(out.center.x);
+            out.y = out.hasExactCenter ? out.exactCenterY : static_cast<double>(out.center.y);
         }
 
         // animateParameter tracks override the property they animate, but only
