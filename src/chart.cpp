@@ -1890,6 +1890,12 @@ const preproc::Result* g_modules = nullptr;
 bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& out,
                      std::wstring& error);
 
+// Same idea for shapes: `shape: 3` is the chart's own addShape, `shape: core::pill`
+// borrows one from a module and materialises it on first mention.
+bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, size_t line,
+                     ObjectShapeKind& kind, double& radius, bool& radiusPercent,
+                     int& shapeIndex, std::wstring& error);
+
 bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                         double vw, double vh, ChartObject& obj,
                         std::wstring& error) {
@@ -1901,6 +1907,8 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
     std::map<std::wstring, std::wstring> top;
     std::wstring templateName;
     bool hasTemplate = false;
+    std::wstring shapeRef;   // `shape: 3` / `shape: core::pill`
+    bool hasShapeRef = false;
 
     NumberLiteral litX, litY, litW, litH, litSW, litSH;
     bool hasX = false, hasY = false, hasW = false, hasH = false;
@@ -1984,6 +1992,28 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         return true;
     };
 
+    // `shape` is both a group and a reference: `(type: rounded, radius: …)` writes
+    // the shape inline, `3` / `core::pill` names an addShape object.
+    auto ApplyShapeValue = [&](const std::wstring& raw) -> bool {
+        std::wstring t = raw;
+        Trim(t);
+        if (!t.empty() && t.front() == L'(') {
+            return MergeGroup(L"shape", raw);
+        }
+        if (hasShapeRef) {
+            error = AtLine(call.line, L"shape 只能引用一个形状对象");
+            return false;
+        }
+        shapeRef = UnquoteText(raw);
+        Trim(shapeRef);
+        if (shapeRef.empty()) {
+            error = AtLine(call.line, L"shape 要写成 (type: …) 或形状对象的编号 / 名字");
+            return false;
+        }
+        hasShapeRef = true;
+        return true;
+    };
+
     for (const std::wstring& arg : SplitArgs(call.args)) {
         std::wstring name, value;
         if (arg.empty()) {
@@ -2018,7 +2048,12 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             }
             for (const std::wstring& part : SplitArgs(inner.substr(1, inner.size() - 2))) {
                 std::wstring n, v;
-                if (!SplitNamed(part, n, v) || !MergeGroup(Lower(n), v)) {
+                if (!SplitNamed(part, n, v)) {
+                    error = AtLine(call.line, L"override 只能包含六组参数");
+                    return false;
+                }
+                const std::wstring innerKey = Lower(n);
+                if (innerKey == L"shape" ? !ApplyShapeValue(v) : !MergeGroup(innerKey, v)) {
                     error = AtLine(call.line, L"override 只能包含六组参数");
                     return false;
                 }
@@ -2028,11 +2063,11 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         } else if (key == L"size" || key == L"position" || key == L"pos" ||
                    key == L"fill" || key == L"border" || key == L"text" ||
                    key == L"label" || key == L"shape") {
-            if (hasTemplate) {
+            if (hasTemplate && key != L"shape") {
                 error = AtLine(call.line, L"template 对象只能写模板参数，覆盖请用 override");
                 return false;
             }
-            if (!MergeGroup(key, value)) {
+            if (!(key == L"shape" ? ApplyShapeValue(value) : MergeGroup(key, value))) {
                 return false;
             }
         } else if (key == L"x" || key == L"left" || key == L"y" || key == L"top" ||
@@ -2080,6 +2115,26 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             error = AtLine(call.line, L"不认识的 template “" + templateName + L"”");
             return false;
         }
+    }
+
+    // A shape object supplies the kind and the radius before the groups are read,
+    // so an object may still override the radius it inherited.
+    if (hasShapeRef) {
+        ObjectShapeKind refKind = ObjectShapeKind::Rectangle;
+        double refRadius = 0.0;
+        bool refPercent = true;
+        int refIndex = -1;
+        if (!ResolveShapeRef(chart, shapeRef, chartPercent, call.line, refKind, refRadius,
+                             refPercent, refIndex, error)) {
+            return false;
+        }
+        obj.shapeKind = refKind;
+        obj.shapeRadius = refRadius;
+        obj.shapeRadiusPercent = refPercent;
+        obj.shapeIndex = refIndex;
+        // A shape that carries a corner radius applies it here; the object may
+        // still write its own radius, which the groups below pick up.
+        obj.hasShapeRadius = refKind != ObjectShapeKind::Rectangle && refRadius > 0.0;
     }
 
     auto NeedLit = [&](const std::wstring& v, NumberLiteral& lit, const wchar_t* why) -> bool {
@@ -3004,6 +3059,146 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
     chart.colors.push_back(color);
     chart.moduleSlots[def->fullName] = next;
     out = next;
+    return true;
+}
+
+// `addShape(index: N, type: …[, radius: R])` — the one shape parser, shared by a
+// chart's own declaration and by a module object materialised on first mention.
+bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
+                    ChartShape& shape, bool& hasIndex, std::wstring& why) {
+    bool hasType = false;
+    for (const std::wstring& arg : args) {
+        std::wstring name, value;
+        if (arg.empty()) {
+            continue;
+        }
+        if (!SplitNamed(arg, name, value)) {
+            why = L"addShape 的参数要写成 name: value";
+            return false;
+        }
+        const std::wstring key = Lower(name);
+        if (key == L"index" || key == L"number" || key == L"id" || key == L"n") {
+            if (!ParseInteger(value, shape.index) || shape.index < 0 || shape.index > 65535) {
+                why = L"addShape 的 index 要是 0 到 65535 的整数";
+                return false;
+            }
+            hasIndex = true;
+        } else if (key == L"type" || key == L"kind" || key == L"shape") {
+            if (!ParseShapeKind(value, shape.kind)) {
+                why = L"shape.type 要写成 rectangle / round / rounded";
+                return false;
+            }
+            hasType = true;
+        } else if (key == L"radius" || key == L"corner") {
+            if (!ParseShapeRadius(value, chartPercent, shape.radius, shape.radiusPercent)) {
+                why = L"shape.radius 不是数字，或单位不对";
+                return false;
+            }
+            if (shape.radius < 0.0) {
+                why = L"shape.radius 不能是负数";
+                return false;
+            }
+        } else {
+            why = L"addShape 不支持参数 “" + name + L"”";
+            return false;
+        }
+    }
+    if (!hasType) {
+        why = L"addShape 必须指定 type（rectangle / round / rounded）";
+        return false;
+    }
+    return true;
+}
+
+// A shape reference is the chart's own number or a module object. The first
+// mention of `core::pill` allocates a number, parses the module's addShape
+// arguments with that number injected, and remembers the slot.
+bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, size_t line,
+                     ObjectShapeKind& kind, double& radius, bool& radiusPercent,
+                     int& shapeIndex, std::wstring& error) {
+    std::wstring value = text;
+    Trim(value);
+
+    double number = 0.0;
+    if (ParseNumber(value, number)) {
+        if (number < 0.0 || number > 65535.0 ||
+            number != static_cast<double>(static_cast<int>(number))) {
+            error = AtLine(line, L"形状编号要是 0 到 65535 的整数");
+            return false;
+        }
+        const ChartShape* shape = chart.FindShape(static_cast<int>(number));
+        if (shape == nullptr) {
+            error = AtLine(line, L"shape " + std::to_wstring(static_cast<int>(number)) +
+                                 L" 还没有用 addShape 声明");
+            return false;
+        }
+        kind = shape->kind;
+        radius = shape->radius;
+        radiusPercent = shape->radiusPercent;
+        shapeIndex = shape->index;
+        return true;
+    }
+
+    const preproc::ObjectDef* def = nullptr;
+    if (g_modules != nullptr) {
+        for (const preproc::ObjectDef& candidate : g_modules->objects) {
+            if (candidate.fullName == value) {
+                def = &candidate;
+                break;
+            }
+        }
+    }
+    if (def == nullptr) {
+        error = AtLine(line, L"shape 要么写形状编号，要么写模块里的形状对象（模块::名字）；"
+                             L"找不到 “" + value + L"”");
+        return false;
+    }
+
+    const auto known = chart.moduleShapes.find(def->fullName);
+    if (known != chart.moduleShapes.end()) {
+        const ChartShape* shape = chart.FindShape(known->second);
+        if (shape == nullptr) {
+            error = AtLine(line, L"模块对象 “" + def->fullName + L"” 的形状槽位丢了");
+            return false;
+        }
+        kind = shape->kind;
+        radius = shape->radius;
+        radiusPercent = shape->radiusPercent;
+        shapeIndex = shape->index;
+        return true;
+    }
+
+    const std::wstring gen = Lower(def->generator);
+    if (gen != L"addshape" && gen != L"add_shape" && gen != L"shape") {
+        error = AtLine(line, L"“" + def->fullName + L"” 是 " + def->generator +
+                             L" 生成的对象，不能当形状用");
+        return false;
+    }
+
+    int next = 0;
+    for (const ChartShape& existing : chart.shapes) {
+        if (existing.index >= next) {
+            next = existing.index + 1;
+        }
+    }
+
+    ChartShape shape;
+    shape.line = def->line;
+    bool hasIndex = false;
+    const std::wstring args = def->args.empty() ? (L"index: " + std::to_wstring(next))
+                                                : (def->args + L", index: " + std::to_wstring(next));
+    std::wstring why;
+    if (!ParseShapeArgs(SplitArgs(args), chartPercent, shape, hasIndex, why)) {
+        error = AtLine(line, L"模块对象 “" + def->fullName + L"” 有问题：" + why);
+        return false;
+    }
+    shape.index = next;
+    kind = shape.kind;
+    radius = shape.radius;
+    radiusPercent = shape.radiusPercent;
+    shapeIndex = next;
+    chart.shapes.push_back(shape);
+    chart.moduleShapes[def->fullName] = next;
     return true;
 }
 
@@ -4019,6 +4214,42 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.colors.push_back(std::move(color));
     }
 
+    // addShape: a shape is an object of its own, so every addObject that names it
+    // shares one declaration instead of repeating the group.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addshape" && fn != L"add_shape" && fn != L"shape") {
+            continue;
+        }
+        if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
+            error = AtLine(call.line, L"addShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            return false;
+        }
+        if (call.reference >= 0 || call.hasTransform) {
+            error = AtLine(call.line, L"addShape 是声明，不接受 <reference> / <transform>");
+            return false;
+        }
+        ChartShape shape;
+        shape.line = call.line;
+        bool hasIndex = false;
+        std::wstring why;
+        if (!ParseShapeArgs(SplitArgs(call.args), chartPercent, shape, hasIndex, why)) {
+            error = AtLine(call.line, L"addShape：" + why);
+            return false;
+        }
+        if (!hasIndex) {
+            error = AtLine(call.line, L"addShape 必须指定 index");
+            return false;
+        }
+        if (const ChartShape* existing = chart.FindShape(shape.index)) {
+            error = AtLine(call.line, L"addShape 的 index " + std::to_wstring(shape.index) +
+                                          L" 和第 " + std::to_wstring(existing->line) +
+                                          L" 行重复了");
+            return false;
+        }
+        chart.shapes.push_back(shape);
+    }
+
     // addObject: a text / shape object drawn inside one chart window's client area.
     // Only the declaration is stored for now; the player paints it on the stage.
     for (const Call& call : calls) {
@@ -4313,6 +4544,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         if (fn == L"addobject" || fn == L"add_object" || fn == L"object") {
             continue;   // objects were collected above, they carry no timeline yet
+        }
+        if (fn == L"addshape" || fn == L"add_shape" || fn == L"shape") {
+            continue;   // shapes were collected above, they carry no timeline
         }
         if (call.reference >= 0 &&
             (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||

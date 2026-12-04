@@ -394,9 +394,10 @@ enum class TextDirection : int {
     Vertical = 1,
 };
 
-// Shape resources (`ChartShape` / `Chart.shapes`) are no longer declarable from
-// a chart: `shape` is the sixth parameter group of addObject. The table stays in
-// the compiled layout, always empty, so older tables still load.
+// addShape(index: N, type: rectangle | round | rounded, radius: R) — a shape is
+// an object in its own right, so a chart can name one and every addObject that
+// says `shape: N` (or `shape: core::pill`) shares it. `shape` is also still the
+// sixth parameter group of addObject, for one-off shapes.
 // `radius` only matters for `rounded`: a bare number is a fraction of the
 // shorter side (0.1 = 10%), a `px` value is absolute pixels, `pt` also means a
 // fraction.
@@ -468,6 +469,7 @@ struct ChartObject {
     double           shapeRadius = 0.0;
     bool             shapeRadiusPercent = true;
     bool             hasShapeRadius = false;   // radius was written on the object
+    int              shapeIndex = -1;          // the addShape it borrowed, -1 = inline
     double           transparent = 0.0;
     double           degree = 0.0;
     // Uniform scale around the object-box centre. 1 = original size. Shape-only
@@ -531,15 +533,16 @@ struct Chart {
     std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
     std::vector<ChartWindow> windows;   // addWindow declarations, in file order
     std::vector<ChartColor> colors;     // addColor declarations, in file order
-    std::vector<ChartShape> shapes;     // reserved, always empty (no addShape)
+    std::vector<ChartShape> shapes;     // addShape declarations, in file order
     std::vector<ChartObject> objects;   // addObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
 
     // Objects borrowed from a module (#define in an included library) get a
     // chart-local number the first time the chart mentions them, which is where
-    // they land in `colors` / `windows` / `objects`. The chart owns the numbers;
-    // the module only owns the definition.
+    // they land in `colors` / `shapes` / `windows` / `objects`. The chart owns
+    // the numbers; the module only owns the definition.
     std::map<std::wstring, int> moduleSlots;   // "core::purple" -> colour index
+    std::map<std::wstring, int> moduleShapes;  // "core::pill" -> shape index
 
     bool   Empty() const;
     size_t MoveCount() const;

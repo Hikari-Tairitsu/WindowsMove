@@ -2079,3 +2079,43 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 - addWindow / addObject 生成的模块对象还没接（只有颜色接上了）。窗口和对象要处理
   互相引用（对象挂在 window 上、对象之间引用颜色），等对象层重写时一起做。
 - 模块对象目前只能"被引用时"实例化，还没有"把库里的对象全量导入"的写法。
+
+================================================================================
+十、shape 变成真正的对象（2026-12-04 深夜，紧接着第九节）
+================================================================================
+
+1) 语法
+   addShape(index: N, type: rectangle | round | rounded [, radius: R])
+   addObject(…, shape: 0)         谱面自己的形状，编号归谱面
+   addObject(…, shape: core::pill) 库里 #define 的形状，首次提到才分配编号
+   addObject(…, shape: (type: round))   行内写法保留，一次性形状不用声明
+   对象自己写 radius: 会盖掉形状带来的半径。
+
+2) 实现
+   - chart.h：ChartShape 重新启用（不再是"恒空"），Chart 新增 moduleShapes，
+     ChartObject 新增 shapeIndex（借的是哪个 addShape）。
+   - chart.cpp：ParseShapeArgs 是唯一的形状解析器（谱面声明与模块实例化共用）；
+     ResolveShapeRef 处理编号 / 模块对象 / 槽位复用；ParseGroupedObject 里
+     MergeGroup 旁边加了 ApplyShapeValue，shape: 后面是 ( 就走组，否则走引用，
+     override 里也能写 shape。
+   - 继承来的半径会置 hasShapeRadius，否则 compiled 层 shapeRadiusSet 是 false，
+     绘制时圆角会被忽略（这个坑踩过一次：pill 渲染成直角方块）。
+   - preproc.cpp：Qualify 增加 homeModule 参数，模块内部定义的参数里的裸名字
+     解析到本模块（core::tile），#define 的参数在定义处就规范化。
+
+3) 库与示例
+   - lib\core.wmc：新增 tile / pill / disc 三个形状，card 改用 shape: tile。
+   - charts\demo\modules.wmc：本地 addShape(0) + 库里 pill + 行内三种用法各一。
+   - charts\README.md：新增"形状也是对象"一节。
+
+4) 验证
+   - --selftest 0 failure，新增三条：addShape 共享 + 行内仍行内、core::tile 借成
+     一个槽位用两次、shape: 9 未声明会报错。
+   - charts\demo\modules.wmc --check：objects 4 / colors 4 / shapes 2。
+   - 老谱面 --diff 仍 0.00 px。
+   - 截图 E:\DoubaoScratch\shots\shapes-0.png（1536x864）：左卡圆角来自本地
+     addShape(0)、中间胶囊来自 core::pill、右侧行内 radius 0.02。
+
+【还没做的】
+- addObject 的 template 参数还不能写成模块对象（template: core::card）。
+- 模块的 addWindow 对象仍未接；窗口没有 template / 引用机制。

@@ -2042,7 +2042,8 @@ int RunSelfTest() {
             L"#module core\n"
             L"#define purple=addColor(type: pure, rgb: \"#A78BFA\")\n"
             L"#define card=addObject(size: (width: 0.3, height: 0.2),\n"
-            L"                   shape: (type: rounded, radius: 0.08))\n";
+            L"                   shape: (type: rounded, radius: 0.08))\n"
+            L"#define tile=addShape(type: rounded, radius: 0.1)\n";
         const std::wstring dir = wmove::platform::TempDirectory();
         const std::wstring libPath = dir + L"wmove-preproc-selftest" + L".wmc";
         if (!wmove::platform::WriteUtf8File(libPath, lib)) {
@@ -2067,8 +2068,8 @@ int RunSelfTest() {
                 printf("\n");
                 ++failures;
             } else {
-                if (flat.objects.size() != 2) {
-                    printf("[FAIL] preproc: expected 2 object definitions, got %zu\n",
+                if (flat.objects.size() != 3) {
+                    printf("[FAIL] preproc: expected 3 object definitions, got %zu\n",
                            flat.objects.size());
                     ++failures;
                 } else if (flat.objects[0].fullName != L"core::purple" ||
@@ -2079,7 +2080,7 @@ int RunSelfTest() {
                     printf("[FAIL] preproc: a multi-line #define lost its arguments\n");
                     ++failures;
                 } else {
-                    printf("[OK] preproc: 2 objects from an included module\n");
+                    printf("[OK] preproc: 3 objects from an included module\n");
                 }
                 if (flat.included.size() != 2) {
                     printf("[FAIL] preproc: the entry and one include should be listed, got %zu\n",
@@ -2136,6 +2137,107 @@ int RunSelfTest() {
                 ++failures;
             } else {
                 printf("[OK] module colour: core::purple borrowed as slot 1, used twice\n");
+            }
+
+            // A shape is an object too: declared once, referenced by objects.
+            wmove::Chart shaped;
+            const std::wstring shapeSource =
+                L"Units:ms\n"
+                L"Duration:1000\n"
+                L"CoordUnits:percent\n"
+                L"addColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                L"addShape(index: 2, type: rounded, radius: 0.1)\n"
+                L"addShape(index: 0, type: round)\n"
+                L"addObject(index: 0, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0),"
+                L" shape: 2)\n"
+                L"addObject(index: 1, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.4, y: 0.1), fill: (type: color, color: 0),"
+                L" shape: 0)\n"
+                L"addObject(index: 2, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.7, y: 0.1), fill: (type: color, color: 0),"
+                L" shape: (type: rounded, radius: 0.02))\n";
+            if (!wmove::ParseChartText(shapeSource, shaped, error)) {
+                printf("[FAIL] shape object: ");
+                WriteStdout(error);
+                printf("\n");
+                ++failures;
+            } else if (shaped.shapes.size() != 2 || shaped.objects.size() != 3) {
+                printf("[FAIL] shape object: expected 2 shapes / 3 objects, got %zu / %zu\n",
+                       shaped.shapes.size(), shaped.objects.size());
+                ++failures;
+            } else if (shaped.objects[0].shapeKind != wmove::ObjectShapeKind::Rounded ||
+                       std::fabs(shaped.objects[0].shapeRadius - 0.1) > 1e-9 ||
+                       shaped.objects[0].shapeIndex != 2) {
+                printf("[FAIL] shape object: object 0 should inherit shape 2 "
+                       "(rounded, 0.1), got kind %d radius %.4f slot %d\n",
+                       static_cast<int>(shaped.objects[0].shapeKind),
+                       shaped.objects[0].shapeRadius, shaped.objects[0].shapeIndex);
+                ++failures;
+            } else if (shaped.objects[1].shapeKind != wmove::ObjectShapeKind::Round ||
+                       shaped.objects[1].shapeIndex != 0) {
+                printf("[FAIL] shape object: object 1 should use shape 0 (round)\n");
+                ++failures;
+            } else if (shaped.objects[2].shapeIndex != -1 ||
+                       std::fabs(shaped.objects[2].shapeRadius - 0.02) > 1e-9) {
+                printf("[FAIL] shape object: the inline form should stay inline\n");
+                ++failures;
+            } else {
+                printf("[OK] shape object: addShape shared by two objects, inline still inline\n");
+            }
+
+            // A module shape is materialised on first mention, once.
+            wmove::Chart borrowedShape;
+            const std::wstring moduleShapeSource =
+                L"#include \"" + libPath + L"\"\n"
+                L"using namespace core;\n"
+                L"Units:ms\n"
+                L"Duration:1000\n"
+                L"CoordUnits:percent\n"
+                L"addColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                L"addObject(index: 0, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0),"
+                L" shape: tile)\n"
+                L"addObject(index: 1, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.4, y: 0.1), fill: (type: color, color: 0),"
+                L" shape: core::tile)\n";
+            if (!wmove::ParseChartSource(moduleShapeSource, L"inline.wmc", borrowedShape, error)) {
+                printf("[FAIL] module shape: ");
+                WriteStdout(error);
+                printf("\n");
+                ++failures;
+            } else if (borrowedShape.shapes.size() != 1) {
+                printf("[FAIL] module shape: expected 1 shape, got %zu\n",
+                       borrowedShape.shapes.size());
+                ++failures;
+            } else if (borrowedShape.objects[0].shapeIndex != borrowedShape.shapes[0].index ||
+                       borrowedShape.objects[1].shapeIndex != borrowedShape.shapes[0].index ||
+                       borrowedShape.objects[0].shapeKind != wmove::ObjectShapeKind::Rounded) {
+                printf("[FAIL] module shape: both mentions should share one slot\n");
+                ++failures;
+            } else {
+                printf("[OK] module shape: core::tile borrowed as one shape, used twice\n");
+            }
+
+            // An undeclared number is an error, not a silent rectangle.
+            wmove::Chart missingShape;
+            const std::wstring missingSource =
+                L"Units:ms\n"
+                L"Duration:1000\n"
+                L"addColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                L"addObject(index: 0, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0),"
+                L" shape: 9)\n";
+            if (wmove::ParseChartText(missingSource, missingShape, error)) {
+                printf("[FAIL] shape object: shape 9 should not exist\n");
+                ++failures;
+            } else if (error.find(L"addShape") == std::wstring::npos) {
+                printf("[FAIL] shape object: the error should mention addShape, got: ");
+                WriteStdout(error);
+                printf("\n");
+                ++failures;
+            } else {
+                printf("[OK] shape object: undeclared shape is reported\n");
             }
         }
         wmove::platform::RemoveFile(libPath);

@@ -188,8 +188,10 @@ const ObjectDef* FindBare(const Ctx& c, const std::wstring& name) {
 
 // Rewrites every object reference in `line` into its canonical `module::name`
 // form, so the layers above only ever see one spelling per object. Text inside
-// string literals is never touched.
-std::wstring Qualify(Ctx& c, const std::wstring& line, bool& changed) {
+// string literals is never touched. Inside a module file, a bare name also
+// resolves to that module's own objects, the way a class sees its own members.
+std::wstring Qualify(Ctx& c, const std::wstring& line, const std::wstring& homeModule,
+                     bool& changed) {
     std::wstring out;
     size_t i = 0;
     changed = false;
@@ -249,6 +251,13 @@ std::wstring Qualify(Ctx& c, const std::wstring& line, bool& changed) {
             out += d->fullName;
             changed = true;
             continue;
+        }
+        if (!homeModule.empty()) {
+            if (const ObjectDef* own = FindQualified(c, homeModule, first)) {
+                out += own->fullName;
+                changed = true;
+                continue;
+            }
         }
         out += first;
     }
@@ -527,7 +536,10 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
                 def.module = moduleName;
                 def.fullName = moduleName.empty() ? name : moduleName + L"::" + name;
                 def.generator = generator;
-                def.args = callArgs;
+                // Names inside the definition are resolved where the definition
+                // lives, not where it is used.
+                bool qualified = false;
+                def.args = Qualify(c, callArgs, moduleName, qualified);
                 def.file = display;
                 def.line = n + 1;
                 if (c.objects.count(def.fullName) != 0) {
@@ -608,7 +620,7 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
         }
 
         bool changed = false;
-        const std::wstring line = Qualify(c, lines[n], changed);
+        const std::wstring line = Qualify(c, lines[n], moduleName, changed);
         Emit(c, line, origin);
     }
 

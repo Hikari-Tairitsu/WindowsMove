@@ -14,6 +14,12 @@
 
 #define mainWindow=addWindow(x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)
 
+# 形状也是对象：#define 一个 addShape，谱面里用 shape: tile 引用，
+# 一处声明、多个对象共用。
+#define tile=addShape(type: rounded, radius: 0.08)
+#define pill=addShape(type: rounded, radius: 0.5)
+#define disc=addShape(type: round)
+
 #define backdrop=addObject(size: (width: 1, height: 1),
                     position: (x: 0, y: 0, layer: -10),
                     fill: (type: color, color: ink),
@@ -22,4 +28,4 @@
 #define card=addObject(size: (width: 0.3, height: 0.2),
                 position: (x: 0.05, y: 0.08, layer: -4),
                 fill: (type: color, color: sunset),
-                shape: (type: rounded, radius: 0.08), space: view)
+                shape: tile, space: view)

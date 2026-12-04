@@ -10,7 +10,7 @@
 | --- | --- |
 | `basic\hello.wmc` | 最小谱面：只有 `movePosition` + `controlSize`，没有对象 |
 | `window\object-grouped.wmc` | 六组对象全要素：铺底、linear 90°、radial、surround、图片填充、旋转 + `center`、竖排双点划线、`template` + `override` |
-| `demo\modules.wmc` | 模块玩法：`#include <core>` + `using namespace core` |
+| `demo\modules.wmc` | 模块玩法：`#include <core>` + `using namespace core`，颜色与形状都从库里借 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -43,6 +43,24 @@ using core as c;                     给模块起别名，作用范围同 C++（
 那套编号只属于谱面自己，库里不写 `index`。
 
 被 `#include` 的文件只允许 `#module` / `#include` / `#define` / `using`，写谱面语句会报错。
+
+## 形状也是对象
+
+`shape` 不只是 `addObject` 的第六组参数，它自己就是一个能声明、能共享的对象：
+
+```
+addShape(index: 0, type: rounded, radius: 0.08)    谱面自己声明，编号归谱面
+addObject(index: 1, … shape: 0)                     引用它
+addObject(index: 2, … shape: core::pill)            引用库里的形状
+addObject(index: 3, … shape: (type: round))         行内写，一次性形状
+```
+
+`type` 是 `rectangle` / `round` / `rounded`；`radius` 只对 `rounded` 有意义（`round` 带半径
+就是那个半径的圆），裸数字按 `CoordUnits` 走，`px` 是绝对像素，`pt` / `%` 是按短边比例。
+
+模块里一样写 `#define pill=addShape(type: rounded, radius: 0.5)`，谱面第一次提到
+`shape: pill` 时才分配编号，同一张谱面里再提还是同一个——和颜色一条规矩。
+对象自己写 `radius:` 会盖掉形状带来的半径。
 
 ## 旧示例
 

@@ -22,6 +22,9 @@ bindWindow(index: 0, target: self)
 # 才由编译器分配一个（这里是 1），同一张谱面里再提一次还是同一个。
 addColor(index: 0, type: pure, rgb: "#0B1020", transparent: 0)
 
+# 形状也是对象，谱面自己声明的形状有自己的编号
+addShape(index: 0, type: rounded, radius: 0.08)
+
 addObject(index: 0,
           size: (width: 1, height: 1),
           position: (x: 0, y: 0, layer: -10),
@@ -34,11 +37,18 @@ addObject(index: 1,
           position: (x: 0.05, y: 0.08, layer: -4),
           fill: (type: color, color: purple),
           text: (content: "库里的颜色", align: center, color: 0),
-          shape: (type: rounded, radius: 0.08), space: view, window: 0)
+          shape: 0, space: view, window: 0)
 
 # 也可以写全名；同一对象不会重复分配编号
 addObject(index: 2,
           size: (width: 0.3, height: 0.2),
           position: (x: 0.4, y: 0.08, layer: -4),
           fill: (type: color, color: core::sunset),
-          shape: (type: rounded, radius: 0.08), space: view, window: 0)
+          shape: core::pill, space: view, window: 0)
+
+# 行内写法仍然可用：一次性形状不必单独声明
+addObject(index: 3,
+          size: (width: 0.24, height: 0.2),
+          position: (x: 0.72, y: 0.08, layer: -4),
+          fill: (type: color, color: core::ocean),
+          shape: (type: rounded, radius: 0.02), space: view, window: 0)
