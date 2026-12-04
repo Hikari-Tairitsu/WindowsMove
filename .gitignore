@@ -9,6 +9,9 @@ obj/
 *.lib
 *.exe
 
+# demo builds are deliverables, not build output
+!appVersion/**/*.exe
+
 # compiled score tables and debug traces
 *.wmb
 *.error.txt

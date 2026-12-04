@@ -2145,3 +2145,16 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 【还没做的】
 - SYNTAX.pdf 没有跟着重生成（仓库里没有生成脚本），它现在还是 add* 版本的旧文档，
   SYNTAX.md 已经更新，需要时用原来的排版流程重导一次。
+
+================================================================================
+十二、appVersion\demo1：旧程序的发布副本
+================================================================================
+
+- 新目录 appVersion\demo1\，放的是 48554c7（语言重写之前那一版）编出来的 exe：
+  WindowsMove-demo1.exe（1,460,224 字节），另带 charts\basic\hello.txt、
+  charts\window\object-grouped.txt、charts\window\images\bg.png 和一份 README。
+- 构建方式：git worktree add E:\DoubaoScratch\tmp\demo1-src 48554c7 --detach，
+  在那棵树上跑 build.bat；worktree 用完可以 git worktree remove 掉。
+- 验证：--selftest 0 failure；--check 两份谱面都通过（在 demo1 目录下用相对路径跑）。
+- .gitignore 加了 !appVersion/**/*.exe，让这个 exe 能进仓库（其余 *.exe 仍忽略）。
+- 这一版没有模块系统，生成函数还是 add*，谱面是 .txt。
