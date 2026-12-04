@@ -1966,9 +1966,15 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 * 6c2300d frontend: move the win32 panel under platform/win32, split the entry point
 * 3b59015 selftest: drive probe windows through the platform layer
 
+【legacy 已归档】
+* src\legacy\（animator/overlay/path/pathfile + path-demo.txt.old，共 9 个文件）
+  整体 git mv 到 archive\2026-12-04-legacy-win32\，不再留在源码树里。
+  它们不参与编译，也没有任何 .cpp/.h 引用。
+* 于是 src\ 现在只有：main / cli / selftest / app.h / chart / compiled / player
+  + platform\（接口）+ platform\win32\（唯一后端）。
+* 归档后重新 build 通过，--selftest 0 failure。
+
 【还没做的】
-1. src\legacy\ 里 animator/overlay/path/pathfile 仍是旧 Win32 代码，不参与编译。
-   要么删掉，要么整体移到 archive\ 下 —— 待用户定。
 2. 形状表（ChartShape / Chart.shapes / FindShape）恒为空，是否彻底删除 —— 待定。
 3. 编译表是否升版本号 —— 待定。
 4. core 是否下沉到 src\core\ —— 纯路径调整，等真的开 mac 分支再做。
