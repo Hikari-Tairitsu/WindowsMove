@@ -2158,3 +2158,61 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 - 验证：--selftest 0 failure；--check 两份谱面都通过（在 demo1 目录下用相对路径跑）。
 - .gitignore 加了 !appVersion/**/*.exe，让这个 exe 能进仓库（其余 *.exe 仍忽略）。
 - 这一版没有模块系统，生成函数还是 add*，谱面是 .txt。
+
+================================================================================
+十三、任意形状：顶点表 / 路径命令 / 生成函数插件（第 76c553a）
+================================================================================
+
+1) 语言层（三种写法，一种内部表示）
+   type: polygon, points: ((x,y), ...)            顶点表，至少 3 点，自动闭合
+   type: path, path: "M0,0 L1,0 Q0.5,1 0,0.6 Z"     命令流，第二个 M 就是挖洞
+   type: star / ngon / arrow / cross …              生成函数（插件）
+   坐标一律是形状盒子的比例（0,0 左上 / 1,1 右下），所以缩放、做尺寸动画时
+   轮廓自动跟着拉伸。三种写法都能写在 createShape、库的 #define、以及对象里
+   行内 shape: (…) 三处；行内写任意轮廓时会自动生成一条无名形状进形状表。
+
+2) 内部表示
+   platform::ShapeKind::Path + PathOp{cmd, p[3]}（Move/Line/Quad/Cubic/Close）。
+   canvas_win32 的 BuildShapePath 把 op 翻成 GDI+ 路径，所以 Fill / Stroke /
+   DrawImage 的裁剪一行都没改。多子路径 = 洞（GDI+ alternate 规则）。
+
+3) 生成函数是插件（用户点名要的形式）
+   src\shapegen.h    接口：Param / Request（Take / TakeFraction / TakeCount /
+                     Get / TakeWord）、Builder、Register、Build、Types、Registrar。
+   src\shapegen.cpp  只有注册表与参数工具，不认识任何具体形状。
+   src\shapegen_gallery.cpp  内置 star / ngon / arrow / cross 的几何与注册。
+   编译器一侧（chart.cpp 的 BuildShapeOutline）只做「基础三种以外就交给注册表」；
+   没注册的名字报错并列出全部可用名字。把 gallery 从 build.bat 删掉，这些名字
+   就从语言的词表里消失——插件边界是真的。
+
+4) .wmb v11
+   形状表每条记录后追加：op 数 + 每条 (int cmd, 3 × (f64 x, f64 y))；
+   对象行末尾追加 shapeSlot（借用的形状编号，-1 = 普通三种）。轮廓只存一份。
+   v3~v10 仍能读，路径为空。compiled.h 的 CompiledShape 有 path，
+   CompiledObject 有 shapeSlot；播放器 DrawnObject 有 shapePath（每帧按盒子缩放）。
+
+5) 库与示例
+   lib\core.wmc 新增 triangle / diamond / ring / star5 / hexagon / arrow / plus。
+   charts\demo\shapes-any.wmc 是新演示：三种写法 + 行内 + 描边，共 9 个对象。
+   SYNTAX.md 新增 5.4.3（命令表、洞、参数表、插件写法），10.2 补 v11 说明；
+   charts\README.md 新增「任意形状」一节。
+
+6) 验证
+   build.bat /W4 /WX 通过；--selftest 0 failure（新增 3 条：三种写法 + v11 往返 +
+   坏 path / 未知生成函数的报错）；charts\ 下全部 .wmc --check 通过；
+   shapes-any / modules 的 --diff 都是 0.00 px。
+   截图 E:\DoubaoScratch\shots\anyshape-0.png（1536x864）：三角形、带洞菱形、
+   五角星、六边形、箭头、十字、行内多边形、描边星形都正确。
+
+【顺带修的】
+- --diff 现在会说清哪个字段不一样（why 行），不再只丢一个 1000000。
+  同时发现并修掉一个早已存在的比较误报：hasShapeWidth 为假时两侧的
+  shapeWidthPercent 缺省值不同，以前只是没有谱面踩到。
+
+【还没做的】
+- 圆弧命令 A/a 未实现（只到 Q / C，贝塞尔够用）；填充规则固定 alternate，
+  没有 nonzero 选项。
+- 生成函数的参数目前是静态的：还不能把 points / inner 交给 animateParameter。
+- SYNTAX.pdf 仍是旧版（仓库无生成脚本），SYNTAX.md 已是最新。
+- 模块的 createWindow / createObject 实例化、createObject 的 template 写模块
+  对象、内置模板下沉到库、build.bat 里的 <windows.h> 检查，都还没动。
