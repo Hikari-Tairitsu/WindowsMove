@@ -1697,3 +1697,14 @@ WindowsMove 交接文档  (HANDOFF)
 * 待提交：src/*（chart.h/cpp、compiled.cpp、player.cpp、ui.h/cpp、main.cpp）、
   archive/2026-12-04-pre-grouped/、charts/（新 hello.txt + 重写 README +
   object-grouped.txt 删 Syntax 行）、SYNTAX.md/pdf、README.md、HANDOFF.txt。
+
+--------------------------------------------------------
+2026-12-04 起：代码重构阶段（逐步推进）
+--------------------------------------------------------
+* 基线：714a108（六组唯一写法），tag baseline-sixgroup，已推远端。
+* 备份：WindowsMove-714a108-2026-12-04-sixgroup.zip
+  与 WindowsMove-ca032ee-2026-12-04.zip 同放在
+  D:\Sort - Disk D\Works\Projects\Mine\WindowsMove-archive\
+  仓库内另有一份 archive\2026-12-04-pre-grouped\（pre-grouped 快照）。
+* 约定：重构按步骤推进，每步编译 + --selftest 过关后再提交；
+  需要回退时 git checkout 714a108 或切到 TAG baseline-sixgroup。
