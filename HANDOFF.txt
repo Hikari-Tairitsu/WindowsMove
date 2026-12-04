@@ -1708,3 +1708,70 @@ WindowsMove 交接文档  (HANDOFF)
   仓库内另有一份 archive\2026-12-04-pre-grouped\（pre-grouped 快照）。
 * 约定：重构按步骤推进，每步编译 + --selftest 过关后再提交；
   需要回退时 git checkout 714a108 或切到 TAG baseline-sixgroup。
+
+--------------------------------------------------------
+2026-12-04 重构第 1 步：平台层落地（所有 Win32 从核心层剥离）
+--------------------------------------------------------
+【目录】
+* src\platform\types.h      中立几何/颜色：Point{int x,y}、Size{int cx,cy}、
+                            Rect{left,top,right,bottom}（Width/Height/Empty/
+                            TopLeft/Extent/Offset/==）、Rgba{r,g,b,a} + MakeRgba。
+                            此层禁止 include 任何平台头。
+* src\platform\window.h     窗口与显示器：WindowId(=uintptr_t)、kNoWindow、
+                            Monitor{rect,work,primary,native}、Monitors()、
+                            VirtualScreenRect()、WindowInfo{id,title,className,
+                            pid,frame}、TopLevelWindows()、Alive/Frame/
+                            ClientRectOnScreen/SetFrame/SetPosition/
+                            RestoreIfMaximized/IsTopmost/PlaceBelow/BringToFront/
+                            Focus/MonitorIndexOf/MoveToAdjacentMonitor/
+                            MoveToMonitorIndex/CenterOnMonitor/SnapToSide/
+                            ToggleMaximize、FromNativeHandle/ToNativeHandle。
+* src\platform\system.h     Init()/Shutdown()、NowSeconds/NowTicks/SleepMs、
+                            WaitForFrame()（有合成器时等下一帧）、ExecutableDir、
+                            LocalTimeStamp、ToUtf8/ToWide。
+* src\platform\file.h       ReadAllBytes（含 8 MB 上限）、DecodeText（UTF-16LE
+                            BOM → UTF-8 → ANSI 回退）、WriteUtf8File（可带 BOM）、
+                            RemoveFile/FileExists/DirectoryExists/AbsolutePath/
+                            JoinPath。
+* src\platform\win32\       唯一的 Win32 实现目录：window_win32.cpp、
+                            system_win32.cpp、file_win32.cpp。
+* 旧 src\move_window.h/.cpp 已删除（逻辑原样搬进 window_win32.cpp）。
+
+【核心层已去 Win32】
+* chart.h：不再 include <windows.h>，改用 platform/types.h；
+  MoveSegment::points、SizeSegment::from/to、ChartSample::center/size 全部换成
+  platform::Point/Size；ChartWindow::x/y 从 LONG 改成 int。
+* chart.cpp：删除 ReadAllBytes/DecodeText/WriteBytes 三处 Win32 实现，改为调用
+  platform::*；错误报告时间戳改用 platform::LocalTimeStamp()；图片路径改用
+  platform::AbsolutePath/JoinPath/FileExists；--check 成功时 platform::RemoveFile
+  清旧的 .error.txt。全文再无 CreateFileW/GetFullPathNameW/GetLocalTime。
+* compiled.h：不再 include <windows.h>；CompiledWindow::rect 为 platform::Rect。
+  compiled.cpp：LONG→int。
+* player.h：InitialRect(int, platform::Rect&)。
+* 命名注意：Win32 宏会把 `FindWindow` 展开成 `FindWindowA`、`DeleteFile` 展开成
+  `DeleteFileW`，所以 Chart::FindWindow / CompiledChart::FindWindow 统一改名为
+  WindowAt()，平台层删除函数叫 RemoveFile()。以后起名避开这两个词。
+
+【构建】
+* build.bat 加 /I"%~dp0src"，源文件表删 move_window.cpp，加
+  platform\win32\{system,window,file}_win32.cpp。
+
+【验证】
+* build 通过（/W4 /WX 无警告）。
+* --selftest：0 failure（含 z-order 真实窗口堆叠、双窗口驱动用例，说明新的
+  window 后端行为与旧的 move_window 一致）。
+* --check charts\basic\hello.txt、charts\window\object-grouped.txt 全 OK。
+* 提交 c469975「platform: split the OS layer out of the core」。
+
+【还没做的（下一步）】
+1. canvas 抽象：platform/canvas.h（Paint/Shape/TextStyle/Canvas 虚接口）+
+   platform/win32/canvas_win32.cpp，把 player.cpp 里约 600 行 GDI+ 自绘
+   （渐变/圆角/文字自动缩放/图片缓存/DIB 背景）整体搬到后端，player 只留布局数学。
+2. stage 窗口：platform/window.h 增加 StageWindow 抽象（创建/销毁/显示/重绘/
+   Z 序），player 的 WndProc、CreateWindowExW、SetWindowPos(HWND_TOPMOST)、
+   GetWindowRect 全部移入后端。
+3. 面板与入口：ui.cpp / main.cpp 归到 src\platform\win32\（或改名 ui_win32.cpp /
+   main_win32.cpp），只保留 HWND↔WindowId 的边界转换；main 里的 DPI/timeBeginPeriod/
+   DwmFlush 改调 platform::Init()/WaitForFrame()。
+4. 收尾：SYNTAX.md 无涉及；README 加一节「分层结构」；确认 archive/ 里的旧源码
+   与 baseline-sixgroup 仍可回退。
