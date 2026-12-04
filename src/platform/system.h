@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "platform/types.h"
 
@@ -40,6 +41,13 @@ std::wstring EnvironmentVariable(const std::wstring& name);
 // Wide <-> UTF-8 conversion for console output.
 std::string  ToUtf8(const std::wstring& text);
 std::wstring ToWide(const std::string& text);
+
+// Writes a wide string to standard output, encoded for whatever the console
+// accepts. Empty strings are ignored. No trailing newline is added.
+void WriteStdout(const std::wstring& text);
+
+// The process command line as wide arguments; [0] is the executable.
+std::vector<std::wstring> CommandLineArgs();
 
 } // namespace platform
 } // namespace wmove

@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <mmsystem.h>
+#include <shellapi.h>
 
 #include <cstdio>
 #include <string>
@@ -168,6 +169,40 @@ std::wstring ToWide(const std::string& text) {
     MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
                         out.data(), need);
     return out;
+}
+
+// Console code pages cannot print wide strings directly, so convert first.
+void WriteStdout(const std::wstring& text) {
+    if (text.empty()) {
+        return;
+    }
+    UINT cp = GetConsoleOutputCP();
+    if (cp == 0) {
+        cp = CP_ACP;
+    }
+    const int need = WideCharToMultiByte(cp, 0, text.c_str(), -1, nullptr, 0, nullptr,
+                                         nullptr);
+    if (need <= 0) {
+        return;
+    }
+    std::vector<char> buf(static_cast<size_t>(need));
+    WideCharToMultiByte(cp, 0, text.c_str(), -1, buf.data(), need, nullptr, nullptr);
+    fputs(buf.data(), stdout);
+}
+
+std::vector<std::wstring> CommandLineArgs() {
+    std::vector<std::wstring> args;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) {
+        return args;
+    }
+    args.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        args.emplace_back(argv[i]);
+    }
+    LocalFree(argv);
+    return args;
 }
 
 } // namespace platform

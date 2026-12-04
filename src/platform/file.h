@@ -4,6 +4,7 @@
 // loading, error reports, diagnostics) call these instead of CreateFileW &
 // friends; implementations live under src/platform/win32.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,9 @@ bool WriteUtf8File(const std::wstring& path, const std::wstring& text,
 bool RemoveFile(const std::wstring& path);
 bool FileExists(const std::wstring& path);
 bool DirectoryExists(const std::wstring& path);
+
+// Size in bytes, or 0 when the file cannot be queried.
+std::uint64_t FileSizeBytes(const std::wstring& path);
 
 // Canonical absolute form (".", ".." and relative segments resolved). Returns
 // the input unchanged when it cannot be resolved.

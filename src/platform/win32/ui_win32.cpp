@@ -2,7 +2,7 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 
-#include "ui.h"
+#include "platform/win32/ui_win32.h"
 
 #include <windows.h>
 #include <commctrl.h>

@@ -121,6 +121,14 @@ bool DirectoryExists(const std::wstring& path) {
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+std::uint64_t FileSizeBytes(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) {
+        return 0;
+    }
+    return (static_cast<std::uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+}
+
 std::wstring AbsolutePath(const std::wstring& path) {
     if (path.empty()) {
         return path;
