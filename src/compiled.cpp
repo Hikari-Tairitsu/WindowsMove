@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 9;
+constexpr uint32_t kVersion = 10;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -122,6 +122,11 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         cc.g = c.g;
         cc.b = c.b;
         cc.a = c.a;
+        cc.kind = static_cast<int>(c.kind);
+        cc.direction = c.direction;
+        cc.controlX = c.controlX;
+        cc.controlY = c.controlY;
+        cc.stops = c.stops;
         out.colors.push_back(cc);
     }
     for (const ChartShape& s : chart.shapes) {
@@ -231,8 +236,10 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         co.wPercent = o->freeSpace ? false : o->wPercent;
         co.hPercent = o->freeSpace ? false : o->hPercent;
         co.space = o->freeSpace ? 1 : 0;
-        co.x = o->x;
-        co.y = o->y;
+        // position.anchor is where position.(x,y) lands: the stored box origin is
+        // the top-left after that shift, matching the live sampler.
+        co.x = o->x - o->anchorX * o->width;
+        co.y = o->y - o->anchorY * o->height;
         co.width = o->width;
         co.height = o->height;
         co.text = o->text;
@@ -251,6 +258,31 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         co.shapeHeightPercent = o->shapeHeightPercent;
         co.hasShapeWidth = o->hasShapeWidth;
         co.hasShapeHeight = o->hasShapeHeight;
+        co.layer = o->layer;
+        co.anchorX = o->anchorX;
+        co.anchorY = o->anchorY;
+        co.centerX = o->centerX;
+        co.centerY = o->centerY;
+        co.fillKind = static_cast<int>(o->fillKind);
+        co.imagePath = o->imagePath;
+        co.borderKind = static_cast<int>(o->borderKind);
+        co.borderLine = static_cast<int>(o->borderLine);
+        co.borderColor = o->borderColorIndex;
+        co.borderThick = o->borderThick;
+        co.borderThickPercent = o->borderThickPercent;
+        co.fontFamily = o->fontFamily;
+        co.fontSize = o->fontSize;
+        co.fontSizePercent = o->fontSizePercent;
+        co.hasFontSize = o->hasFontSize;
+        co.fontWeight = o->fontWeight;
+        co.italic = o->italic;
+        co.textAlign = static_cast<int>(o->textAlign);
+        co.textDirection = static_cast<int>(o->textDirection);
+        co.marginTop = o->marginTop;
+        co.marginRight = o->marginRight;
+        co.marginBottom = o->marginBottom;
+        co.marginLeft = o->marginLeft;
+        co.marginPercent = o->marginPercent;
         if (o->freeSpace) {
             co.xPercent = false;
             co.yPercent = false;
@@ -405,6 +437,18 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutI32(out, c.g);
         PutI32(out, c.b);
         PutI32(out, c.a);
+        PutI32(out, c.kind);
+        PutF64(out, c.direction);
+        PutF64(out, c.controlX);
+        PutF64(out, c.controlY);
+        PutU32(out, static_cast<uint32_t>(c.stops.size()));
+        for (const ColorStop& s : c.stops) {
+            PutF64(out, s.ratio);
+            PutI32(out, s.r);
+            PutI32(out, s.g);
+            PutI32(out, s.b);
+            PutI32(out, s.a);
+        }
     }
     PutU32(out, static_cast<uint32_t>(chart.shapes.size()));
     for (const CompiledShape& s : chart.shapes) {
@@ -463,6 +507,30 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
             PutF64(out, s.shapeHeight);
             PutF64(out, s.shapeRadius);
         }
+        // v10 grouped style block.
+        PutF64(out, o.layer);
+        PutF64(out, o.anchorX);
+        PutF64(out, o.anchorY);
+        PutF64(out, o.centerX);
+        PutF64(out, o.centerY);
+        PutI32(out, o.fillKind);
+        PutWString(out, o.imagePath);
+        PutI32(out, o.borderKind);
+        PutI32(out, o.borderLine);
+        PutI32(out, o.borderColor);
+        PutF64(out, o.borderThick);
+        PutI32(out, o.borderThickPercent ? 1 : 0);
+        PutWString(out, o.fontFamily);
+        PutF64(out, o.fontSize);
+        PutI32(out, (o.hasFontSize ? 1 : 0) | (o.fontSizePercent ? 2 : 0) |
+                        (o.fontWeight != 0 ? 4 : 0) | (o.italic ? 8 : 0));
+        PutI32(out, o.textAlign);
+        PutI32(out, o.textDirection);
+        PutF64(out, o.marginTop);
+        PutF64(out, o.marginRight);
+        PutF64(out, o.marginBottom);
+        PutF64(out, o.marginLeft);
+        PutI32(out, o.marginPercent ? 1 : 0);
     }
 
     FILE* fp = nullptr;
@@ -659,6 +727,32 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             color.g = std::clamp(color.g, 0, 255);
             color.b = std::clamp(color.b, 0, 255);
             color.a = std::clamp(color.a, 0, 255);
+            if (version >= 10) {
+                uint32_t stops = 0;
+                if (!ReaderI32(in, pos, color.kind) ||
+                    !ReaderF64(in, pos, color.direction) ||
+                    !ReaderF64(in, pos, color.controlX) ||
+                    !ReaderF64(in, pos, color.controlY) ||
+                    !Reader(in, pos, stops) || stops > 256) {
+                    error = L"编译文件的颜色表损坏";
+                    return false;
+                }
+                for (uint32_t k = 0; k < stops; ++k) {
+                    ColorStop s;
+                    int32_t rr = 0, gg = 0, bb = 0, aa = 0;
+                    if (!ReaderF64(in, pos, s.ratio) || !ReaderI32(in, pos, rr) ||
+                        !ReaderI32(in, pos, gg) || !ReaderI32(in, pos, bb) ||
+                        !ReaderI32(in, pos, aa)) {
+                        error = L"编译文件的颜色表损坏";
+                        return false;
+                    }
+                    s.r = static_cast<uint8_t>(std::clamp(rr, 0, 255));
+                    s.g = static_cast<uint8_t>(std::clamp(gg, 0, 255));
+                    s.b = static_cast<uint8_t>(std::clamp(bb, 0, 255));
+                    s.a = static_cast<uint8_t>(std::clamp(aa, 0, 255));
+                    color.stops.push_back(s);
+                }
+            }
             c.colors.push_back(color);
         }
         uint32_t shapeCount = 0;
@@ -795,6 +889,42 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 }
                 o.samples.push_back(s);
             }
+            if (version >= 10) {
+                int32_t borderMask = 0;
+                int32_t fontMask = 0;
+                int32_t marginPercent = 0;
+                if (!ReaderF64(in, pos, o.layer) ||
+                    !ReaderF64(in, pos, o.anchorX) ||
+                    !ReaderF64(in, pos, o.anchorY) ||
+                    !ReaderF64(in, pos, o.centerX) ||
+                    !ReaderF64(in, pos, o.centerY) ||
+                    !ReaderI32(in, pos, o.fillKind) ||
+                    !ReaderWString(in, pos, o.imagePath) ||
+                    !ReaderI32(in, pos, o.borderKind) ||
+                    !ReaderI32(in, pos, o.borderLine) ||
+                    !ReaderI32(in, pos, o.borderColor) ||
+                    !ReaderF64(in, pos, o.borderThick) ||
+                    !ReaderI32(in, pos, borderMask) ||
+                    !ReaderWString(in, pos, o.fontFamily) ||
+                    !ReaderF64(in, pos, o.fontSize) ||
+                    !ReaderI32(in, pos, fontMask) ||
+                    !ReaderI32(in, pos, o.textAlign) ||
+                    !ReaderI32(in, pos, o.textDirection) ||
+                    !ReaderF64(in, pos, o.marginTop) ||
+                    !ReaderF64(in, pos, o.marginRight) ||
+                    !ReaderF64(in, pos, o.marginBottom) ||
+                    !ReaderF64(in, pos, o.marginLeft) ||
+                    !ReaderI32(in, pos, marginPercent)) {
+                    error = L"编译文件的对象表损坏";
+                    return false;
+                }
+                o.borderThickPercent = (borderMask & 1) != 0;
+                o.hasFontSize = (fontMask & 1) != 0;
+                o.fontSizePercent = (fontMask & 2) != 0;
+                o.fontWeight = (fontMask & 4) != 0 ? 1 : 0;
+                o.italic = (fontMask & 8) != 0;
+                o.marginPercent = marginPercent != 0;
+            }
             c.objectTable.push_back(std::move(o));
         }
         c.objects = static_cast<int>(c.objectTable.size());
@@ -917,6 +1047,28 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
         }
         return nullptr;
     };
+    const auto makePaint = [&](int index, double transparent, ColorPaint& paint) -> bool {
+        const CompiledColor* c = findColor(index);
+        if (c == nullptr) {
+            return false;
+        }
+        paint.kind = static_cast<ColorKind>(c->kind);
+        paint.r = static_cast<uint8_t>(std::clamp(c->r, 0, 255));
+        paint.g = static_cast<uint8_t>(std::clamp(c->g, 0, 255));
+        paint.b = static_cast<uint8_t>(std::clamp(c->b, 0, 255));
+        paint.a = static_cast<uint8_t>(std::lround(
+            static_cast<double>(std::clamp(c->a, 0, 255)) *
+            (1.0 - std::clamp(transparent, 0.0, 1.0))));
+        paint.direction = c->direction;
+        paint.controlX = c->controlX;
+        paint.controlY = c->controlY;
+        paint.stops = c->stops;
+        for (ColorStop& s : paint.stops) {
+            s.a = static_cast<uint8_t>(std::lround(
+                static_cast<double>(s.a) * (1.0 - std::clamp(transparent, 0.0, 1.0))));
+        }
+        return true;
+    };
     for (const CompiledObject& o : chart.objectTable) {
         bool visible = false;
         if (o.shows.empty()) {
@@ -995,6 +1147,9 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
 
         DrawnObject d;
         d.index = o.index;
+        d.layer = o.layer;
+        d.centerX = o.centerX;
+        d.centerY = o.centerY;
         d.x = x;
         d.y = y;
         d.width = w;
@@ -1043,10 +1198,49 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
             }
         }
         d.textA = textAlpha * (1.0 - std::clamp(transparent, 0.0, 1.0));
+
+        d.fillKind = o.fillKind;
+        d.imagePath = o.imagePath;
+        if (o.fillKind >= 0) {
+            const int fillIndex = (o.color >= 0) ? o.color : o.textColor;
+            if (o.fillKind == static_cast<int>(FillKind::Color) && fillIndex >= 0) {
+                makePaint(fillIndex, transparent, d.fillPaint);
+            }
+        }
+        d.borderKind = o.borderKind;
+        d.borderLine = o.borderLine;
+        d.borderThick = o.borderThick;
+        d.borderThickPercent = o.borderThickPercent;
+        if (o.borderKind == static_cast<int>(BorderKind::Line) && o.borderColor >= 0) {
+            makePaint(o.borderColor, transparent, d.borderPaint);
+        }
+        d.fontFamily = o.fontFamily;
+        d.fontSize = o.fontSize;
+        d.fontSizePercent = o.fontSizePercent;
+        d.hasFontSize = o.hasFontSize;
+        d.fontWeight = o.fontWeight;
+        d.italic = o.italic;
+        d.textAlign = o.textAlign;
+        d.textDirection = o.textDirection;
+        d.marginTop = o.marginTop;
+        d.marginRight = o.marginRight;
+        d.marginBottom = o.marginBottom;
+        d.marginLeft = o.marginLeft;
+        d.marginPercent = o.marginPercent;
+        if (o.textColor >= 0) {
+            makePaint(o.textColor, transparent, d.textPaint);
+        } else if (o.fillKind == static_cast<int>(FillKind::Color) && o.color >= 0) {
+            d.textPaint = d.fillPaint;
+        }
         out.push_back(std::move(d));
     }
     std::stable_sort(out.begin(), out.end(),
                      [](const DrawnObject& a, const DrawnObject& b) {
+                         if (std::fabs(a.layer - b.layer) > 1e-9) {
+                             return a.layer < b.layer;
+                         }
+                         // Equal layer keeps the historical order: later
+                         // declarations draw on top of earlier ones.
                          return a.index < b.index;
                      });
     return out;

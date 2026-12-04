@@ -303,19 +303,6 @@ struct WindowBinding {
     bool         self = false;    // player-generated window, title ignored
 };
 
-// addColor(index: N, value: "#RRGGBB" [, alpha: 0.5])
-// A reusable colour resource. Objects refer to it by index, which leaves room
-// for gradient stops later: the reference stays the same when a colour grows
-// from one RGBA value into a stop list.
-struct ChartColor {
-    int      index = 0;     // 0..65535, unique within the whole chart
-    size_t   line = 0;
-    uint8_t  r = 255;
-    uint8_t  g = 255;
-    uint8_t  b = 255;
-    uint8_t  a = 255;       // 0 = fully transparent, 255 = opaque
-};
-
 // Shape kinds understood by the painter. `round` is an ellipse inscribed in the
 // object box; when an explicit radius is given it becomes a circle of that
 // radius (centred in the shape box). `rounded` is a rectangle with a corner
@@ -325,6 +312,101 @@ enum class ObjectShapeKind : int {
     Rectangle = 1,
     Round = 2,
     Rounded = 3,
+};
+
+// Which object syntax produced a chart. The two families deliberately do not
+// share an addObject / addColor parser: `legacy` keeps the historical flat
+// fields, `grouped` uses the six groups (size / position / fill / border /
+// text / shape). A chart file selects one with `Syntax: legacy|grouped`.
+enum class ChartSyntax : int {
+    Legacy = 0,
+    Grouped = 1,
+};
+
+// A colour resource is either one solid colour or a gradient. Gradient stops
+// keep their own alpha so a colour ramp can fade out independently of the
+// object's `transparent`.
+enum class ColorKind : int {
+    Pure = 0,
+    Linear = 1,
+    Radial = 2,
+    Surround = 3,
+};
+
+struct ColorStop {
+    double  ratio = 0.0;   // 0..1, strictly increasing
+    uint8_t r = 255;
+    uint8_t g = 255;
+    uint8_t b = 255;
+    uint8_t a = 255;       // 0 = fully transparent, 255 = opaque
+};
+
+// A resolved paint: what a painter needs for one brush. Solid colours fill
+// `r/g/b/a`; gradients fill `stops` and the geometry hint. `controlX/Y` are a
+// fraction of the painted shape's local bounding box and are unrelated to the
+// object's own position.center.
+struct ColorPaint {
+    ColorKind            kind = ColorKind::Pure;
+    uint8_t              r = 255;
+    uint8_t              g = 255;
+    uint8_t              b = 255;
+    uint8_t              a = 255;
+    double               direction = 0.0;   // degrees, 0 = left -> right
+    double               controlX = 0.5;
+    double               controlY = 0.5;
+    std::vector<ColorStop> stops;
+};
+
+// addColor(index: N, value: "#RRGGBB" [, alpha: 0.5])
+// addColor(index: N, type: pure, rgb: "#RRGGBB", transparent: 0)
+// addColor(index: N, type: gradient, gradientType: linear, direction: 90,
+//          colorGroup((0.0, "#1F1E33", 0), (1.0, "#FFE8A3", 0)))
+// A reusable colour resource. Objects refer to it by index. The legacy fields
+// `r/g/b/a` stay the authoritative value of a pure colour, so old compiled
+// tables and old charts keep working unchanged.
+struct ChartColor {
+    int      index = 0;     // 0..65535, unique within the whole chart
+    size_t   line = 0;
+    ColorKind kind = ColorKind::Pure;
+    uint8_t  r = 255;
+    uint8_t  g = 255;
+    uint8_t  b = 255;
+    uint8_t  a = 255;       // 0 = fully transparent, 255 = opaque
+    double   direction = 0.0;     // linear: degrees, 0 = left -> right
+    double   controlX = 0.5;      // radial / surround: local box fraction
+    double   controlY = 0.5;
+    std::vector<ColorStop> stops;
+};
+
+enum class FillKind : int {
+    Legacy = -1,   // old flat syntax: follow shape / color fields
+    None = 0,
+    Color = 1,
+    Image = 2,
+};
+
+enum class BorderKind : int {
+    None = 0,
+    Line = 1,
+};
+
+enum class BorderLine : int {
+    Solid = 0,
+    Dashed = 1,
+    Dotted = 2,
+    DashDot = 3,
+    DashDotDot = 4,
+};
+
+enum class TextAlign : int {
+    Left = 0,
+    Center = 1,
+    Right = 2,
+};
+
+enum class TextDirection : int {
+    Horizontal = 0,
+    Vertical = 1,
 };
 
 // addShape(index: N, type: rectangle | round | rounded [, radius: 24px])
@@ -374,6 +456,11 @@ struct ChartObject {
     double       y = 0.0;      // top edge
     double       width = 0.0;
     double       height = 0.0;
+    // Z axis, shared with ChartWindow::layer. Windows are the special case
+    // (their layer positions them among each other); objects normally sit
+    // below a window, hence the negative default. Bigger layer is on top;
+    // equal layers keep index order (smaller index on top).
+    double       layer = -1.0;
     // Per-field coordinate unit. In screen space every field is normally the
     // chart's CoordUnits; `space: view` may mix pt and px (x may be a fraction
     // of the client width while width is a pixel count, for example).
@@ -411,6 +498,38 @@ struct ChartObject {
     bool             shapeHeightPercent = true;
     bool             hasShapeWidth = false;
     bool             hasShapeHeight = false;
+
+    // ---- Six-group model (Syntax: grouped) --------------------------------
+    // Anchor and centre are both fractions of the object box: anchor is the
+    // point pinned to position (x, y), centre is the pivot for scale / degree.
+    // Anchor defaults to the top-left; centre defaults to the geometric centre.
+    double           anchorX = 0.0;
+    double           anchorY = 0.0;
+    double           centerX = 0.5;
+    double           centerY = 0.5;
+    bool             fixed = false;   // height follows width when only width is given
+    FillKind         fillKind = FillKind::Legacy;
+    std::wstring     imagePath;       // fill.type:img, relative to the chart file
+    BorderKind       borderKind = BorderKind::None;
+    BorderLine       borderLine = BorderLine::Solid;
+    int              borderColorIndex = -1;
+    double           borderThick = 1.0;
+    bool             borderThickPercent = false;
+    // Text typography. `fontSize` 0 with `hasFontSize` false means auto-fit to
+    // the box; a percent size is a fraction of the object box height.
+    std::wstring     fontFamily;
+    double           fontSize = 0.0;
+    bool             fontSizePercent = false;
+    bool             hasFontSize = false;
+    int              fontWeight = 0;   // 0 = normal, 1 = bold
+    bool             italic = false;
+    TextAlign        textAlign = TextAlign::Center;
+    TextDirection    textDirection = TextDirection::Horizontal;
+    double           marginTop = 0.0;
+    double           marginRight = 0.0;
+    double           marginBottom = 0.0;
+    double           marginLeft = 0.0;
+    bool             marginPercent = true;
 };
 
 // showObject(t1, t2, object: N [, window: W | (A, B, …)]) is declared next to
@@ -418,6 +537,7 @@ struct ChartObject {
 
 struct Chart {
     std::wstring sourcePath;
+    ChartSyntax  syntax = ChartSyntax::Legacy;
     std::wstring targetTitle;
     double       audioOffsetMs = 0.0;
     double       bpm = 0.0;
@@ -482,6 +602,7 @@ struct ChartSample {
 // the declaration (percent or px relative to the showing window).
 struct DrawnObject {
     int          index = 0;
+    double       layer = -1.0;   // z order inside the stage window
     double       x = 0.0;
     double       y = 0.0;
     double       width = 0.0;
@@ -519,6 +640,33 @@ struct DrawnObject {
     int              textB = 246;
     double           textA = 1.0;
     double           degree = 0.0;
+    double           centerX = 0.5;
+    double           centerY = 0.5;
+
+    // Grouped-syntax extras. `fillPaint` already carries the object's own
+    // `transparent`; the border paint and the text paint are likewise final.
+    int              fillKind = static_cast<int>(FillKind::Legacy);
+    ColorPaint       fillPaint;
+    ColorPaint       textPaint;
+    std::wstring     imagePath;
+    int              borderKind = static_cast<int>(BorderKind::None);
+    int              borderLine = static_cast<int>(BorderLine::Solid);
+    double           borderThick = 1.0;
+    bool             borderThickPercent = false;
+    ColorPaint       borderPaint;
+    std::wstring     fontFamily;
+    double           fontSize = 0.0;
+    bool             fontSizePercent = false;
+    bool             hasFontSize = false;
+    int              fontWeight = 0;
+    bool             italic = false;
+    int              textAlign = static_cast<int>(TextAlign::Center);
+    int              textDirection = static_cast<int>(TextDirection::Horizontal);
+    double           marginTop = 0.0;
+    double           marginRight = 0.0;
+    double           marginBottom = 0.0;
+    double           marginLeft = 0.0;
+    bool             marginPercent = true;
 };
 
 // Geometry of one object on the master timeline, in declaration units. The box
@@ -540,6 +688,8 @@ struct ObjectGeometry {
     double scale = 1.0;
     double degree = 0.0;
     double transparent = 0.0;
+    double centerX = 0.5;   // pivot fraction for scale / degree
+    double centerY = 0.5;
     double shapeWidth = 0.0;       // unset = object box width
     double shapeHeight = 0.0;      // unset = object box height
     bool   shapeWidthPercent = true;
@@ -583,13 +733,16 @@ std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex
 std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int windowIndex);
 
 // Parses chart text. `error` receives a message that always carries the 1-based
-// line number. Returns false on any structural problem.
-bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error);
+// line number. Returns false on any structural problem. `syntax` is the
+// fallback when the file has no `Syntax:` header; the header wins.
+bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
+                    ChartSyntax syntax = ChartSyntax::Legacy);
 
 // Reads a file (UTF-8 with or without BOM, or the ANSI code page), then parses it.
 // On failure a "<name>.error.txt" file is written next to the chart; on success
 // a stale one is removed.
-bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error);
+bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error,
+                   ChartSyntax syntax = ChartSyntax::Legacy);
 
 // Collects the statements of every clock that exists at timeline position t (ms)
 // and lets later clocks override earlier ones. Statements longer than a clock's

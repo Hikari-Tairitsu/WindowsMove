@@ -8,8 +8,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cwchar>
+#include <iostream>
 #include <cwctype>
+#include <functional>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1082,7 +1087,7 @@ int ParenDepth(const std::wstring& text) {
     return depth;
 }
 
-bool WriteBytes(const std::wstring& path, const std::wstring& text) {
+std::string ToUtf8(const std::wstring& text) {
     std::string utf8;
     const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
                                          static_cast<int>(text.size()), nullptr, 0, nullptr,
@@ -1092,6 +1097,19 @@ bool WriteBytes(const std::wstring& path, const std::wstring& text) {
         WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
                             utf8.data(), need, nullptr, nullptr);
     }
+    return utf8;
+}
+
+// Warnings go to stderr as UTF-8 so redirection to a file stays readable; the
+// console code page is not something the chart loader should depend on.
+void WarnStderr(const std::wstring& text) {
+    const std::string utf8 = ToUtf8(text + L"\n");
+    std::fwrite(utf8.data(), 1, utf8.size(), stderr);
+    std::fflush(stderr);
+}
+
+bool WriteBytes(const std::wstring& path, const std::wstring& text) {
+    const std::string utf8 = ToUtf8(text);
     const char bom[3] = { '\xEF', '\xBB', '\xBF' };
 
     HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
@@ -1770,8 +1788,1236 @@ bool FindClock(Chart& chart, int number, Clock** out) {
 // ramps, and movePosition / controlSize calls. A call is attached to the master
 // clock unless preceded by <clock=N>, which scopes the next statement, or by
 // <clock=N>{ ... }, which scopes a group.
-bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error) {
+// ---- grouped colour / template helpers -----------------------------------
+
+std::wstring UnquoteText(std::wstring s) {
+    Trim(s);
+    if (s.size() >= 2 && ((s.front() == L'"' && s.back() == L'"') ||
+                          (s.front() == L'\'' && s.back() == L'\''))) {
+        s = s.substr(1, s.size() - 2);
+    }
+    return s;
+}
+
+bool ParseHexRgb(const std::wstring& text, uint8_t& r, uint8_t& g, uint8_t& b) {
+    std::wstring t = UnquoteText(text);
+    if (t.size() != 7 || t.front() != L'#') {
+        return false;
+    }
+    for (size_t i = 1; i < t.size(); ++i) {
+        if (std::iswxdigit(t[i]) == 0) {
+            return false;
+        }
+    }
+    const auto hex = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') {
+            return c - L'0';
+        }
+        if (c >= L'a' && c <= L'f') {
+            return c - L'a' + 10;
+        }
+        return c - L'A' + 10;
+    };
+    r = static_cast<uint8_t>(hex(t[1]) * 16 + hex(t[2]));
+    g = static_cast<uint8_t>(hex(t[3]) * 16 + hex(t[4]));
+    b = static_cast<uint8_t>(hex(t[5]) * 16 + hex(t[6]));
+    return true;
+}
+
+uint8_t AlphaFromTransparent(double transparent) {
+    return static_cast<uint8_t>(
+        std::lround(255.0 * (1.0 - std::clamp(transparent, 0.0, 1.0))));
+}
+
+// Built-in colour presets. Keeping them here means `colorTemplate:` is only a
+// name lookup, exactly like object templates.
+bool ApplyColorTemplate(const std::wstring& name, ChartColor& c) {
+    const std::wstring key = Lower(name);
+    struct Pure { const wchar_t* name; uint8_t r, g, b; };
+    static const Pure kPure[] = {
+        { L"pure_white", 255, 255, 255 },
+        { L"pure_black", 0, 0, 0 },
+        { L"pure_gray", 128, 128, 128 },
+        { L"pure_blue", 31, 111, 235 },
+        { L"pure_red", 229, 72, 77 },
+    };
+    for (const Pure& p : kPure) {
+        if (key == p.name) {
+            c.kind = ColorKind::Pure;
+            c.r = p.r;
+            c.g = p.g;
+            c.b = p.b;
+            c.a = 255;
+            c.stops.clear();
+            return true;
+        }
+    }
+
+    c.kind = ColorKind::Linear;
+    c.direction = 90.0;
+    c.stops.clear();
+    if (key == L"sunset") {
+        c.stops = {
+            { 0.00, 0x1F, 0x1E, 0x33, 255 },
+            { 0.40, 0xC2, 0x41, 0x0C, 255 },
+            { 0.72, 0xF5, 0x9E, 0x0B, 255 },
+            { 1.00, 0xFF, 0xE8, 0xA3, 255 },
+        };
+        return true;
+    }
+    if (key == L"ocean") {
+        c.stops = {
+            { 0.00, 0x03, 0x1E, 0x49, 255 },
+            { 0.45, 0x0B, 0x6E, 0x99, 255 },
+            { 0.78, 0x4C, 0xC9, 0xF0, 255 },
+            { 1.00, 0xD6, 0xF7, 0xFF, 255 },
+        };
+        return true;
+    }
+    if (key == L"mono") {
+        c.stops = {
+            { 0.00, 0x11, 0x11, 0x11, 255 },
+            { 0.50, 0x77, 0x77, 0x77, 255 },
+            { 1.00, 0xFF, 0xFF, 0xFF, 255 },
+        };
+        return true;
+    }
+    if (key == L"rainbow") {
+        c.kind = ColorKind::Surround;
+        c.stops = {
+            { 0.0000, 0xFF, 0x3B, 0x30, 255 },
+            { 0.1667, 0xFF, 0x95, 0x00, 255 },
+            { 0.3333, 0xFF, 0xCC, 0x00, 255 },
+            { 0.5000, 0x34, 0xC7, 0x59, 255 },
+            { 0.6667, 0x00, 0x7A, 0xFF, 255 },
+            { 0.8333, 0xAF, 0x52, 0xDE, 255 },
+            { 1.0000, 0xFF, 0x3B, 0x30, 255 },
+        };
+        return true;
+    }
+    return false;
+}
+
+bool ParseColorStops(const std::wstring& raw, std::vector<ColorStop>& stops,
+                     std::wstring& why) {
+    std::wstring t = raw;
+    Trim(t);
+    const std::wstring fn = L"colorgroup";
+    if (Lower(t).rfind(fn, 0) != 0) {
+        why = L"渐变颜色要写成 colorGroup((比例, \"#RRGGBB\", 透明度), …)";
+        return false;
+    }
+    size_t open = t.find(L'(');
+    if (open == std::wstring::npos) {
+        why = L"colorGroup 缺少括号";
+        return false;
+    }
+    if (t.back() != L')') {
+        why = L"colorGroup 缺少右括号";
+        return false;
+    }
+    std::vector<std::wstring> nodes = SplitArgs(t.substr(open + 1, t.size() - open - 2));
+    if (nodes.size() < 2) {
+        why = L"colorGroup 至少要有两个色标";
+        return false;
+    }
+    std::vector<ColorStop> out;
+    double last = -1.0;
+    for (const std::wstring& node : nodes) {
+        std::wstring n = node;
+        Trim(n);
+        if (n.size() < 2 || n.front() != L'(' || n.back() != L')') {
+            why = L"colorGroup 的每个色标要写成 (比例, \"#RRGGBB\", 透明度)";
+            return false;
+        }
+        std::vector<std::wstring> parts = SplitArgs(n.substr(1, n.size() - 2));
+        if (parts.size() != 3) {
+            why = L"colorGroup 的每个色标必须正好三个值：比例、色号、透明度";
+            return false;
+        }
+        ColorStop s;
+        if (!ParseNumber(parts[0], s.ratio) || s.ratio < 0.0 || s.ratio > 1.0) {
+            why = L"色标比例要在 0 到 1 之间";
+            return false;
+        }
+        if (s.ratio <= last) {
+            why = L"色标比例必须严格递增";
+            return false;
+        }
+        last = s.ratio;
+        if (!ParseHexRgb(parts[1], s.r, s.g, s.b)) {
+            why = L"色标颜色必须是传统的 #RRGGBB";
+            return false;
+        }
+        double transparent = 0.0;
+        if (!ParseNumber(parts[2], transparent) || transparent < 0.0 || transparent > 1.0) {
+            why = L"色标透明度要在 0 到 1 之间（0 不透明，1 全透明）";
+            return false;
+        }
+        s.a = AlphaFromTransparent(transparent);
+        out.push_back(s);
+    }
+    stops = std::move(out);
+    return true;
+}
+
+bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
+                        double vw, double vh, ChartObject& obj,
+                        std::wstring& error) {
+    struct Group {
+        bool                       has = false;
+        std::map<std::wstring, std::wstring> fields;
+    };
+    Group sizeG, posG, fillG, borderG, textG, shapeG;
+    std::map<std::wstring, std::wstring> top;
+    std::wstring templateName;
+    bool hasTemplate = false;
+
+    NumberLiteral litX, litY, litW, litH, litSW, litSH;
+    bool hasX = false, hasY = false, hasW = false, hasH = false;
+    bool hasSW = false, hasSH = false;
+    bool hasDegree = false, hasScale = false, hasAnchor = false, hasCenter = false;
+    bool hasLayer = false, hasFixed = false;
+    bool hasSpace = false, spaceView = false;
+    double degree = 0.0, scale = 1.0;
+    double anchorX = 0.0, anchorY = 0.0, centerX = 0.5, centerY = 0.5;
+    double layer = -1.0;
+    bool fixed = false;
+    bool hasIndex = false;
+    bool hasFillType = false, hasFillColor = false, hasImagePath = false;
+    bool hasBorderType = false, hasBorderLine = false, hasBorderColor = false,
+         hasBorderThick = false;
+    double borderThick = 1.0;
+    bool borderThickPercent = false;
+    bool hasTextContent = false, hasTextColor = false;
+    bool hasFont = false;
+    bool hasShapeType = false, hasShapeRadius = false;
+    TextAlign align = TextAlign::Center;
+    TextDirection direction = TextDirection::Horizontal;
+    double marginTop = 0.0, marginRight = 0.0, marginBottom = 0.0, marginLeft = 0.0;
+    bool marginPercent = true;
+    std::set<std::wstring> overrideGroups;
+
+    auto ReadGroup = [&](const std::wstring& raw, Group& g, const std::wstring& groupName) -> bool {
+        std::wstring t = raw;
+        Trim(t);
+        if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
+            error = AtLine(call.line, groupName + L" 要写成 (name: value, …)");
+            return false;
+        }
+        for (const std::wstring& part : SplitArgs(t.substr(1, t.size() - 2))) {
+            if (part.empty()) {
+                continue;
+            }
+            std::wstring n, v;
+            if (!SplitNamed(part, n, v)) {
+                error = AtLine(call.line, groupName + L" 的参数要写成 name: value");
+                return false;
+            }
+            g.fields[Lower(n)] = v;
+        }
+        g.has = true;
+        return true;
+    };
+
+    auto MergeGroup = [&](const std::wstring& name, const std::wstring& raw) -> bool {
+        Group* g = nullptr;
+        std::wstring label;
+        if (name == L"size") {
+            g = &sizeG;
+            label = L"size";
+        } else if (name == L"position" || name == L"pos") {
+            g = &posG;
+            label = L"position";
+        } else if (name == L"fill") {
+            g = &fillG;
+            label = L"fill";
+        } else if (name == L"border") {
+            g = &borderG;
+            label = L"border";
+        } else if (name == L"text" || name == L"label") {
+            g = &textG;
+            label = L"text";
+        } else if (name == L"shape") {
+            g = &shapeG;
+            label = L"shape";
+        } else {
+            return false;
+        }
+        Group parsed;
+        if (!ReadGroup(raw, parsed, label)) {
+            return false;
+        }
+        for (const auto& kv : parsed.fields) {
+            g->fields[kv.first] = kv.second;
+        }
+        g->has = true;
+        return true;
+    };
+
+    for (const std::wstring& arg : SplitArgs(call.args)) {
+        std::wstring name, value;
+        if (arg.empty()) {
+            continue;
+        }
+        if (!SplitNamed(arg, name, value)) {
+            error = AtLine(call.line, L"addObject 的参数要写成 name: value，例如 "
+                                          L"addObject(index: 0, template: rect, x: 0.1, "
+                                          L"y: 0.1, width: 0.8, height: 0.2)");
+            return false;
+        }
+        const std::wstring key = Lower(name);
+        if (key == L"index" || key == L"number" || key == L"id" || key == L"n") {
+            if (!ParseInteger(value, obj.index) || obj.index < 0 || obj.index > 65535) {
+                error = AtLine(call.line, L"addObject 的 index 要是 0 到 65535 的整数");
+                return false;
+            }
+            hasIndex = true;
+        } else if (key == L"template" || key == L"preset") {
+            if (hasTemplate) {
+                error = AtLine(call.line, L"addObject 的 template 只能写一个");
+                return false;
+            }
+            templateName = Lower(UnquoteText(value));
+            hasTemplate = true;
+        } else if (key == L"override") {
+            std::wstring inner = value;
+            Trim(inner);
+            if (inner.size() < 2 || inner.front() != L'(' || inner.back() != L')') {
+                error = AtLine(call.line, L"override 要写成 override:(size:(…), …)");
+                return false;
+            }
+            for (const std::wstring& part : SplitArgs(inner.substr(1, inner.size() - 2))) {
+                std::wstring n, v;
+                if (!SplitNamed(part, n, v) || !MergeGroup(Lower(n), v)) {
+                    error = AtLine(call.line, L"override 只能包含六组参数");
+                    return false;
+                }
+                // override wins over the template shorthand below.
+                overrideGroups.insert(Lower(n));
+            }
+        } else if (key == L"size" || key == L"position" || key == L"pos" ||
+                   key == L"fill" || key == L"border" || key == L"text" ||
+                   key == L"label" || key == L"shape") {
+            if (hasTemplate) {
+                error = AtLine(call.line, L"template 对象只能写模板参数，覆盖请用 override");
+                return false;
+            }
+            if (!MergeGroup(key, value)) {
+                return false;
+            }
+        } else if (key == L"x" || key == L"left" || key == L"y" || key == L"top" ||
+                   key == L"width" || key == L"height" || key == L"h" ||
+                   key == L"degree" || key == L"angle" || key == L"scale" ||
+                   key == L"content" || key == L"radius" || key == L"color" ||
+                   key == L"font" || key == L"space" || key == L"window" ||
+                   key == L"win" || key == L"anchor" || key == L"center") {
+            top[key] = value;
+        } else {
+            error = AtLine(call.line, L"addObject 不支持参数 “" + name + L"”");
+            return false;
+        }
+    }
+
+    if (!hasIndex) {
+        error = AtLine(call.line, L"addObject 必须指定 index");
+        return false;
+    }
+
+    // Apply the template first; explicit six-group fields may then be layered
+    // only through override. `rect` / `round` / `rounded` are filled shapes,
+    // `text` is a label with no fill.
+    if (hasTemplate) {
+        obj.fixed = false;
+        if (templateName == L"rect" || templateName == L"rectangle") {
+            obj.shapeKind = ObjectShapeKind::Rectangle;
+            obj.fillKind = FillKind::Color;
+        } else if (templateName == L"round" || templateName == L"circle") {
+            obj.shapeKind = ObjectShapeKind::Round;
+            obj.fillKind = FillKind::Color;
+            obj.shapeRadius = 0.5;
+            obj.shapeRadiusPercent = true;
+            obj.hasShapeRadius = true;
+        } else if (templateName == L"rounded") {
+            obj.shapeKind = ObjectShapeKind::Rounded;
+            obj.fillKind = FillKind::Color;
+            obj.shapeRadius = 0.1;
+            obj.shapeRadiusPercent = true;
+            obj.hasShapeRadius = true;
+        } else if (templateName == L"text" || templateName == L"label") {
+            obj.shapeKind = ObjectShapeKind::None;
+            obj.fillKind = FillKind::None;
+        } else {
+            error = AtLine(call.line, L"不认识的 template “" + templateName + L"”");
+            return false;
+        }
+    }
+
+    auto NeedLit = [&](const std::wstring& v, NumberLiteral& lit, const wchar_t* why) -> bool {
+        if (!ParseLiteral(v, lit)) {
+            error = AtLine(call.line, why);
+            return false;
+        }
+        return true;
+    };
+
+    // size group
+    if (sizeG.has) {
+        for (const auto& kv : sizeG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"width" || k == L"w") {
+                if (!NeedLit(kv.second, litW, L"size.width 不是数字，或单位不对")) return false;
+                hasW = true;
+            } else if (k == L"height" || k == L"h") {
+                if (!NeedLit(kv.second, litH, L"size.height 不是数字，或单位不对")) return false;
+                hasH = true;
+            } else if (k == L"degree" || k == L"angle") {
+                if (!ParseNumber(kv.second, degree)) {
+                    error = AtLine(call.line, L"size.degree 要是数字");
+                    return false;
+                }
+                hasDegree = true;
+            } else if (k == L"scale") {
+                if (!ParseNumber(kv.second, scale) || scale < 0.0 || scale > 1000.0) {
+                    error = AtLine(call.line, L"size.scale 要是 0 到 1000 的数");
+                    return false;
+                }
+                hasScale = true;
+            } else if (k == L"fixed") {
+                fixed = Lower(kv.second) == L"true" || Lower(kv.second) == L"yes" ||
+                        kv.second == L"1";
+                hasFixed = true;
+            } else {
+                error = AtLine(call.line, L"size 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // position group: x/y, anchor, center, layer. Anchor is pinned to position;
+    // centre is only the pivot of scale / degree.
+    if (posG.has) {
+        for (const auto& kv : posG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"x" || k == L"left") {
+                if (!NeedLit(kv.second, litX, L"position.x 不是数字，或单位不对")) return false;
+                hasX = true;
+            } else if (k == L"y" || k == L"top") {
+                if (!NeedLit(kv.second, litY, L"position.y 不是数字，或单位不对")) return false;
+                hasY = true;
+            } else if (k == L"layer" || k == L"z") {
+                if (!ParseNumber(kv.second, layer)) {
+                    error = AtLine(call.line, L"position.layer 要是数字");
+                    return false;
+                }
+                hasLayer = true;
+            } else if (k == L"anchor") {
+                std::wstring p = kv.second;
+                Trim(p);
+                if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
+                    error = AtLine(call.line, L"anchor 要写成 (x, y)，例如 (0, 0)");
+                    return false;
+                }
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() != 2 || !ParseNumber(pair[0], anchorX) ||
+                    !ParseNumber(pair[1], anchorY)) {
+                    error = AtLine(call.line, L"anchor 要写成 (x, y)");
+                    return false;
+                }
+                hasAnchor = true;
+            } else if (k == L"center") {
+                std::wstring p = kv.second;
+                Trim(p);
+                if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
+                    error = AtLine(call.line, L"center 要写成 (x, y)，例如 (0.5, 0.5)");
+                    return false;
+                }
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() != 2 || !ParseNumber(pair[0], centerX) ||
+                    !ParseNumber(pair[1], centerY)) {
+                    error = AtLine(call.line, L"center 要写成 (x, y)");
+                    return false;
+                }
+                hasCenter = true;
+            } else {
+                error = AtLine(call.line, L"position 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+        if (!hasX || !hasY) {
+            error = AtLine(call.line, L"position 必须写 x 和 y");
+            return false;
+        }
+    }
+
+    // fill group
+    if (fillG.has) {
+        for (const auto& kv : fillG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"type") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"none" || mode == L"empty") {
+                    obj.fillKind = FillKind::None;
+                } else if (mode == L"color" || mode == L"colour" || mode == L"pure") {
+                    obj.fillKind = FillKind::Color;
+                } else if (mode == L"img" || mode == L"image" || mode == L"picture") {
+                    obj.fillKind = FillKind::Image;
+                } else {
+                    error = AtLine(call.line, L"fill.type 要写成 none / color / img");
+                    return false;
+                }
+                hasFillType = true;
+            } else if (k == L"color" || k == L"colour") {
+                if (!ParseInteger(kv.second, obj.colorIndex) || obj.colorIndex < 0 ||
+                    obj.colorIndex > 65535) {
+                    error = AtLine(call.line, L"fill.color 要是 addColor 的编号");
+                    return false;
+                }
+                hasFillColor = true;
+            } else if (k == L"path" || k == L"src" || k == L"file") {
+                obj.imagePath = UnquoteText(kv.second);
+                hasImagePath = !obj.imagePath.empty();
+            } else {
+                error = AtLine(call.line, L"fill 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // border group
+    if (borderG.has) {
+        for (const auto& kv : borderG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"type") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"none" || mode == L"empty") {
+                    obj.borderKind = BorderKind::None;
+                } else if (mode == L"line" || mode == L"solid") {
+                    obj.borderKind = BorderKind::Line;
+                } else {
+                    error = AtLine(call.line, L"border.type 要写成 none / line");
+                    return false;
+                }
+                hasBorderType = true;
+            } else if (k == L"linetype" || k == L"line_type" || k == L"style") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"solid") {
+                    obj.borderLine = BorderLine::Solid;
+                } else if (mode == L"dashed" || mode == L"dash") {
+                    obj.borderLine = BorderLine::Dashed;
+                } else if (mode == L"dotted" || mode == L"dot") {
+                    obj.borderLine = BorderLine::Dotted;
+                } else if (mode == L"dash_dot" || mode == L"dashdot" || mode == L"dash-dot") {
+                    obj.borderLine = BorderLine::DashDot;
+                } else if (mode == L"dash_dot_dot" || mode == L"dashdotdot" ||
+                           mode == L"dash-dot-dot") {
+                    obj.borderLine = BorderLine::DashDotDot;
+                } else {
+                    error = AtLine(call.line, L"border.lineType 要写成 solid / dashed / "
+                                                  L"dotted / dash_dot / dash_dot_dot");
+                    return false;
+                }
+                hasBorderLine = true;
+            } else if (k == L"color" || k == L"colour") {
+                if (!ParseInteger(kv.second, obj.borderColorIndex) ||
+                    obj.borderColorIndex < 0 || obj.borderColorIndex > 65535) {
+                    error = AtLine(call.line, L"border.color 要是 addColor 的编号");
+                    return false;
+                }
+                hasBorderColor = true;
+            } else if (k == L"thick" || k == L"width") {
+                NumberLiteral lit;
+                if (!ParseLiteral(kv.second, lit)) {
+                    error = AtLine(call.line, L"border.thick 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                borderThick = lit.value;
+                if (borderThick <= 0.0) {
+                    error = AtLine(call.line, L"border.thick 要大于 0");
+                    return false;
+                }
+                borderThickPercent =
+                    lit.unit == InlineUnit::Percent;
+                hasBorderThick = true;
+            } else {
+                error = AtLine(call.line, L"border 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // text group
+    if (textG.has) {
+        for (const auto& kv : textG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"content" || k == L"string" || k == L"label") {
+                obj.text = UnquoteText(kv.second);
+                hasTextContent = true;
+            } else if (k == L"align") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"left") {
+                    align = TextAlign::Left;
+                } else if (mode == L"center" || mode == L"middle") {
+                    align = TextAlign::Center;
+                } else if (mode == L"right") {
+                    align = TextAlign::Right;
+                } else {
+                    error = AtLine(call.line, L"text.align 要写成 left / center / right");
+                    return false;
+                }
+            } else if (k == L"direction" || k == L"dir") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"h" || mode == L"horizontal") {
+                    direction = TextDirection::Horizontal;
+                } else if (mode == L"v" || mode == L"vertical") {
+                    direction = TextDirection::Vertical;
+                } else {
+                    error = AtLine(call.line, L"text.direction 要写成 horizontal / vertical");
+                    return false;
+                }
+            } else if (k == L"margin") {
+                std::vector<std::wstring> parts;
+                std::wstring p = kv.second;
+                Trim(p);
+                if (p.size() >= 2 && p.front() == L'(' && p.back() == L')') {
+                    parts = SplitArgs(p.substr(1, p.size() - 2));
+                } else {
+                    parts.push_back(p);
+                }
+                if (parts.size() != 1 && parts.size() != 2 && parts.size() != 4) {
+                    error = AtLine(call.line, L"text.margin 要写成 0、(上下, 左右) 或 (上, 右, 下, 左)");
+                    return false;
+                }
+                auto Num = [&](const std::wstring& s, double& out) -> bool {
+                    NumberLiteral lit;
+                    if (!ParseLiteral(s, lit)) {
+                        return false;
+                    }
+                    if (lit.unit == InlineUnit::Pixels) {
+                        marginPercent = false;
+                    } else if (lit.unit == InlineUnit::Percent) {
+                        marginPercent = true;
+                    }
+                    out = lit.value;
+                    return true;
+                };
+                if (parts.size() == 1) {
+                    if (!Num(parts[0], marginTop)) return false;
+                    marginRight = marginBottom = marginLeft = marginTop;
+                } else if (parts.size() == 2) {
+                    if (!Num(parts[0], marginTop) || !Num(parts[1], marginRight)) return false;
+                    marginBottom = marginTop;
+                    marginLeft = marginRight;
+                } else {
+                    if (!Num(parts[0], marginTop) || !Num(parts[1], marginRight) ||
+                        !Num(parts[2], marginBottom) || !Num(parts[3], marginLeft)) {
+                        return false;
+                    }
+                }
+            } else if (k == L"color" || k == L"colour" || k == L"textcolor") {
+                if (!ParseInteger(kv.second, obj.textColorIndex) ||
+                    obj.textColorIndex < 0 || obj.textColorIndex > 65535) {
+                    error = AtLine(call.line, L"text.color 要是 addColor 的编号");
+                    return false;
+                }
+                hasTextColor = true;
+            } else if (k == L"font") {
+                std::wstring f = kv.second;
+                Trim(f);
+                if (f.size() >= 2 && f.front() == L'(' && f.back() == L')') {
+                    for (const std::wstring& part : SplitArgs(f.substr(1, f.size() - 2))) {
+                        std::wstring n, v;
+                        if (!SplitNamed(part, n, v)) {
+                            error = AtLine(call.line, L"font 的参数要写成 name: value");
+                            return false;
+                        }
+                        const std::wstring fn = Lower(n);
+                        if (fn == L"family" || fn == L"name" || fn == L"face") {
+                            obj.fontFamily = UnquoteText(v);
+                        } else if (fn == L"size") {
+                            NumberLiteral lit;
+                            if (!ParseLiteral(v, lit) || lit.value <= 0.0) {
+                                error = AtLine(call.line, L"font.size 要大于 0，可带 px / pt");
+                                return false;
+                            }
+                            obj.fontSize = lit.value;
+                            obj.hasFontSize = true;
+                            obj.fontSizePercent =
+                                lit.unit == InlineUnit::Percent;
+                        } else if (fn == L"weight") {
+                            const std::wstring w = Lower(v);
+                            obj.fontWeight = (w == L"bold" || w == L"700" || w == L"600") ? 1 : 0;
+                        } else if (fn == L"italic") {
+                            obj.italic = Lower(v) == L"true" || Lower(v) == L"yes" || v == L"1";
+                        } else {
+                            error = AtLine(call.line, L"font 不支持参数 “" + n + L"”");
+                            return false;
+                        }
+                    }
+                } else {
+                    obj.fontFamily = UnquoteText(f);
+                }
+                hasFont = true;
+            } else {
+                error = AtLine(call.line, L"text 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // shape group
+    if (shapeG.has) {
+        for (const auto& kv : shapeG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"type") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"none" || mode == L"empty" || mode == L"no") {
+                    obj.shapeKind = ObjectShapeKind::None;
+                } else if (!ParseShapeKind(kv.second, obj.shapeKind)) {
+                    error = AtLine(call.line, L"shape.type 要写成 rectangle / round / rounded / none");
+                    return false;
+                }
+                hasShapeType = true;
+            } else if (k == L"radius" || k == L"corner") {
+                if (!ParseShapeRadius(kv.second, chartPercent, obj.shapeRadius,
+                                      obj.shapeRadiusPercent)) {
+                    error = AtLine(call.line, L"shape.radius 不是数字，或单位不对");
+                    return false;
+                }
+                if (obj.shapeRadius < 0.0) {
+                    error = AtLine(call.line, L"shape.radius 不能是负数");
+                    return false;
+                }
+                obj.hasShapeRadius = true;
+                hasShapeRadius = true;
+            } else if (k == L"width" || k == L"w") {
+                if (!NeedLit(kv.second, litSW, L"shape.width 不是数字，或单位不对")) return false;
+                hasSW = true;
+            } else if (k == L"height" || k == L"h") {
+                if (!NeedLit(kv.second, litSH, L"shape.height 不是数字，或单位不对")) return false;
+                hasSH = true;
+            } else {
+                error = AtLine(call.line, L"shape 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // Template-only shorthand: x/y/width/height/degree/scale/content/radius/color.
+    if (hasTemplate) {
+        // A grouped `override` was parsed before this shorthand, so a key it
+        // already covered must not be overwritten by the flat template form.
+        auto GroupOfTopKey = [](const std::wstring& k) -> const wchar_t* {
+            if (k == L"x" || k == L"y" || k == L"anchor" || k == L"center") {
+                return L"position";
+            }
+            if (k == L"width" || k == L"height" || k == L"degree" || k == L"scale") {
+                return L"size";
+            }
+            if (k == L"content" || k == L"font") {
+                return L"text";
+            }
+            if (k == L"radius") {
+                return L"shape";
+            }
+            if (k == L"color") {
+                return L"fill";
+            }
+            return L"";
+        };
+        auto FindTop = [&](const wchar_t* key) -> const std::wstring* {
+            auto it = top.find(key);
+            if (it == top.end()) {
+                return nullptr;
+            }
+            const wchar_t* g = GroupOfTopKey(it->first);
+            if (g[0] != L'\0' && overrideGroups.count(g) != 0) {
+                return nullptr;
+            }
+            return &it->second;
+        };
+        auto TopLit = [&](const wchar_t* key, NumberLiteral& lit, bool& flag,
+                          const wchar_t* why) -> bool {
+            const std::wstring* v = FindTop(key);
+            if (v == nullptr) {
+                return true;
+            }
+            if (!ParseLiteral(*v, lit)) {
+                error = AtLine(call.line, why);
+                return false;
+            }
+            flag = true;
+            return true;
+        };
+        if (!TopLit(L"x", litX, hasX, L"x 不是数字，或单位不对") ||
+            !TopLit(L"y", litY, hasY, L"y 不是数字，或单位不对") ||
+            !TopLit(L"width", litW, hasW, L"width 不是数字，或单位不对") ||
+            !TopLit(L"height", litH, hasH, L"height 不是数字，或单位不对") ||
+            !TopLit(L"radius", litSW, hasSW, L"radius 不是数字，或单位不对")) {
+            return false;
+        }
+        auto it = top.find(L"degree");
+        if (const std::wstring* dv = FindTop(L"degree")) {
+            if (!ParseNumber(*dv, degree)) {
+                error = AtLine(call.line, L"degree 要是数字");
+                return false;
+            }
+            hasDegree = true;
+        }
+        if (const std::wstring* sv = FindTop(L"scale")) {
+            if (!ParseNumber(*sv, scale) || scale < 0.0 || scale > 1000.0) {
+                error = AtLine(call.line, L"scale 要是 0 到 1000 的数");
+                return false;
+            }
+            hasScale = true;
+        }
+        if (const std::wstring* cv = FindTop(L"content")) {
+            obj.text = UnquoteText(*cv);
+            hasTextContent = true;
+        }
+        if (const std::wstring* colv = FindTop(L"color")) {
+            if (!ParseInteger(*colv, obj.colorIndex) || obj.colorIndex < 0 ||
+                obj.colorIndex > 65535) {
+                error = AtLine(call.line, L"color 要是 addColor 的编号");
+                return false;
+            }
+            hasFillColor = true;
+            if (obj.fillKind == FillKind::Legacy) {
+                obj.fillKind = FillKind::Color;
+            }
+        }
+        if (const std::wstring* av = FindTop(L"anchor")) {
+            std::wstring p = *av;
+            Trim(p);
+            if (p.size() >= 2 && p.front() == L'(' && p.back() == L')') {
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() == 2 && ParseNumber(pair[0], anchorX) &&
+                    ParseNumber(pair[1], anchorY)) {
+                    hasAnchor = true;
+                }
+            }
+        }
+        if (const std::wstring* cenv = FindTop(L"center")) {
+            std::wstring p = *cenv;
+            Trim(p);
+            if (p.size() >= 2 && p.front() == L'(' && p.back() == L')') {
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() == 2 && ParseNumber(pair[0], centerX) &&
+                    ParseNumber(pair[1], centerY)) {
+                    hasCenter = true;
+                }
+            }
+        }
+        it = top.find(L"space");
+        if (it != top.end()) {
+            const std::wstring mode = Lower(it->second);
+            if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
+                mode == L"world") {
+                hasSpace = true;
+                spaceView = false;
+            } else if (mode == L"view" || mode == L"client" || mode == L"showing") {
+                hasSpace = true;
+                spaceView = true;
+            } else {
+                error = AtLine(call.line, L"space 要写成 screen 或 view");
+                return false;
+            }
+        }
+    }
+
+    if (top.find(L"window") != top.end() || top.find(L"win") != top.end()) {
+        const std::wstring& v = (top.find(L"window") != top.end()) ? top[L"window"]
+                                                                  : top[L"win"];
+        if (!ParseInteger(v, obj.window) || obj.window < 0 || obj.window > 255) {
+            error = AtLine(call.line, L"window 要是 0 到 255 的整数");
+            return false;
+        }
+    }
+    if (top.find(L"space") != top.end()) {
+        const std::wstring mode = Lower(top[L"space"]);
+        if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
+            mode == L"world") {
+            hasSpace = true;
+            spaceView = false;
+        } else if (mode == L"view" || mode == L"client" || mode == L"showing") {
+            hasSpace = true;
+            spaceView = true;
+        } else {
+            error = AtLine(call.line, L"space 要写成 screen 或 view");
+            return false;
+        }
+    }
+
+    obj.line = call.line;
+    obj.layer = hasLayer ? layer : -1.0;
+    obj.degree = hasDegree ? degree : 0.0;
+    obj.scale = hasScale ? scale : 1.0;
+    obj.anchorX = hasAnchor ? anchorX : 0.0;
+    obj.anchorY = hasAnchor ? anchorY : 0.0;
+    obj.centerX = hasCenter ? centerX : 0.5;
+    obj.centerY = hasCenter ? centerY : 0.5;
+    obj.fixed = fixed;
+    obj.fillKind = hasFillType ? obj.fillKind : (obj.fillKind == FillKind::Legacy
+                                                    ? FillKind::None : obj.fillKind);
+    obj.borderKind = hasBorderType ? obj.borderKind : BorderKind::None;
+    obj.borderLine = hasBorderLine ? obj.borderLine : BorderLine::Solid;
+    obj.borderThick = hasBorderThick ? borderThick : 1.0;
+    obj.borderThickPercent = borderThickPercent;
+    obj.text = hasTextContent ? obj.text : obj.text;
+    obj.textAlign = align;
+    obj.textDirection = direction;
+    obj.marginTop = marginTop;
+    obj.marginRight = marginRight;
+    obj.marginBottom = marginBottom;
+    obj.marginLeft = marginLeft;
+    obj.marginPercent = marginPercent;
+
+    if (!hasX || !hasY) {
+        error = AtLine(call.line, L"addObject 必须指定位置（position:(x,y) 或 x / y）");
+        return false;
+    }
+    if (!hasW && !hasH) {
+        error = AtLine(call.line, L"addObject 必须指定尺寸（size:(width,height) 或 width / height）");
+        return false;
+    }
+    if (fixed && hasW && !hasH) {
+        litH = litW;
+        hasH = true;
+    } else if (fixed && hasH && !hasW) {
+        litW = litH;
+        hasW = true;
+    } else if (!hasW || !hasH) {
+        error = AtLine(call.line, L"addObject 必须同时指定宽和高（fixed 除外）");
+        return false;
+    }
+    if (obj.shapeKind != ObjectShapeKind::None && !hasShapeRadius && hasSW) {
+        // A template's `radius` shorthand fills the shape radius.
+        if (!ParseShapeRadiusLiteral(litSW, obj.shapeRadiusPercent, obj.shapeRadius,
+                                     obj.shapeRadiusPercent)) {
+            error = AtLine(call.line, L"radius 不是数字，或单位不对");
+            return false;
+        }
+        obj.hasShapeRadius = true;
+        hasSW = false;
+    }
+    if (obj.fillKind == FillKind::Image && !hasImagePath) {
+        error = AtLine(call.line, L"fill.type:img 必须指定 path");
+        return false;
+    }
+    if (obj.borderKind == BorderKind::Line && !hasBorderColor) {
+        error = AtLine(call.line, L"border.type:line 必须指定 color");
+        return false;
+    }
+    if (obj.shapeKind == ObjectShapeKind::None && obj.text.empty()) {
+        error = AtLine(call.line, L"addObject 至少要有一个 text 或 shape");
+        return false;
+    }
+
+    if (obj.window >= 0 && !chart.FindWindow(obj.window)) {
+        error = AtLine(call.line, L"addObject 的 window " +
+                                      std::to_wstring(obj.window) +
+                                      L" 号窗口还没有用 addWindow 声明");
+        return false;
+    }
+    obj.freeSpace = !(hasSpace && spaceView);
+    if (!obj.freeSpace && obj.window < 0) {
+        error = AtLine(call.line, L"space:view 需要 window");
+        return false;
+    }
+
+    auto ScreenValue = [&](const NumberLiteral& lit, bool xAxis, double& out,
+                           bool& percent) -> bool {
+        const wchar_t* why = nullptr;
+        if (lit.unit == InlineUnit::Chart) {
+            out = lit.value;
+        } else if (!LiteralToChartCoord(lit, xAxis, chartPercent, vw, vh, out, why)) {
+            return false;
+        }
+        percent = chartPercent;
+        return true;
+    };
+    auto ViewValue = [&](const NumberLiteral& lit, double& out, bool& percent) -> bool {
+        if (lit.unit == InlineUnit::Chart) {
+            percent = chartPercent;
+            out = lit.value;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Pixels) {
+            percent = false;
+            out = lit.value;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Percent) {
+            percent = true;
+            out = lit.value;
+            return true;
+        }
+        return false;
+    };
+    bool ok = true;
+    if (obj.freeSpace) {
+        ok = ScreenValue(litX, true, obj.x, obj.xPercent) &&
+             ScreenValue(litY, false, obj.y, obj.yPercent) &&
+             ScreenValue(litW, true, obj.width, obj.wPercent) &&
+             ScreenValue(litH, false, obj.height, obj.hPercent);
+    } else {
+        ok = ViewValue(litX, obj.x, obj.xPercent) &&
+             ViewValue(litY, obj.y, obj.yPercent) &&
+             ViewValue(litW, obj.width, obj.wPercent) &&
+             ViewValue(litH, obj.height, obj.hPercent);
+    }
+    if (!ok) {
+        error = AtLine(call.line, L"addObject 的坐标单位不对（可用 px / pt）");
+        return false;
+    }
+    if (obj.width <= 0.0 || obj.height <= 0.0 ||
+        std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
+        error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
+        return false;
+    }
+    if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
+        error = AtLine(call.line, L"addObject 的坐标超出允许范围");
+        return false;
+    }
+    if (hasSW) {
+        bool pct = false;
+        bool got = obj.freeSpace ? ScreenValue(litSW, true, obj.shapeWidth, pct)
+                                 : ViewValue(litSW, obj.shapeWidth, pct);
+        if (!got || obj.shapeWidth <= 0.0) {
+            error = AtLine(call.line, L"shape.width 单位不对或不是正数");
+            return false;
+        }
+        obj.shapeWidthPercent = pct;
+        obj.hasShapeWidth = true;
+    }
+    if (hasSH) {
+        bool pct = false;
+        bool got = obj.freeSpace ? ScreenValue(litSH, false, obj.shapeHeight, pct)
+                                 : ViewValue(litSH, obj.shapeHeight, pct);
+        if (!got || obj.shapeHeight <= 0.0) {
+            error = AtLine(call.line, L"shape.height 单位不对或不是正数");
+            return false;
+        }
+        obj.shapeHeightPercent = pct;
+        obj.hasShapeHeight = true;
+    }
+    if (obj.shapeKind == ObjectShapeKind::None) {
+        obj.shapeWidth = 0.0;
+        obj.shapeHeight = 0.0;
+        obj.hasShapeWidth = false;
+        obj.hasShapeHeight = false;
+            obj.shapeRadius = 0.0;
+            obj.hasShapeRadius = false;
+    }
+    return true;
+}
+
+bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& color,
+                           bool& hasIndex, std::wstring& why) {
+    bool hasType = false;
+    bool hasRgb = false;
+    bool hasTransparent = false;
+    bool hasGradientType = false;
+    bool hasDirection = false;
+    bool hasControl = false;
+    bool hasStops = false;
+    bool hasTemplate = false;
+    double transparent = 0.0;
+    std::wstring templateName;
+
+    std::function<bool(const std::vector<std::wstring>&)> ParseFields;
+    ParseFields = [&](const std::vector<std::wstring>& list) -> bool {
+        for (const std::wstring& arg : list) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring rawArg = arg;
+            Trim(rawArg);
+            if (Lower(rawArg).rfind(L"colorgroup", 0) == 0) {
+                continue;   // handled by the dedicated stop-list pass
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                why = L"addColor 的参数要写成 name: value";
+                return false;
+            }
+            if (name == L"index" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, color.index) || color.index < 0 || color.index > 65535) {
+                    why = L"addColor 的 index 要是 0 到 65535 的整数";
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"colortemplate" || name == L"color_template" ||
+                       name == L"preset") {
+                if (hasTemplate) {
+                    why = L"addColor 的 colorTemplate 只能写一个";
+                    return false;
+                }
+                templateName = UnquoteText(value);
+                if (!ApplyColorTemplate(templateName, color)) {
+                    why = L"不认识的 colorTemplate “" + templateName + L"”";
+                    return false;
+                }
+                hasTemplate = true;
+                hasType = true;
+                if (color.kind == ColorKind::Pure) {
+                    hasRgb = true;
+                    hasTransparent = true;
+                } else {
+                    hasGradientType = true;
+                    hasStops = true;
+                    if (color.kind == ColorKind::Linear) {
+                        hasDirection = true;
+                    } else {
+                        hasControl = true;
+                    }
+                }
+            } else if (name == L"override") {
+                std::wstring inner = value;
+                Trim(inner);
+                if (inner.size() < 2 || inner.front() != L'(' || inner.back() != L')') {
+                    why = L"addColor 的 override 要写成 override:(type: …, rgb: …)";
+                    return false;
+                }
+                if (!ParseFields(SplitArgs(inner.substr(1, inner.size() - 2)))) {
+                    return false;
+                }
+            } else if (name == L"type") {
+                const std::wstring mode = Lower(value);
+                if (mode == L"pure" || mode == L"solid") {
+                    color.kind = ColorKind::Pure;
+                } else if (mode == L"gradient") {
+                    color.kind = ColorKind::Linear;
+                } else {
+                    why = L"addColor 的 type 要写成 pure 或 gradient";
+                    return false;
+                }
+                hasType = true;
+            } else if (name == L"rgb" || name == L"color" || name == L"hex") {
+                if (!ParseHexRgb(value, color.r, color.g, color.b)) {
+                    why = L"纯色 rgb 要写成传统的 \"#RRGGBB\"";
+                    return false;
+                }
+                hasRgb = true;
+            } else if (name == L"transparent" || name == L"transparency") {
+                if (!ParseNumber(value, transparent) || transparent < 0.0 ||
+                    transparent > 1.0) {
+                    why = L"addColor 的 transparent 要在 0 到 1 之间（0 不透明，1 全透明）";
+                    return false;
+                }
+                color.a = AlphaFromTransparent(transparent);
+                hasTransparent = true;
+            } else if (name == L"gradienttype" || name == L"gradient_type") {
+                const std::wstring mode = Lower(value);
+                if (mode == L"linear") {
+                    color.kind = ColorKind::Linear;
+                } else if (mode == L"radial") {
+                    color.kind = ColorKind::Radial;
+                } else if (mode == L"surround" || mode == L"conic") {
+                    color.kind = ColorKind::Surround;
+                } else {
+                    why = L"gradientType 要写成 linear / radial / surround";
+                    return false;
+                }
+                hasGradientType = true;
+            } else if (name == L"direction" || name == L"angle") {
+                if (!ParseNumber(value, color.direction)) {
+                    why = L"渐变 direction 要是数字（度，0° 左→右，顺时针为正）";
+                    return false;
+                }
+                hasDirection = true;
+            } else if (name == L"controlpoint" || name == L"control_point" ||
+                       name == L"centerpoint") {
+                std::wstring p = value;
+                Trim(p);
+                if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
+                    why = L"controlPoint 要写成 (x, y)";
+                    return false;
+                }
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() != 2 || !ParseNumber(pair[0], color.controlX) ||
+                    !ParseNumber(pair[1], color.controlY)) {
+                    why = L"controlPoint 要写成 (x, y)";
+                    return false;
+                }
+                hasControl = true;
+            } else if (name == L"colorgroup" || name == L"color_group") {
+                why = L"colorGroup 要直接写在参数列表里，不写成 name: value";
+                return false;
+            } else {
+                why = L"addColor 不支持参数 “" + name + L"”";
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // `colorGroup(...)` has no `name:` prefix; pull it out before the named pass.
+    for (const std::wstring& arg : args) {
+        std::wstring a = arg;
+        Trim(a);
+        if (Lower(a).rfind(L"colorgroup", 0) == 0) {
+            if (hasStops) {
+                why = L"colorGroup 只能写一个";
+                return false;
+            }
+            if (!ParseColorStops(a, color.stops, why)) {
+                return false;
+            }
+            hasStops = true;
+        }
+    }
+    if (!ParseFields(args)) {
+        return false;
+    }
+
+    if (!hasIndex) {
+        why = L"addColor 必须指定 index";
+        return false;
+    }
+    if (!hasType && !hasTemplate) {
+        why = L"addColor 必须指定 type: pure / gradient，或 colorTemplate";
+        return false;
+    }
+    if (color.kind == ColorKind::Pure) {
+        if (!hasRgb) {
+            why = L"纯色 addColor 必须指定 rgb: \"#RRGGBB\"";
+            return false;
+        }
+        if (hasGradientType || hasDirection || hasControl || hasStops) {
+            why = L"纯色 addColor 不能写渐变字段";
+            return false;
+        }
+        if (!hasTransparent) {
+            color.a = 255;
+        }
+        color.stops.clear();
+    } else {
+        if (!hasGradientType && !hasTemplate) {
+            why = L"渐变 addColor 必须指定 gradientType";
+            return false;
+        }
+        if (color.kind == ColorKind::Linear && !hasDirection && !hasTemplate) {
+            why = L"linear 渐变必须指定 direction";
+            return false;
+        }
+        if (!hasStops) {
+            why = L"渐变 addColor 必须指定 colorGroup";
+            return false;
+        }
+        if (color.kind != ColorKind::Linear && !hasControl) {
+            color.controlX = 0.5;
+            color.controlY = 0.5;
+        }
+    }
+    return true;
+}
+
+bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
+                    ChartSyntax syntax) {
     chart = Chart{};
+    chart.syntax = syntax;
     error.clear();
 
     if (text.empty()) {
@@ -1809,7 +3055,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         size_t       line = 0;
         std::wstring value;
     };
-    Header hTarget, hOffset, hUnits, hCoords, hBpm, hLoop, hDuration;
+    Header hTarget, hOffset, hUnits, hCoords, hBpm, hLoop, hDuration, hSyntax;
 
     enum class ItemKind { Statement, Marker, OpenGroup, TransformMid, CloseGroup };
     struct Item {
@@ -2206,6 +3452,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 dest = &hLoop;
             } else if (key == L"duration" || key == L"length") {
                 dest = &hDuration;
+            } else if (key == L"syntax" || key == L"objectssyntax" || key == L"objectsyntax") {
+                dest = &hSyntax;
             } else {
                 error = AtLine(firstLine, L"不认识的指令 “" + key + L"”");
                 return false;
@@ -2498,6 +3746,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.audioOffsetMs = v;
     }
 
+    if (hSyntax.seen) {
+        const std::wstring mode = Lower(hSyntax.value);
+        if (mode == L"legacy" || mode == L"old" || mode == L"flat") {
+            chart.syntax = ChartSyntax::Legacy;
+        } else if (mode == L"grouped" || mode == L"new" || mode == L"six") {
+            chart.syntax = ChartSyntax::Grouped;
+        } else {
+            error = AtLine(hSyntax.line, L"Syntax 要写成 legacy（旧写法）或 grouped（六组写法）");
+            return false;
+        }
+    }
+
     // Duration is written in the chart's own unit, so beat charts scale it too.
     double declaredDuration = -1.0;
     if (hDuration.seen) {
@@ -2767,6 +4027,23 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             ChartColor color;
             color.line = call.line;
+            if (chart.syntax == ChartSyntax::Grouped) {
+                bool hasIndex = false;
+                std::wstring why;
+                if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
+                    error = AtLine(call.line, L"addColor：" + why);
+                    return false;
+                }
+                if (const ChartColor* existing = chart.FindColor(color.index)) {
+                    error = AtLine(call.line, L"addColor 的 index " +
+                                                  std::to_wstring(color.index) +
+                                                  L" 和第 " + std::to_wstring(existing->line) +
+                                                  L" 行重复了");
+                    return false;
+                }
+                chart.colors.push_back(std::move(color));
+                continue;
+            }
             bool hasIndex = false;
             bool hasValue = false;
             bool hasRgb = false;
@@ -3021,6 +4298,26 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (call.group != 0) {
             error = AtLine(call.line, L"组标记只能加在动作上，addObject 不能打组");
             return false;
+        }
+
+        if (chart.syntax == ChartSyntax::Grouped) {
+            ChartObject obj;
+            std::wstring groupedError;
+            if (!ParseGroupedObject(call, chart, chartPercent, vw, vh, obj, groupedError)) {
+                error = groupedError;
+                return false;
+            }
+            for (const ChartObject& prev : chart.objects) {
+                if (prev.index == obj.index) {
+                    error = AtLine(call.line, L"addObject 的 index " +
+                                                  std::to_wstring(obj.index) +
+                                                  L" 和第 " + std::to_wstring(prev.line) +
+                                                  L" 行重复了（对象编号在全谱唯一）");
+                    return false;
+                }
+            }
+            chart.objects.push_back(std::move(obj));
+            continue;
         }
 
         ChartObject obj{};
@@ -3430,6 +4727,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (obj.colorIndex >= 0 && chart.FindColor(obj.colorIndex) == nullptr) {
             error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) + L" 的 color " +
                                         std::to_wstring(obj.colorIndex) +
+                                        L" 还没有用 addColor 声明");
+            return false;
+        }
+        if (obj.borderKind == BorderKind::Line && obj.borderColorIndex >= 0 &&
+            chart.FindColor(obj.borderColorIndex) == nullptr) {
+            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                        L" 的 border.color " +
+                                        std::to_wstring(obj.borderColorIndex) +
                                         L" 还没有用 addColor 声明");
             return false;
         }
@@ -5600,7 +6905,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     return true;
 }
 
-bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) {
+bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error,
+                   ChartSyntax syntax) {
     std::vector<char> bytes;
     if (!ReadAllBytes(path, bytes, error)) {
         WriteErrorFile(path, error);
@@ -5612,11 +6918,47 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
         WriteErrorFile(path, error);
         return false;
     }
-    if (!ParseChartText(text, chart, error)) {
+    if (!ParseChartText(text, chart, error, syntax)) {
         WriteErrorFile(path, error);
         return false;
     }
     chart.sourcePath = path;
+
+    // Image fills are resolved relative to the chart file. Absolute paths are
+    // accepted; they are merely discouraged because they do not travel with the
+    // chart. A missing image is a warning, never a fatal parse error.
+    size_t slash = path.find_last_of(L"\\/");
+    const std::wstring dir = (slash == std::wstring::npos) ? L"" : path.substr(0, slash);
+    static std::map<std::wstring, bool> warnedImages;
+    for (ChartObject& obj : chart.objects) {
+        if (obj.fillKind != FillKind::Image || obj.imagePath.empty()) {
+            continue;
+        }
+        bool absolute = (obj.imagePath.size() >= 2 &&
+                         ((obj.imagePath[0] == L'\\' && obj.imagePath[1] == L'\\') ||
+                          (obj.imagePath.size() >= 3 && obj.imagePath[1] == L':' &&
+                           (obj.imagePath[2] == L'\\' || obj.imagePath[2] == L'/'))));
+        std::wstring full = obj.imagePath;
+        if (!absolute && !dir.empty()) {
+            full = dir + L"\\" + obj.imagePath;
+        }
+        wchar_t resolved[MAX_PATH * 2] = {};
+        DWORD n = GetFullPathNameW(full.c_str(), static_cast<DWORD>(std::size(resolved)),
+                                  resolved, nullptr);
+        if (n > 0 && n < std::size(resolved)) {
+            full.assign(resolved, n);
+        }
+        const DWORD attrs = GetFileAttributesW(full.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES ||
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            if (warnedImages.find(full) == warnedImages.end()) {
+                warnedImages[full] = true;
+                WarnStderr(L"[WARN] 图片不存在: " + full);
+            }
+        }
+        obj.imagePath = full;
+    }
+
     // A chart that parses again should not leave a stale report behind.
     DeleteFileW(ErrorFilePath(path).c_str());
     return true;
@@ -6263,8 +7605,8 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
     if (!obj) {
         return out;
     }
-    out.x = obj->x;
-    out.y = obj->y;
+    out.x = obj->x - obj->anchorX * obj->width;
+    out.y = obj->y - obj->anchorY * obj->height;
     out.width = obj->width;
     out.height = obj->height;
     out.xPercent = obj->xPercent;
@@ -6274,6 +7616,8 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
     out.scale = obj->scale;
     out.degree = obj->degree;
     out.transparent = obj->transparent;
+    out.centerX = obj->centerX;
+    out.centerY = obj->centerY;
     out.shapeWidth = obj->shapeWidth;
     out.shapeHeight = obj->shapeHeight;
     out.shapeWidthPercent = obj->hasShapeWidth ? obj->shapeWidthPercent : obj->wPercent;
@@ -6411,29 +7755,41 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
 
             switch (p.prop) {
             case ObjectParamProp::X:
-                out.x = value;
+                out.xPercent = p.percent;
                 xPct = p.percent;
-                out.xPercent = xPct;
-                sx = mixed.ok ? InSystemX(chart, mixed, PxOfX(chart, value)) : SX(value, xPct);
+                out.x = value - obj->anchorX * out.width;
+                sx = mixed.ok ? InSystemX(chart, mixed, PxOfX(chart, value)) -
+                                    obj->anchorX * SW(out.width, xPct)
+                              : SX(out.x, xPct);
                 break;
             case ObjectParamProp::Y:
-                out.y = value;
+                out.yPercent = p.percent;
                 yPct = p.percent;
-                out.yPercent = yPct;
-                sy = mixed.ok ? InSystemY(chart, mixed, PxOfY(chart, value)) : SY(value, yPct);
+                out.y = value - obj->anchorY * out.height;
+                sy = mixed.ok ? InSystemY(chart, mixed, PxOfY(chart, value)) -
+                                    obj->anchorY * SH(out.height, yPct)
+                              : SY(out.y, yPct);
                 break;
-            case ObjectParamProp::Width:
+            case ObjectParamProp::Width: {
+                const double ax = out.x + obj->anchorX * out.width;
                 out.width = value;
                 wPct = p.percent;
                 out.wPercent = wPct;
+                out.x = ax - obj->anchorX * out.width;
                 out.boxWidth = SW(value, wPct);
+                sx = SX(out.x, xPct);
                 break;
-            case ObjectParamProp::Height:
+            }
+            case ObjectParamProp::Height: {
+                const double ay = out.y + obj->anchorY * out.height;
                 out.height = value;
                 hPct = p.percent;
                 out.hPercent = hPct;
+                out.y = ay - obj->anchorY * out.height;
                 out.boxHeight = SH(value, hPct);
+                sy = SY(out.y, yPct);
                 break;
+            }
             case ObjectParamProp::Scale:
                 out.scale = value;
                 break;
@@ -6462,21 +7818,20 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
         }
     }
 
-    // Uniform scale around the object-box centre. Width/height stay in their
-    // declaration unit (percent or px); the x/y offset is the same unit, so a
-    // view object scales consistently in pt space.
+    // Uniform scale. The transform pivots around position.center, and the
+    // object is translated afterwards so position.anchor stays put.
     const double scale = std::clamp(out.scale, 0.0, 1000.0);
     out.scale = scale;
     const double baseW = out.width;
     const double baseH = out.height;
-    const double oldBoxW = SW(baseW, wPct);
-    const double oldBoxH = SH(baseH, hPct);
+    const double anchorX = out.x + obj->anchorX * baseW;
+    const double anchorY = out.y + obj->anchorY * baseH;
     out.width = baseW * scale;
     out.height = baseH * scale;
-    out.x += (baseW - out.width) * 0.5;
-    out.y += (baseH - out.height) * 0.5;
-    sx += (oldBoxW - SW(out.width, wPct)) * 0.5;
-    sy += (oldBoxH - SH(out.height, hPct)) * 0.5;
+    out.x = anchorX - obj->anchorX * out.width;
+    out.y = anchorY - obj->anchorY * out.height;
+    sx = SX(out.x, xPct);
+    sy = SY(out.y, yPct);
     out.boxWidth = SW(out.width, wPct);
     out.boxHeight = SH(out.height, hPct);
 
@@ -6574,6 +7929,7 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         const ObjectGeometry g = SampleObject(chart, tMs, o.index);
         DrawnObject d;
         d.index = o.index;
+        d.layer = o.layer;
         if (o.freeSpace) {
             const ObjectScreenBox box = ObjectScreenBoxDepth(chart, tMs, o.index, 0);
             if (!box.ok) {
@@ -6604,6 +7960,8 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         d.shapeRadiusPercent = g.shapeRadiusPercent;
         d.shapeRadiusSet = g.shapeRadiusSet;
         d.degree = g.degree;
+        d.centerX = g.centerX;
+        d.centerY = g.centerY;
         d.hasShapeWidth = g.hasShapeWidth;
         d.hasShapeHeight = g.hasShapeHeight;
         if (g.hasShapeWidth) {
@@ -6644,11 +8002,19 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         d.textA = textAlpha * (1.0 - std::clamp(g.transparent, 0.0, 1.0));
         out.push_back(std::move(d));
     }
-    std::sort(out.begin(), out.end(),
-              [](const DrawnObject& a, const DrawnObject& b) { return a.index < b.index; });
+    std::stable_sort(out.begin(), out.end(),
+                     [](const DrawnObject& a, const DrawnObject& b) {
+                         if (std::fabs(a.layer - b.layer) > 1e-9) {
+                             return a.layer < b.layer;
+                         }
+                         // Same layer keeps the historical order: the later
+                         // declaration draws on top.
+                         return a.index < b.index;
+                     });
     return out;
 }
 
 } // namespace wmove
+
 
 

@@ -37,6 +37,7 @@ movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
 | `AudioOffset:` | 毫秒 | `0` | 整体时间偏移，正数=推迟播放 |
 | `Loop:` | `0` / `1` | `0` | 播完是否从头再来 |
 | `Duration:` | 毫秒或拍（跟随 `Units`，也可直接写 `8s` / `4000ms` / `16bt`） | 谱面最后一条语句的终点 | 总时长 |
+| `Syntax:` | `legacy` / `grouped` | `legacy` | 对象写法：旧扁平参数，或六组参数（见 5.4.2）。`new` / `six` 是 `grouped` 的别名 |
 
 `Units` 与 `CoordUnits` 是**互相独立**的两件事：时间用拍不代表坐标也用比例。比例坐标说的是"虚拟桌面上的百分比"：`x=0.5, y=0.5` 就是屏幕正中，`w=0.25` 是四分之一屏宽。
 
@@ -491,6 +492,95 @@ addObject(index: 1, position: (0.52pt, 0.08pt), size: (0.43pt, 0.30pt),
 
 窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
 
+### 5.4.2 六组写法：`Syntax: grouped`
+
+上面 5.4 / 5.4.1 是**旧写法（legacy）**，永远保留。想用六组参数就在文件头写一行 `Syntax: grouped`，整份谱面按新写法解析：
+
+```
+Syntax: grouped
+```
+
+切换方式：文件头 `Syntax: grouped`（也接受 `new` / `six`）、命令行 `--syntax=grouped`、面板右上「对象写法」下拉。三种都能用，**文件头优先级最高**。新旧两套解析器完全分开，同一份文件里不会混用，所以 `text`、`shape`、`color` 这些名字不会撞。
+
+一个对象写成六组：
+
+```
+addObject(index: 1,
+          size: (width: 0.3, height: 0.3, degree: 12, scale: 1),
+          position: (x: 0.6, y: 0.5, layer: -2, anchor: (0.5, 0.5), center: (0.5, 0.5)),
+          fill: (type: color, color: 2),
+          border: (type: line, lineType: dashed, color: 1, thick: 2px),
+          text: (content: "六组", align: center, margin: (0.02, 0.02),
+                 font: (family: "Microsoft YaHei UI", size: 24px, weight: bold), color: 1),
+          shape: (type: rounded, radius: 0.1))
+```
+
+| 组 | 字段 | 说明 |
+| --- | --- | --- |
+| `size` | `width`、`height`、`degree`、`scale`、`fixed` | 盒子大小、旋转、缩放；`fixed: true` 时只写一个尺寸就复制给另一个 |
+| `position` | `x`、`y`、`layer`、`anchor`、`center` | `x/y` 必填；`layer` 默认 `-1`，和窗口共用层级；`anchor` 默认 `(0, 0)`，`center` 默认 `(0.5, 0.5)` |
+| `fill` | `type`、`color`、`path` | `type: none / color / img`；`color` 引用 `addColor` 编号；`img` 用 `path` |
+| `border` | `type`、`lineType`、`color`、`thick` | `type: none / line`；`line` 时 `color` 必填；`thick` 默认 `1px`，可写 `px` / `pt` |
+| `text` | `content`、`align`、`margin`、`direction`、`font`、`color` | 纯文字对象 `content` 必填 |
+| `shape` | `type`、`radius`、`width`、`height` | 填充形状；`width` / `height` 只改形状盒子，在对象框里居中 |
+
+各组的约定：
+
+* **`anchor` 与 `center` 是两件事**。`center` 只是 `scale` / `degree` 的支点（相对对象框，`(0.5,0.5)` 就是正中心）；`anchor` 是对象对外的那一点——`position.x/y` 指的是 **anchor 落在哪**。所以缩放、旋转之后对象会被平移补偿，让 anchor 一直钉在 `position.x/y` 上。
+* **`layer`** 决定叠放：数值小的先画、被压在下面；与窗口层级是同一套数。对象通常比窗口低（负数），`window` 本身相当于一个特殊对象，不需要额外说明。同 layer 时按编号升序画，后写的盖在上面。
+* `fill: (type: img, path: "images/bg.png")`：相对路径相对**谱面文件所在目录**解析；绝对路径也能用，只是换个机器容易失效。找不到图不会报错——打一行 `[WARN] 图片不存在: <绝对路径>`，这个对象的填充当作空，边框、文字、轮廓照画；`.wmb` 里路径失效同样降级。同一路径只警告一次。
+* `border` 的线型：`solid`（实线）、`dashed`（虚线）、`dotted`（点线）、`dash_dot`（点划线）、`dash_dot_dot`（双点划线）。边框沿 `shape` 的轮廓描边，和填充可以同时存在。
+* `text.font` 可以简写成字符串 `font: "Microsoft YaHei UI"`，也可以写对象 `font: (family: …, size: …, weight: normal|bold, italic: false)`。`size` 不写就自动适配；`px` 是绝对像素，`pt` 按对象框高度取比例。
+* `text.color` 引用 `addColor`；不写时若对象有填充就继承填充色，纯文字默认近白色。`align: left|center|right` 默认 `center`；`margin` 可写 `0`、`(上下, 左右)`、`(上, 右, 下, 左)`；`direction: horizontal|vertical` 默认横排。
+
+**对象模板**：`template` 只允许模板参数，想要六组就别写模板：
+
+```
+addObject(index: 0, template: rect, x: 0.15, y: 0.15, width: 0.35, height: 0.3, color: 0)
+addObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, height: 0.1, color: 1,
+          override: (position: (x: 0.7, y: 0.3), size: (width: 0.12, height: 0.12)))
+```
+
+内置模板：`rect`（矩形）、`round`（圆 / 椭圆）、`rounded`（圆角矩形，半径 0.1）、`text`（纯文字）。`override` 里用六组写法覆盖模板字段，浅层合并，**override 优先于模板参数**；模板和六组直接并列写会报错。
+
+#### 颜色资源：纯色、渐变与 `colorTemplate`
+
+`addColor` 在 grouped 模式下有两种类型：
+
+```
+addColor(index: 0, type: pure, rgb: "#1F6FEB", transparent: 0)
+addColor(index: 1, type: gradient, gradientType: linear, direction: 90,
+         colorGroup((0.0, "#1F1E33", 0), (0.4, "#C2410C", 0), (1.0, "#FFE8A3", 0)))
+addColor(index: 2, type: gradient, gradientType: radial, controlPoint: (0.35, 0.35),
+         colorGroup((0.0, "#FFFFFF", 0), (1.0, "#1F6FEB", 0.2)))
+```
+
+* `type`：`pure`（纯色）或 `gradient`（渐变）。
+* `pure`：`rgb` 写传统十六进制 `"#RRGGBB"`，`transparent` 是十进制 0~1（`0` 不透明、`1` 全透明）。
+* `gradient`：`gradientType` 取 `linear` / `radial` / `surround`。
+  * `linear` 需要 `direction`（度）：`0` 是从左到右，顺时针为正。
+  * `radial` 与 `surround` 用 `controlPoint: (x, y)`，默认 `(0.5, 0.5)`；它相对**被填充形状自己的包围盒**，和对象的 `position.center` 没有关系。`radial` 从中心点向外到最远边界；`surround` 是绕中心一圈的环绕（锥形）渐变。
+  * `colorGroup((比例, "#RRGGBB", transparent), …)`：至少两个节点，顺序固定、比例 0~1 严格递增；相邻节点之间按 sRGB 三个通道和 alpha 线性插值。`surround` 首尾建议同色，否则接缝会有一道硬边。
+* `transparent` 沿用项目语义：`0` 不透明、`1` 全透明；内部 alpha 是 `round(255 × (1 - transparent))`。
+
+**`colorTemplate`** 是一组预制颜色，写法和对象模板一样，只允许模板参数，改默认用 `override`：
+
+```
+addColor(index: 3, colorTemplate: sunset)
+addColor(index: 4, colorTemplate: pure_red, override: (transparent: 0.2))
+```
+
+| 预设 | 内容 |
+| --- | --- |
+| `pure_white` / `pure_black` / `pure_gray` | `#FFFFFF` / `#000000` / `#808080`，transparent 0 |
+| `pure_blue` / `pure_red` | `#1F6FEB` / `#E5484D`，transparent 0 |
+| `sunset` | linear 90°，`#1F1E33` → `#C2410C` → `#F59E0B` → `#FFE8A3` |
+| `ocean` | linear 90°，`#031E49` → `#0B6E99` → `#4CC9F0` → `#D6F7FF` |
+| `mono` | linear 90°，`#111111` → `#777777` → `#FFFFFF` |
+| `rainbow` | surround，红橙黄绿蓝紫各 1/6，首尾都是 `#FF3B30` |
+
+示例谱面：`charts\window\object-grouped.txt`（六组 + 三种渐变 + 图片填充 + 虚线边框 + 旋转）。
+
 ## 5.5 出场时间与窗口：`showObject(...)`
 
 ```
@@ -932,6 +1022,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题 / 匹配方式 / 是否自行生成，再跟它的采样行表；v7 的采样行是浮点，v3~v6 的整数行仍可读；
 * v8 在窗口表之后增加了颜色表（编号 + RGBA）和形状表（编号 + 类型 + 半径），对象行再增加颜色编号 / 文字颜色编号 / 形状类型 / 半径 / 透明度 / 角度；旧 v3~v7 文件按缺省样式读入，仍可播放；
 * v9 在对象行上再增加 `scale`、形状宽高与标志位；每行采样在原有 4 个几何浮点数后增加 `hasStyle` 和 `degree` / `transparent` / `shapeWidth` / `shapeHeight` / `shapeRadius`，样式参数动画因此也能查表播放。v3~v8 仍按旧布局读入；
+* v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。旧写法编译出来的表字段是缺省值，读入后和以前一样；v3~v9 仍按旧布局读入；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
 体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 35 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 211 KB（3 个窗口 × 2000 行，浮点采样行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。
@@ -944,7 +1035,10 @@ WindowsMove.exe --compile charts\orbit-demo.txt out\x.wmb  # 指定输出路径
 WindowsMove.exe --check   charts\orbit-demo.wmb            # 只读编译文件并打印结构（--check 认后缀）
 WindowsMove.exe --diff    charts\orbit-demo.txt            # 编译一遍，再逐 4 ms 对比“直接采样 vs 查表”
 WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译文件
+WindowsMove.exe --syntax=grouped --check charts\window\object-grouped.txt   # 临时按六组写法解析
 ```
+
+`--syntax legacy|grouped`（也接受 `new` / `six`）给 `--play` / `--check` / `--compile` / `--diff` 都有效，用来在没有 `Syntax:` 头的文件上试六组写法；文件里写了 `Syntax:` 就以文件为准。不加这个参数时默认 `legacy`。
 
 `--diff` 是这轮新增的验收手段：不打开任何窗口，直接报两个采样源的最大偏差（位置、尺寸各一条）。当前所有示例谱面都是 **0.00 px**，`animate-demo.txt` 最差 0.50 px（参数动画段的插值），都在 1 px 判定线以内。
 
@@ -960,7 +1054,8 @@ WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译�
 * 载入 `.txt` 时，面板仍然显示文本谱面的详情（段数、计时器、时长），但**播放走的是内存里刚编译出来的表**；
 * 载入 `.wmb` 时，面板显示编译文件信息（窗口数、步长、时长、是否循环），播放直接读表，不再碰解析器；
 * 两种情况下窗口绑定、层级、倍速、暂停/继续行为完全一致；
-* 面板的「编译为 .wmb」与命令行 `--compile` 走同一个编译函数，产物完全一样。
+* 面板的「编译为 .wmb」与命令行 `--compile` 走同一个编译函数，产物完全一样；
+* 面板右上多了一个 **「对象写法」** 下拉（旧写法 legacy / 六组写法 grouped），它设的是**默认语法**：载入没有 `Syntax:` 头的 `.txt` 时会按它解析，改了下拉框会立刻重新载入当前 `.txt`。文件里写了 `Syntax:` 就以文件为准（下拉框只是显示这份文件用的是哪种写法）；载入 `.wmb` 时下拉框只记偏好，下次编译 `.txt` 时生效。
 
 「播放」按钮有三种状态，别把它当成「暂停/停止」两件事混着用：
 

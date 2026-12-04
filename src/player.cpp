@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <utility>
 
 #include <gdiplus.h>
@@ -86,6 +88,178 @@ void FillVGradient(HDC dc, const RECT& rc, COLORREF top, COLORREF bottom) {
     }
 }
 
+gdip::Color ToGdi(const ColorPaint& p) {
+    return gdip::Color(p.a, p.r, p.g, p.b);
+}
+
+// Shape geometry used by both fill and border. Keeping one path for the two
+// guarantees a border sits exactly on the painted outline.
+void BuildShapePath(ObjectShapeKind kind, const gdip::RectF& box, double radius,
+                    bool radiusPercent, bool radiusSet, gdip::GraphicsPath& path) {
+    const float shorter = std::min(box.Width, box.Height);
+    switch (kind) {
+    case ObjectShapeKind::Rectangle:
+        path.AddRectangle(box);
+        break;
+    case ObjectShapeKind::Round: {
+        if (radiusSet && radius > 0.0001) {
+            float r = radiusPercent ? static_cast<float>(radius) * shorter
+                                    : static_cast<float>(radius);
+            r = std::clamp<float>(r, 0.0f, shorter * 0.5f);
+            path.AddEllipse(gdip::RectF(box.X + box.Width * 0.5f - r,
+                                        box.Y + box.Height * 0.5f - r,
+                                        r * 2.0f, r * 2.0f));
+        } else {
+            path.AddEllipse(box);
+        }
+        break;
+    }
+    case ObjectShapeKind::Rounded: {
+        float r = radiusPercent ? static_cast<float>(radius) * shorter
+                                : static_cast<float>(radius);
+        r = std::clamp<float>(r, 0.0f, shorter * 0.5f);
+        if (r <= 0.5f) {
+            path.AddRectangle(box);
+            break;
+        }
+        const float d = r * 2.0f;
+        path.AddArc(box.X, box.Y, d, d, 180.0f, 90.0f);
+        path.AddArc(box.X + box.Width - d, box.Y, d, d, 270.0f, 90.0f);
+        path.AddArc(box.X + box.Width - d, box.Y + box.Height - d, d, d, 0.0f, 90.0f);
+        path.AddArc(box.X, box.Y + box.Height - d, d, d, 90.0f, 90.0f);
+        if (path.GetLastStatus() == gdip::Ok) {
+            path.CloseFigure();
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+std::unique_ptr<gdip::Brush> MakePaintBrush(const ColorPaint& p,
+                                            const gdip::RectF& box) {
+    if (p.stops.size() < 2 ||
+        (p.kind != ColorKind::Linear && p.kind != ColorKind::Radial)) {
+        return std::make_unique<gdip::SolidBrush>(ToGdi(p));
+    }
+    std::vector<gdip::Color> colors;
+    std::vector<gdip::REAL> positions;
+    colors.reserve(p.stops.size());
+    positions.reserve(p.stops.size());
+    for (const ColorStop& s : p.stops) {
+        colors.emplace_back(s.a, s.r, s.g, s.b);
+        positions.push_back(static_cast<gdip::REAL>(s.ratio));
+    }
+    if (p.kind == ColorKind::Linear) {
+        // 用矩形 + 角度的构造：渐变刚好铺满 shapeBox，斜向也不会出现平铺接缝。
+        // isAngleScalable = TRUE，这样角度按实际宽高比算，45° 才是真的 45°。
+        gdip::LinearGradientBrush* brush = new gdip::LinearGradientBrush(
+            box, colors.front(), colors.back(),
+            static_cast<gdip::REAL>(p.direction), TRUE);
+        brush->SetInterpolationColors(colors.data(), positions.data(),
+                                      static_cast<int>(colors.size()));
+        // 默认是 Tile：超出矩形会镜像重复，最后再夹一次，双保险。
+        brush->SetWrapMode(gdip::WrapModeClamp);
+        return std::unique_ptr<gdip::Brush>(brush);
+    }
+    // Radial: an ellipse path with the interpolation along the rays.
+    // GDI+ 的 PathGradientBrush 把比例 1 放在中心、0 放在边界，
+    // 而 colorGroup 的第一个节点应该落在 controlPoint 上，
+    // 所以把颜色和位置一起倒过来（位置保持递增）。
+    std::vector<gdip::Color> radialColors(colors.rbegin(), colors.rend());
+    std::vector<gdip::REAL> radialPositions;
+    radialPositions.reserve(positions.size());
+    for (const gdip::REAL r : positions) {
+        radialPositions.push_back(1.0f - r);
+    }
+    std::reverse(radialPositions.begin(), radialPositions.end());
+    gdip::GraphicsPath path;
+    path.AddEllipse(box);
+    gdip::PathGradientBrush* brush = new gdip::PathGradientBrush(&path);
+    brush->SetCenterPoint(gdip::PointF(
+        box.X + box.Width * static_cast<float>(p.controlX),
+        box.Y + box.Height * static_cast<float>(p.controlY)));
+    brush->SetCenterColor(colors.front());
+    brush->SetInterpolationColors(radialColors.data(), radialPositions.data(),
+                                  static_cast<int>(radialColors.size()));
+    return std::unique_ptr<gdip::Brush>(brush);
+}
+
+ColorStop StopAt(const ColorPaint& p, double t) {
+    if (p.stops.empty()) {
+        ColorStop s;
+        s.r = p.r;
+        s.g = p.g;
+        s.b = p.b;
+        s.a = p.a;
+        return s;
+    }
+    if (t <= p.stops.front().ratio) {
+        return p.stops.front();
+    }
+    if (t >= p.stops.back().ratio) {
+        return p.stops.back();
+    }
+    for (size_t i = 1; i < p.stops.size(); ++i) {
+        const ColorStop& b = p.stops[i];
+        if (t > b.ratio) {
+            continue;
+        }
+        const ColorStop& a = p.stops[i - 1];
+        const double span = b.ratio - a.ratio;
+        const double u = span > 1e-9 ? (t - a.ratio) / span : 0.0;
+        ColorStop s;
+        s.r = static_cast<uint8_t>(std::lround(a.r + (b.r - a.r) * u));
+        s.g = static_cast<uint8_t>(std::lround(a.g + (b.g - a.g) * u));
+        s.b = static_cast<uint8_t>(std::lround(a.b + (b.b - a.b) * u));
+        s.a = static_cast<uint8_t>(std::lround(a.a + (b.a - a.a) * u));
+        return s;
+    }
+    return p.stops.back();
+}
+
+void FillSurround(gdip::Graphics& graphics, const gdip::RectF& box,
+                  const ColorPaint& p, const gdip::GraphicsPath& clipPath) {
+    const int segments = 180;
+    gdip::GraphicsState state = graphics.Save();
+    graphics.SetClip(&clipPath, gdip::CombineModeIntersect);
+    for (int i = 0; i < segments; ++i) {
+        const double t0 = static_cast<double>(i) / segments;
+        const ColorStop s = StopAt(p, t0);
+        gdip::SolidBrush brush(gdip::Color(s.a, s.r, s.g, s.b));
+        gdip::GraphicsPath wedge;
+        wedge.AddPie(box.X, box.Y, box.Width, box.Height,
+                     static_cast<float>(t0 * 360.0),
+                     static_cast<float>(360.0 / segments + 1.0));
+        graphics.FillPath(&brush, &wedge);
+    }
+    graphics.Restore(state);
+}
+
+std::shared_ptr<gdip::Image> LoadImageCached(const std::wstring& path) {
+    static std::map<std::wstring, std::shared_ptr<gdip::Image>> cache;
+    static std::map<std::wstring, bool> warned;
+    auto it = cache.find(path);
+    if (it != cache.end()) {
+        return it->second;
+    }
+    gdip::Image* raw = gdip::Image::FromFile(path.c_str());
+    std::shared_ptr<gdip::Image> image;
+    if (raw == nullptr || raw->GetLastStatus() != gdip::Ok) {
+        delete raw;
+        if (warned.find(path) == warned.end()) {
+            warned[path] = true;
+            std::fwprintf(stderr, L"[WARN] 图片不存在: %ls\n", path.c_str());
+        }
+        cache[path] = nullptr;
+        return nullptr;
+    }
+    image.reset(raw);
+    cache[path] = image;
+    return image;
+}
+
 void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
     if (!EnsureGdiplus()) {
         return;
@@ -127,20 +301,21 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
         if (bw <= 1.0 || bh <= 1.0) {
             continue;
         }
-        if (o.colorA <= 0.0001) {
+        const bool grouped = o.fillKind >= 0;
+        if (!grouped && o.colorA <= 0.0001) {
             continue;
         }
 
-        const int alpha = static_cast<int>(std::lround(std::clamp(o.colorA, 0.0, 1.0) * 255.0));
-        const gdip::Color color(static_cast<BYTE>(alpha), static_cast<BYTE>(o.colorR),
-                                static_cast<BYTE>(o.colorG), static_cast<BYTE>(o.colorB));
-        const gdip::SolidBrush brush(color);
+        const int alpha = static_cast<int>(
+            std::lround(std::clamp(o.colorA, 0.0, 1.0) * 255.0));
+        const gdip::SolidBrush legacyBrush(gdip::Color(
+            static_cast<BYTE>(alpha), static_cast<BYTE>(o.colorR),
+            static_cast<BYTE>(o.colorG), static_cast<BYTE>(o.colorB)));
         const int textAlpha =
             static_cast<int>(std::lround(std::clamp(o.textA, 0.0, 1.0) * 255.0));
-        const gdip::SolidBrush textBrush(gdip::Color(static_cast<BYTE>(textAlpha),
-                                                     static_cast<BYTE>(o.textR),
-                                                     static_cast<BYTE>(o.textG),
-                                                     static_cast<BYTE>(o.textB)));
+        const gdip::SolidBrush legacyTextBrush(gdip::Color(
+            static_cast<BYTE>(textAlpha), static_cast<BYTE>(o.textR),
+            static_cast<BYTE>(o.textG), static_cast<BYTE>(o.textB)));
         const gdip::RectF box(static_cast<float>(left), static_cast<float>(top),
                               static_cast<float>(bw), static_cast<float>(bh));
         double sw = o.hasShapeWidth ? axis(o.shapeWidth, w, o.shapeWidthPercent) : bw;
@@ -152,90 +327,128 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
             static_cast<float>(top + (bh - sh) * 0.5),
             static_cast<float>(sw), static_cast<float>(sh));
 
+        gdip::GraphicsPath shapePath;
+        BuildShapePath(static_cast<ObjectShapeKind>(o.shapeKind), shapeBox,
+                       o.shapeRadius, o.shapeRadiusPercent, o.shapeRadiusSet,
+                       shapePath);
+
         const gdip::GraphicsState state = graphics.Save();
         if (std::fabs(o.degree) > 0.0001) {
-            const float cx = static_cast<float>(left + bw * 0.5);
-            const float cy = static_cast<float>(top + bh * 0.5);
+            const float cx = static_cast<float>(left + bw * o.centerX);
+            const float cy = static_cast<float>(top + bh * o.centerY);
             graphics.TranslateTransform(cx, cy);
             graphics.RotateTransform(static_cast<float>(o.degree));
             graphics.TranslateTransform(-cx, -cy);
         }
 
-        switch (static_cast<ObjectShapeKind>(o.shapeKind)) {
-        case ObjectShapeKind::Rectangle:
-            graphics.FillRectangle(&brush, shapeBox);
-            break;
-        case ObjectShapeKind::Round: {
-            const float shorter = static_cast<float>(std::min(sw, sh));
-            if (o.shapeRadiusSet && o.shapeRadius > 0.0001) {
-                float radius = o.shapeRadiusPercent
-                                  ? static_cast<float>(o.shapeRadius) * shorter
-                                  : static_cast<float>(o.shapeRadius);
-                radius = std::clamp<float>(radius, 0.0f, shorter * 0.5f);
-                const float cx = shapeBox.X + shapeBox.Width * 0.5f;
-                const float cy = shapeBox.Y + shapeBox.Height * 0.5f;
-                graphics.FillEllipse(&brush,
-                                     gdip::RectF(cx - radius, cy - radius,
-                                                 radius * 2.0f, radius * 2.0f));
-            } else {
-                graphics.FillEllipse(&brush, shapeBox);
-            }
-            break;
+        // Fill: the grouped model distinguishes none / colour / image, while
+        // the legacy model derives it from shapeKind + colorA.
+        bool needFill = (o.shapeKind != static_cast<int>(ObjectShapeKind::None));
+        if (grouped && o.fillKind == static_cast<int>(FillKind::None)) {
+            needFill = false;
         }
-        case ObjectShapeKind::Rounded: {
-            const float shorter = static_cast<float>(std::min(sw, sh));
-            float radius = o.shapeRadiusPercent
-                              ? static_cast<float>(o.shapeRadius) * shorter
-                              : static_cast<float>(o.shapeRadius);
-            radius = std::clamp<float>(radius, 0.0f, shorter * 0.5f);
-            if (radius <= 0.5f) {
-                graphics.FillRectangle(&brush, shapeBox);
-            } else {
-                const float d = radius * 2.0f;
-                gdip::GraphicsPath path;
-                path.AddArc(shapeBox.X, shapeBox.Y, d, d, 180.0f, 90.0f);
-                path.AddArc(shapeBox.X + shapeBox.Width - d, shapeBox.Y, d, d, 270.0f, 90.0f);
-                path.AddArc(shapeBox.X + shapeBox.Width - d,
-                            shapeBox.Y + shapeBox.Height - d, d, d, 0.0f, 90.0f);
-                path.AddArc(shapeBox.X, shapeBox.Y + shapeBox.Height - d,
-                            d, d, 90.0f, 90.0f);
-                if (path.GetLastStatus() == gdip::Ok) {
-                    path.CloseFigure();
-                    graphics.FillPath(&brush, &path);
+        if (needFill) {
+            if (grouped && o.fillKind == static_cast<int>(FillKind::Image) &&
+                !o.imagePath.empty()) {
+                std::shared_ptr<gdip::Image> image = LoadImageCached(o.imagePath);
+                if (image) {
+                    gdip::GraphicsState imageState = graphics.Save();
+                    graphics.SetClip(&shapePath, gdip::CombineModeIntersect);
+                    graphics.DrawImage(image.get(), shapeBox);
+                    graphics.Restore(imageState);
                 }
+            } else if (grouped && o.fillKind == static_cast<int>(FillKind::Color)) {
+                if (o.fillPaint.kind == ColorKind::Surround && !o.fillPaint.stops.empty()) {
+                    FillSurround(graphics, shapeBox, o.fillPaint, shapePath);
+                } else {
+                    std::unique_ptr<gdip::Brush> brush =
+                        MakePaintBrush(o.fillPaint, shapeBox);
+                    graphics.FillPath(brush.get(), &shapePath);
+                }
+            } else if (!grouped) {
+                graphics.FillPath(&legacyBrush, &shapePath);
             }
-            break;
         }
-        default:
-            break;
+
+        // Border: follows the exact same outline.
+        if (o.borderKind == static_cast<int>(BorderKind::Line) && o.shapeKind != 0) {
+            double thick = o.borderThickPercent ? o.borderThick * std::min(sw, sh)
+                                                : o.borderThick;
+            thick = std::clamp(thick, 0.5, 200.0);
+            gdip::Pen pen(ToGdi(o.borderPaint), static_cast<gdip::REAL>(thick));
+            switch (static_cast<BorderLine>(o.borderLine)) {
+            case BorderLine::Dashed: pen.SetDashStyle(gdip::DashStyleDash); break;
+            case BorderLine::Dotted: pen.SetDashStyle(gdip::DashStyleDot); break;
+            case BorderLine::DashDot: pen.SetDashStyle(gdip::DashStyleDashDot); break;
+            case BorderLine::DashDotDot: pen.SetDashStyle(gdip::DashStyleDashDotDot); break;
+            default: pen.SetDashStyle(gdip::DashStyleSolid); break;
+            }
+            pen.SetLineJoin(gdip::LineJoinRound);
+            graphics.DrawPath(&pen, &shapePath);
         }
 
         if (!o.text.empty()) {
-            gdip::FontFamily family(L"Segoe UI");
-            int size = std::clamp(static_cast<int>(bh * 0.72), 8, 400);
+            std::wstring familyName = o.fontFamily.empty() ? L"Segoe UI" : o.fontFamily;
+            std::unique_ptr<gdip::FontFamily> family(
+                new gdip::FontFamily(familyName.c_str()));
+            if (family->GetLastStatus() != gdip::Ok) {
+                family.reset(new gdip::FontFamily(L"Segoe UI"));
+            }
+            float size = o.hasFontSize
+                             ? static_cast<float>(o.fontSizePercent ? bh * o.fontSize
+                                                                    : o.fontSize)
+                             : static_cast<float>(bh * 0.72);
+            size = std::clamp(size, 6.0f, 800.0f);
+            const gdip::FontStyle style = static_cast<gdip::FontStyle>(
+                (o.fontWeight != 0 ? gdip::FontStyleBold : gdip::FontStyleRegular) |
+                (o.italic ? gdip::FontStyleItalic : 0));
             gdip::StringFormat format;
-            format.SetAlignment(gdip::StringAlignmentCenter);
+            if (o.textAlign == static_cast<int>(TextAlign::Left)) {
+                format.SetAlignment(gdip::StringAlignmentNear);
+            } else if (o.textAlign == static_cast<int>(TextAlign::Right)) {
+                format.SetAlignment(gdip::StringAlignmentFar);
+            } else {
+                format.SetAlignment(gdip::StringAlignmentCenter);
+            }
             format.SetLineAlignment(gdip::StringAlignmentCenter);
-            format.SetFormatFlags(gdip::StringFormatFlagsNoWrap);
+            uint32_t flags = gdip::StringFormatFlagsNoWrap |
+                             gdip::StringFormatFlagsNoClip;
+            if (o.textDirection == static_cast<int>(TextDirection::Vertical)) {
+                flags |= gdip::StringFormatFlagsDirectionVertical;
+            }
+            format.SetFormatFlags(flags);
             format.SetTrimming(gdip::StringTrimmingEllipsisCharacter);
 
-            {
-                gdip::Font probe(&family, static_cast<float>(size), gdip::FontStyleRegular,
-                                 gdip::UnitPixel);
+            double mt = o.marginPercent ? o.marginTop * bh : o.marginTop;
+            double mr = o.marginPercent ? o.marginRight * bw : o.marginRight;
+            double mb = o.marginPercent ? o.marginBottom * bh : o.marginBottom;
+            double ml = o.marginPercent ? o.marginLeft * bw : o.marginLeft;
+            gdip::RectF textBox(
+                static_cast<float>(left + ml), static_cast<float>(top + mt),
+                static_cast<float>(std::max(1.0, bw - ml - mr)),
+                static_cast<float>(std::max(1.0, bh - mt - mb)));
+
+            if (!o.hasFontSize) {
+                gdip::Font probe(family.get(), size, gdip::FontStyleRegular, gdip::UnitPixel);
                 gdip::StringFormat measureFormat;
                 measureFormat.SetFormatFlags(gdip::StringFormatFlagsNoWrap);
                 gdip::RectF measured;
                 graphics.MeasureString(o.text.c_str(), -1, &probe,
                                        gdip::PointF(0.0f, 0.0f), &measureFormat, &measured);
-                if (measured.Width > box.Width && measured.Width > 0.0f && size > 6) {
-                    size = std::max(6, static_cast<int>(size * 0.96f * box.Width /
-                                                        measured.Width));
+                if (measured.Width > textBox.Width && measured.Width > 0.0f && size > 6.0f) {
+                    size = std::max(6.0f, size * 0.96f * textBox.Width / measured.Width);
                 }
             }
-            gdip::Font font(&family, static_cast<float>(size), gdip::FontStyleRegular,
-                            gdip::UnitPixel);
-            if (textAlpha > 0) {
-                graphics.DrawString(o.text.c_str(), -1, &font, box, &format, &textBrush);
+            gdip::Font font(family.get(), size, style, gdip::UnitPixel);
+            if (grouped && !o.textPaint.stops.empty()) {
+                std::unique_ptr<gdip::Brush> brush = MakePaintBrush(o.textPaint, textBox);
+                graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format, brush.get());
+            } else if (grouped) {
+                gdip::SolidBrush brush(ToGdi(o.textPaint));
+                graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format, &brush);
+            } else if (textAlpha > 0) {
+                graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format,
+                                    &legacyTextBrush);
             }
         }
 
@@ -1055,3 +1268,4 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
 }
 
 } // namespace wmove
+

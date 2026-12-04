@@ -66,6 +66,12 @@ struct CompiledColor {
     int g = 255;
     int b = 255;
     int a = 255;
+    // v10: gradients. Pure colours keep r/g/b/a authoritative.
+    int kind = 0;   // ColorKind
+    double direction = 0.0;
+    double controlX = 0.5;
+    double controlY = 0.5;
+    std::vector<ColorStop> stops;
 };
 
 // A reusable shape (see ChartShape). Radius is kept symbolic because it may be
@@ -115,6 +121,33 @@ struct CompiledObject {
     bool         hasShapeHeight = false;
     std::vector<CompiledShow> shows;
     std::vector<CompiledObjectSample> samples;
+
+    // v10 grouped-syntax style. Legacy tables leave these at their defaults.
+    double       layer = -1.0;
+    double       anchorX = 0.0;
+    double       anchorY = 0.0;
+    double       centerX = 0.5;
+    double       centerY = 0.5;
+    int          fillKind = -1;   // FillKind
+    std::wstring imagePath;
+    int          borderKind = 0;
+    int          borderLine = 0;
+    int          borderColor = -1;
+    double       borderThick = 1.0;
+    bool         borderThickPercent = false;
+    std::wstring fontFamily;
+    double       fontSize = 0.0;
+    bool         fontSizePercent = false;
+    bool         hasFontSize = false;
+    int          fontWeight = 0;
+    bool         italic = false;
+    int          textAlign = 1;
+    int          textDirection = 0;
+    double       marginTop = 0.0;
+    double       marginRight = 0.0;
+    double       marginBottom = 0.0;
+    double       marginLeft = 0.0;
+    bool         marginPercent = true;
 };
 
 struct CompiledWindow {

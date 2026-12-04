@@ -1,4 +1,4 @@
-﻿#ifndef _WIN32_WINNT
+#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
 
@@ -294,10 +294,11 @@ std::wstring WithExtension(const std::wstring& path, const wchar_t* ext) {
 
 // --compile: text score -> compiled table, the step between authoring and
 // playback. The .wmb file is for the player, not for people.
-int RunCompile(const std::wstring& file, const std::wstring& outPath) {
+int RunCompile(const std::wstring& file, const std::wstring& outPath,
+               wmove::ChartSyntax syntax = wmove::ChartSyntax::Legacy) {
     wmove::Chart chart;
     std::wstring error;
-    if (!wmove::LoadChartFile(file, chart, error)) {
+    if (!wmove::LoadChartFile(file, chart, error, syntax)) {
         printf("[FAIL] ");
         PrintW(error);
         printf("\n");
@@ -383,10 +384,11 @@ int RunCheckCompiled(const std::wstring& file) {
 
 // --diff: compile in memory and compare the table against direct sampling, so
 // the compile step can be verified without watching windows move.
-int RunDiff(const std::wstring& file) {
+int RunDiff(const std::wstring& file,
+            wmove::ChartSyntax syntax = wmove::ChartSyntax::Legacy) {
     wmove::Chart chart;
     std::wstring error;
-    if (!wmove::LoadChartFile(file, chart, error)) {
+    if (!wmove::LoadChartFile(file, chart, error, syntax)) {
         printf("[FAIL] ");
         PrintW(error);
         printf("\n");
@@ -479,13 +481,14 @@ int RunDiff(const std::wstring& file) {
     return (worstPos <= 1.0 && worstSize <= 1.0 && worstObj <= 1e-3) ? 0 : 2;
 }
 
-int RunCheck(const std::wstring& file) {
+int RunCheck(const std::wstring& file,
+             wmove::ChartSyntax syntax = wmove::ChartSyntax::Legacy) {
     if (IsCompiledFile(file)) {
         return RunCheckCompiled(file);
     }
     wmove::Chart chart;
     std::wstring error;
-    if (!wmove::LoadChartFile(file, chart, error)) {
+    if (!wmove::LoadChartFile(file, chart, error, syntax)) {
         printf("[FAIL] ");
         PrintW(error);
         printf("\n");
@@ -1281,6 +1284,103 @@ int RunSelfTest() {
                 } else {
                     printf("[OK] showObject/obj animate: 2 spans, x ramps 0.1->0.3, "
                            "window switch at 1.0 s\n");
+                }
+            }
+        }
+
+        // 13d2) grouped syntax: six parameter groups, colour resource, template
+        // + override, layer, anchor/center, border, font. Legacy stays untouched.
+        {
+            const wchar_t* groupedChart =
+                L"Syntax: grouped\n"
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"bindWindow(index: 0, target: self)\n"
+                L"addColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
+                L"addColor(index: 1, colorTemplate: sunset)\n"
+                L"addColor(index: 2, type: gradient, gradientType: linear, direction: 90, "
+                L"colorGroup((0.0, \"#000000\", 0), (1.0, \"#FFFFFF\", 1)))\n"
+                L"addObject(index: 0, template: rect, x: 0.05, y: 0.05, width: 0.3, "
+                L"height: 0.2, color: 0)\n"
+                L"addObject(index: 1, size: (width: 0.2, height: 0.2), "
+                L"position: (x: 0.5, y: 0.5, layer: -5, anchor: (0.5, 0.5), "
+                L"center: (0.25, 0.25)), "
+                L"fill: (type: color, color: 2), "
+                L"border: (type: line, lineType: dashed, color: 0, thick: 2px), "
+                L"text: (content: \"六组\", align: left, margin: (0.01, 0.02), color: 0, "
+                L"font: (family: \"Segoe UI\", size: 0.1pt, weight: bold, italic: true)), "
+                L"shape: (type: rounded, radius: 0.1), space: view, window: 0)\n"
+                L"addObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, "
+                L"height: 0.1, color: 1, "
+                L"override: (position: (x: 0.7, y: 0.3), size: (width: 0.12, "
+                L"height: 0.12)))\n";
+            wmove::Chart gc;
+            std::wstring err;
+            if (!wmove::ParseChartText(groupedChart, gc, err,
+                                       wmove::ChartSyntax::Grouped)) {
+                printf("[FAIL] grouped syntax: ");
+                PrintW(err);
+                printf("\n");
+                ++failures;
+            } else {
+                int stage = 0;
+                bool ok = gc.syntax == wmove::ChartSyntax::Grouped &&
+                          gc.objects.size() == 3 && gc.colors.size() == 3;
+                if (ok) {
+                    stage = 1;
+                    const wmove::ChartColor& lin = gc.colors[2];
+                    ok = lin.kind == wmove::ColorKind::Linear &&
+                         std::fabs(lin.direction - 90.0) < 1e-9 && lin.stops.size() == 2 &&
+                         lin.stops[1].a == 0;
+                    const wmove::ChartColor& sun = gc.colors[1];
+                    ok = ok && sun.kind == wmove::ColorKind::Linear &&
+                         sun.stops.size() == 4 &&
+                         std::fabs(sun.stops[0].ratio - 0.0) < 1e-9;
+                }
+                if (ok) {
+                    stage = 2;
+                    const wmove::ChartObject* o1 = gc.FindObject(1);
+                    ok = o1 != nullptr && std::fabs(o1->layer + 5.0) < 1e-9 &&
+                         std::fabs(o1->anchorX - 0.5) < 1e-9 &&
+                         std::fabs(o1->centerX - 0.25) < 1e-9 &&
+                         o1->fillKind == wmove::FillKind::Color &&
+                         o1->borderKind == wmove::BorderKind::Line &&
+                         o1->borderLine == wmove::BorderLine::Dashed &&
+                         std::fabs(o1->borderThick - 2.0) < 1e-9 &&
+                         o1->fontFamily == L"Segoe UI" && o1->hasFontSize &&
+                         o1->fontSizePercent && o1->italic && o1->fontWeight > 0 &&
+                         o1->textAlign == wmove::TextAlign::Left;
+                }
+                if (ok) {
+                    stage = 3;
+                    const wmove::ChartObject* o2 = gc.FindObject(2);
+                    ok = o2 != nullptr && std::fabs(o2->x - 0.7) < 1e-9 &&
+                         std::fabs(o2->width - 0.12) < 1e-9;
+                }
+                const wmove::CompiledChart cc = wmove::CompileChart(gc);
+                const std::vector<wmove::DrawnObject> drawn =
+                    wmove::ObjectsForWindow(cc, 0.0, 0);
+                if (ok) {
+                    stage = 4;
+                    ok = drawn.size() == 3 && std::fabs(drawn[0].layer + 5.0) < 1e-9 &&
+                         std::fabs(drawn[0].x - 0.4) < 1e-9 &&
+                         std::fabs(drawn[0].centerX - 0.25) < 1e-9 &&
+                         drawn[0].fillKind == static_cast<int>(wmove::FillKind::Color) &&
+                         drawn[0].borderLine == static_cast<int>(wmove::BorderLine::Dashed) &&
+                         drawn[0].fontFamily == L"Segoe UI";
+                }
+                if (!ok) {
+                    printf("[FAIL] grouped syntax: stage %d (drawn=%zu x=%.4f layer=%.2f "
+                           "center=%.2f fill=%d line=%d)\n",
+                           stage, drawn.size(), drawn.empty() ? -1.0 : drawn[0].x,
+                           drawn.empty() ? 0.0 : drawn[0].layer,
+                           drawn.empty() ? 0.0 : drawn[0].centerX,
+                           drawn.empty() ? -9 : drawn[0].fillKind,
+                           drawn.empty() ? -9 : drawn[0].borderLine);
+                    ++failures;
+                } else {
+                    printf("[OK] grouped syntax: six groups, colour gradient, template + override, "
+                           "layer/anchor sampled\n");
                 }
             }
         }
@@ -2644,6 +2744,7 @@ int main(int argc, char** argv) {
     int argcw = 0;
     LPWSTR* argw = CommandLineToArgvW(GetCommandLineW(), &argcw);
 
+    wmove::ChartSyntax cliSyntax = wmove::ChartSyntax::Legacy;
     if (argw) {
         for (int i = 1; i < argcw; ++i) {
             const std::wstring a = argw[i];
@@ -2664,6 +2765,16 @@ int main(int argc, char** argv) {
                 compileFile = a.substr(10);
             } else if (a == L"--diff" && i + 1 < argcw) {
                 diffFile = argw[++i];
+            } else if (a == L"--syntax" && i + 1 < argcw) {
+                const std::wstring s = argw[++i];
+                if (s == L"grouped" || s == L"new" || s == L"six") {
+                    cliSyntax = wmove::ChartSyntax::Grouped;
+                }
+            } else if (a.rfind(L"--syntax=", 0) == 0) {
+                const std::wstring s = a.substr(9);
+                if (s == L"grouped" || s == L"new" || s == L"six") {
+                    cliSyntax = wmove::ChartSyntax::Grouped;
+                }
             } else if (a == L"--info") {
                 wantInfo = true;
             } else if (a == L"--selftest") {
@@ -2690,21 +2801,21 @@ int main(int argc, char** argv) {
         anyConsoleTask = true;
     }
     if (!compileFile.empty()) {
-        const int rc = RunCompile(compileFile, compileOut);
+        const int rc = RunCompile(compileFile, compileOut, cliSyntax);
         if (rc != 0) {
             result = rc;
         }
         anyConsoleTask = true;
     }
     if (!diffFile.empty()) {
-        const int rc = RunDiff(diffFile);
+        const int rc = RunDiff(diffFile, cliSyntax);
         if (rc != 0) {
             result = rc;
         }
         anyConsoleTask = true;
     }
     if (!checkFile.empty()) {
-        const int rc = RunCheck(checkFile);
+        const int rc = RunCheck(checkFile, cliSyntax);
         if (rc != 0) {
             result = rc;
         }
@@ -2716,6 +2827,7 @@ int main(int argc, char** argv) {
     }
 
     if (!anyConsoleTask) {
+        app::SetDefaultSyntax(cliSyntax);
         result = RunApp(GetModuleHandleW(nullptr), chartFile);
     }
 

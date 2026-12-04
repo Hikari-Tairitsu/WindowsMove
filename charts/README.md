@@ -45,6 +45,7 @@
 | `object-cross-window.txt` | 10 s | 跨窗口渲染：对象默认屏幕绝对坐标，`showObject` 指定的三扇窗只是取景框，各自裁出长句的一段；窗口全程不动，对象自己在屏幕上平移 |
 | `object-style.txt` | 6 s | 对象样式：`addColor` / `addShape` 资源、圆角矩形 / 椭圆 / 双色文字、`transparent` 与 `degree` 旋转；纯形状对象不带文字 |
 | `object-path.txt` | 5 s | 点路径参数动画：`window[0].x`、`object[0].scale`、`object[0].shape.radius`、`object[1].shape.width` / `height`、`degree`、`transparent`；编号统一用方括号 |
+| `object-grouped.txt` | 6 s | 六组写法（`Syntax: grouped`）：`size` / `position` / `fill` / `border` / `text` / `shape`，`colorGroup` 自定义色标 + `colorTemplate` 预设、linear / radial / surround 三种渐变、图片填充（`images/bg.png`）、五种边框线型、`anchor` 与 `center` 分离、`position.layer`、模板 `rounded` + `override` |
 | `sweep-reveal.txt` | 6 s | 单窗扫掠：窗口从对象左侧扫到右侧，再把右边缘固定在对象右边、宽度向左拉长，最后完整露出对象 |
 | `reference-demo.txt` | 4 s | `<reference=N>` 相对坐标：坐标 = 参考窗口中心 + 偏移，子窗口跟着母窗口跑 |
 | `transform-demo.txt` | 6 s | `<… transform=(screen, window(0)) …>{ … }~>{ … }` 两条轨迹过渡：同一窗口从屏幕坐标换到「相对 0 号窗口」，`tangent(mod: transform)` 调缓急 |

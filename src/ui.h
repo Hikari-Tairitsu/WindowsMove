@@ -8,7 +8,12 @@
 
 #include <string>
 
+#include "chart.h"
+
 namespace app {
+
+// Default object syntax for the panel before the user changes the combo.
+void SetDefaultSyntax(wmove::ChartSyntax syntax);
 
 // Creates the control panel. Returns false on failure.
 bool Init(HINSTANCE instance);
