@@ -1,669 +1,216 @@
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
-
 #include "player.h"
-
-#include "platform/window.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <iterator>
 #include <map>
-#include <memory>
 #include <utility>
 
-#include <gdiplus.h>
+#include "platform/system.h"
 
 namespace wmove {
 namespace {
 
-namespace gdip = Gdiplus;
-
-bool EnsureGdiplus() {
-    static const bool ready = [] {
-        gdip::GdiplusStartupInput input;
-        ULONG_PTR token = 0;
-        return gdip::GdiplusStartup(&token, &input, nullptr) == gdip::Ok;
-    }();
-    return ready;
-}
-
 constexpr double kMinSpeed = 0.1;
 constexpr double kMaxSpeed = 10.0;
-constexpr wchar_t kStageClass[] = L"WindowsMoveStage";
 
-// What a stage window paints: its chart index, the objects currently on it, and
-// a cached background bitmap (the gradient is per-pixel work, far too heavy to
-// rebuild at 60 Hz just because an object moved).
-// Owned by the window itself (created in WM_CREATE, freed in WM_NCDESTROY).
-struct StageContent {
-    int index = 0;
-    HWND hwnd = nullptr;   // its own window, for screen -> client mapping
-    std::vector<DrawnObject> objects;
-    HBITMAP bg = nullptr;
-    int bgW = 0;
-    int bgH = 0;
-};
-
-// The self-hosted windows are stages: no title bar, no chrome. Flat grey
-// rectangles with a number looked too dead in a four-window chart, so each
-// stage now gets a vertical gradient, a per-index accent colour, corner
-// brackets and an oversized index number with a soft shadow underneath.
-COLORREF Mix(COLORREF a, COLORREF b, double t) {
-    t = std::clamp(t, 0.0, 1.0);
-    const auto ch = [&](int x, int y) {
-        return static_cast<int>(std::lround(x + (y - x) * t));
-    };
-    return RGB(ch(GetRValue(a), GetRValue(b)), ch(GetGValue(a), GetGValue(b)),
-               ch(GetBValue(a), GetBValue(b)));
+// Chart colours -> canvas paints. The conversion is pure data: no device
+// concept crosses this boundary.
+platform::Paint ToPaint(const ColorPaint& c) {
+    platform::Paint p;
+    p.color = platform::MakeRgba(c.r, c.g, c.b, c.a);
+    switch (c.kind) {
+    case ColorKind::Linear: p.kind = platform::PaintKind::Linear; break;
+    case ColorKind::Radial: p.kind = platform::PaintKind::Radial; break;
+    case ColorKind::Surround: p.kind = platform::PaintKind::Surround; break;
+    default: p.kind = platform::PaintKind::Solid; break;
+    }
+    p.directionDeg = c.direction;
+    p.centerX = c.controlX;
+    p.centerY = c.controlY;
+    p.stops.reserve(c.stops.size());
+    for (const ColorStop& s : c.stops) {
+        p.stops.push_back(platform::GradStop{s.ratio, platform::MakeRgba(s.r, s.g, s.b, s.a)});
+    }
+    return p;
 }
 
-// One accent per chart index so #0 #1 #2 stay recognisable at a glance.
-COLORREF AccentFor(int index) {
-    static const COLORREF palette[] = {
-        RGB(0, 214, 255),   // cyan
-        RGB(255, 92, 158),  // pink
-        RGB(255, 176, 64),  // amber
-        RGB(96, 220, 148),  // mint
-        RGB(158, 132, 255), // violet
-        RGB(255, 110, 96),  // coral
-        RGB(96, 168, 255),  // azure
-        RGB(214, 224, 110), // lime
-    };
-    const int n = static_cast<int>(std::size(palette));
-    const int i = ((index % n) + n) % n;
-    return palette[i];
-}
-
-void FillVGradient(HDC dc, const RECT& rc, COLORREF top, COLORREF bottom) {
-    const int h = rc.bottom - rc.top;
-    for (int y = 0; y < h; ++y) {
-        COLORREF c = Mix(top, bottom, h > 1 ? static_cast<double>(y) / (h - 1) : 0.0);
-        HBRUSH brush = CreateSolidBrush(c);
-        RECT line{rc.left, rc.top + y, rc.right, rc.top + y + 1};
-        FillRect(dc, &line, brush);
-        DeleteObject(brush);
+platform::LineStyle ToLineStyle(int borderLine) {
+    switch (static_cast<BorderLine>(borderLine)) {
+    case BorderLine::Dashed: return platform::LineStyle::Dashed;
+    case BorderLine::Dotted: return platform::LineStyle::Dotted;
+    case BorderLine::DashDot: return platform::LineStyle::DashDot;
+    case BorderLine::DashDotDot: return platform::LineStyle::DashDotDot;
+    default: return platform::LineStyle::Solid;
     }
 }
 
-gdip::Color ToGdi(const ColorPaint& p) {
-    return gdip::Color(p.a, p.r, p.g, p.b);
-}
-
-// Shape geometry used by both fill and border. Keeping one path for the two
-// guarantees a border sits exactly on the painted outline.
-void BuildShapePath(ObjectShapeKind kind, const gdip::RectF& box, double radius,
-                    bool radiusPercent, bool radiusSet, gdip::GraphicsPath& path) {
-    const float shorter = std::min(box.Width, box.Height);
-    switch (kind) {
-    case ObjectShapeKind::Rectangle:
-        path.AddRectangle(box);
-        break;
-    case ObjectShapeKind::Round: {
-        if (radiusSet && radius > 0.0001) {
-            float r = radiusPercent ? static_cast<float>(radius) * shorter
-                                    : static_cast<float>(radius);
-            r = std::clamp<float>(r, 0.0f, shorter * 0.5f);
-            path.AddEllipse(gdip::RectF(box.X + box.Width * 0.5f - r,
-                                        box.Y + box.Height * 0.5f - r,
-                                        r * 2.0f, r * 2.0f));
-        } else {
-            path.AddEllipse(box);
-        }
-        break;
+platform::ShapeKind ToShapeKind(int shapeKind) {
+    switch (static_cast<ObjectShapeKind>(shapeKind)) {
+    case ObjectShapeKind::Rectangle: return platform::ShapeKind::Rectangle;
+    case ObjectShapeKind::Round: return platform::ShapeKind::Ellipse;
+    case ObjectShapeKind::Rounded: return platform::ShapeKind::Rounded;
+    default: return platform::ShapeKind::None;
     }
-    case ObjectShapeKind::Rounded: {
-        float r = radiusPercent ? static_cast<float>(radius) * shorter
-                                : static_cast<float>(radius);
-        r = std::clamp<float>(r, 0.0f, shorter * 0.5f);
-        if (r <= 0.5f) {
-            path.AddRectangle(box);
-            break;
-        }
-        const float d = r * 2.0f;
-        path.AddArc(box.X, box.Y, d, d, 180.0f, 90.0f);
-        path.AddArc(box.X + box.Width - d, box.Y, d, d, 270.0f, 90.0f);
-        path.AddArc(box.X + box.Width - d, box.Y + box.Height - d, d, d, 0.0f, 90.0f);
-        path.AddArc(box.X, box.Y + box.Height - d, d, d, 90.0f, 90.0f);
-        if (path.GetLastStatus() == gdip::Ok) {
-            path.CloseFigure();
-        }
-        break;
-    }
-    default:
-        break;
-    }
-}
-
-std::unique_ptr<gdip::Brush> MakePaintBrush(const ColorPaint& p,
-                                            const gdip::RectF& box) {
-    if (p.stops.size() < 2 ||
-        (p.kind != ColorKind::Linear && p.kind != ColorKind::Radial)) {
-        return std::make_unique<gdip::SolidBrush>(ToGdi(p));
-    }
-    std::vector<gdip::Color> colors;
-    std::vector<gdip::REAL> positions;
-    colors.reserve(p.stops.size());
-    positions.reserve(p.stops.size());
-    for (const ColorStop& s : p.stops) {
-        colors.emplace_back(s.a, s.r, s.g, s.b);
-        positions.push_back(static_cast<gdip::REAL>(s.ratio));
-    }
-    if (p.kind == ColorKind::Linear) {
-        // 用矩形 + 角度的构造：渐变刚好铺满 shapeBox，斜向也不会出现平铺接缝。
-        // isAngleScalable = TRUE，这样角度按实际宽高比算，45° 才是真的 45°。
-        gdip::LinearGradientBrush* brush = new gdip::LinearGradientBrush(
-            box, colors.front(), colors.back(),
-            static_cast<gdip::REAL>(p.direction), TRUE);
-        brush->SetInterpolationColors(colors.data(), positions.data(),
-                                      static_cast<int>(colors.size()));
-        // 默认是 Tile：超出矩形会镜像重复，最后再夹一次，双保险。
-        brush->SetWrapMode(gdip::WrapModeClamp);
-        return std::unique_ptr<gdip::Brush>(brush);
-    }
-    // Radial: an ellipse path with the interpolation along the rays.
-    // GDI+ 的 PathGradientBrush 把比例 1 放在中心、0 放在边界，
-    // 而 colorGroup 的第一个节点应该落在 controlPoint 上，
-    // 所以把颜色和位置一起倒过来（位置保持递增）。
-    std::vector<gdip::Color> radialColors(colors.rbegin(), colors.rend());
-    std::vector<gdip::REAL> radialPositions;
-    radialPositions.reserve(positions.size());
-    for (const gdip::REAL r : positions) {
-        radialPositions.push_back(1.0f - r);
-    }
-    std::reverse(radialPositions.begin(), radialPositions.end());
-    gdip::GraphicsPath path;
-    path.AddEllipse(box);
-    gdip::PathGradientBrush* brush = new gdip::PathGradientBrush(&path);
-    brush->SetCenterPoint(gdip::PointF(
-        box.X + box.Width * static_cast<float>(p.controlX),
-        box.Y + box.Height * static_cast<float>(p.controlY)));
-    brush->SetCenterColor(colors.front());
-    brush->SetInterpolationColors(radialColors.data(), radialPositions.data(),
-                                  static_cast<int>(radialColors.size()));
-    return std::unique_ptr<gdip::Brush>(brush);
-}
-
-ColorStop StopAt(const ColorPaint& p, double t) {
-    if (p.stops.empty()) {
-        ColorStop s;
-        s.r = p.r;
-        s.g = p.g;
-        s.b = p.b;
-        s.a = p.a;
-        return s;
-    }
-    if (t <= p.stops.front().ratio) {
-        return p.stops.front();
-    }
-    if (t >= p.stops.back().ratio) {
-        return p.stops.back();
-    }
-    for (size_t i = 1; i < p.stops.size(); ++i) {
-        const ColorStop& b = p.stops[i];
-        if (t > b.ratio) {
-            continue;
-        }
-        const ColorStop& a = p.stops[i - 1];
-        const double span = b.ratio - a.ratio;
-        const double u = span > 1e-9 ? (t - a.ratio) / span : 0.0;
-        ColorStop s;
-        s.r = static_cast<uint8_t>(std::lround(a.r + (b.r - a.r) * u));
-        s.g = static_cast<uint8_t>(std::lround(a.g + (b.g - a.g) * u));
-        s.b = static_cast<uint8_t>(std::lround(a.b + (b.b - a.b) * u));
-        s.a = static_cast<uint8_t>(std::lround(a.a + (b.a - a.a) * u));
-        return s;
-    }
-    return p.stops.back();
-}
-
-void FillSurround(gdip::Graphics& graphics, const gdip::RectF& box,
-                  const ColorPaint& p, const gdip::GraphicsPath& clipPath) {
-    const int segments = 180;
-    gdip::GraphicsState state = graphics.Save();
-    graphics.SetClip(&clipPath, gdip::CombineModeIntersect);
-    for (int i = 0; i < segments; ++i) {
-        const double t0 = static_cast<double>(i) / segments;
-        const ColorStop s = StopAt(p, t0);
-        gdip::SolidBrush brush(gdip::Color(s.a, s.r, s.g, s.b));
-        gdip::GraphicsPath wedge;
-        wedge.AddPie(box.X, box.Y, box.Width, box.Height,
-                     static_cast<float>(t0 * 360.0),
-                     static_cast<float>(360.0 / segments + 1.0));
-        graphics.FillPath(&brush, &wedge);
-    }
-    graphics.Restore(state);
-}
-
-std::shared_ptr<gdip::Image> LoadImageCached(const std::wstring& path) {
-    static std::map<std::wstring, std::shared_ptr<gdip::Image>> cache;
-    static std::map<std::wstring, bool> warned;
-    auto it = cache.find(path);
-    if (it != cache.end()) {
-        return it->second;
-    }
-    gdip::Image* raw = gdip::Image::FromFile(path.c_str());
-    std::shared_ptr<gdip::Image> image;
-    if (raw == nullptr || raw->GetLastStatus() != gdip::Ok) {
-        delete raw;
-        if (warned.find(path) == warned.end()) {
-            warned[path] = true;
-            std::fwprintf(stderr, L"[WARN] 图片不存在: %ls\n", path.c_str());
-        }
-        cache[path] = nullptr;
-        return nullptr;
-    }
-    image.reset(raw);
-    cache[path] = image;
-    return image;
-}
-
-void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
-    if (!EnsureGdiplus()) {
-        return;
-    }
-    const int w = rc.right - rc.left;
-    const int hgt = rc.bottom - rc.top;
-    // Objects in an explicit coordinate system are already in screen pixels;
-    // the window is just a viewport, so shift them by its client origin.
-    POINT origin{0, 0};
-    if (content.hwnd != nullptr) {
-        ClientToScreen(content.hwnd, &origin);
-    }
-
-    gdip::Graphics graphics(dc);
-    graphics.SetSmoothingMode(gdip::SmoothingModeAntiAlias);
-    graphics.SetTextRenderingHint(gdip::TextRenderingHintAntiAlias);
-    graphics.SetPixelOffsetMode(gdip::PixelOffsetModeHalf);
-    graphics.SetClip(gdip::Rect(0, 0, w, hgt));
-
-    for (const DrawnObject& o : content.objects) {
-        const auto axis = [&](double v, int span, bool percent) {
-            return static_cast<double>(percent ? v * span : v);
-        };
-        double left = 0.0;
-        double top = 0.0;
-        double bw = 0.0;
-        double bh = 0.0;
-        if (o.space == 1) {
-            left = static_cast<double>(rc.left) + o.x - origin.x;
-            top = static_cast<double>(rc.top) + o.y - origin.y;
-            bw = o.width;
-            bh = o.height;
-        } else {
-            left = static_cast<double>(rc.left) + axis(o.x, w, o.xPercent);
-            top = static_cast<double>(rc.top) + axis(o.y, hgt, o.yPercent);
-            bw = axis(o.width, w, o.wPercent);
-            bh = axis(o.height, hgt, o.hPercent);
-        }
-        if (bw <= 1.0 || bh <= 1.0) {
-            continue;
-        }
-
-        const gdip::RectF box(static_cast<float>(left), static_cast<float>(top),
-                              static_cast<float>(bw), static_cast<float>(bh));
-        double sw = o.hasShapeWidth ? axis(o.shapeWidth, w, o.shapeWidthPercent) : bw;
-        double sh = o.hasShapeHeight ? axis(o.shapeHeight, hgt, o.shapeHeightPercent) : bh;
-        sw = std::clamp(sw, 0.0, 20000.0);
-        sh = std::clamp(sh, 0.0, 20000.0);
-        const gdip::RectF shapeBox(
-            static_cast<float>(left + (bw - sw) * 0.5),
-            static_cast<float>(top + (bh - sh) * 0.5),
-            static_cast<float>(sw), static_cast<float>(sh));
-
-        gdip::GraphicsPath shapePath;
-        BuildShapePath(static_cast<ObjectShapeKind>(o.shapeKind), shapeBox,
-                       o.shapeRadius, o.shapeRadiusPercent, o.shapeRadiusSet,
-                       shapePath);
-
-        const gdip::GraphicsState state = graphics.Save();
-        if (std::fabs(o.degree) > 0.0001) {
-            const float cx = static_cast<float>(left + bw * o.centerX);
-            const float cy = static_cast<float>(top + bh * o.centerY);
-            graphics.TranslateTransform(cx, cy);
-            graphics.RotateTransform(static_cast<float>(o.degree));
-            graphics.TranslateTransform(-cx, -cy);
-        }
-
-        // Fill: none / colour / image. The shape path may exist without a fill
-        // (outline only), which is why fillKind is checked on its own.
-        if (o.shapeKind != static_cast<int>(ObjectShapeKind::None) &&
-            o.fillKind == static_cast<int>(FillKind::Image) && !o.imagePath.empty()) {
-            std::shared_ptr<gdip::Image> image = LoadImageCached(o.imagePath);
-            if (image) {
-                gdip::GraphicsState imageState = graphics.Save();
-                graphics.SetClip(&shapePath, gdip::CombineModeIntersect);
-                graphics.DrawImage(image.get(), shapeBox);
-                graphics.Restore(imageState);
-            }
-        } else if (o.shapeKind != static_cast<int>(ObjectShapeKind::None) &&
-                   o.fillKind == static_cast<int>(FillKind::Color)) {
-            if (o.fillPaint.kind == ColorKind::Surround && !o.fillPaint.stops.empty()) {
-                FillSurround(graphics, shapeBox, o.fillPaint, shapePath);
-            } else {
-                std::unique_ptr<gdip::Brush> brush =
-                    MakePaintBrush(o.fillPaint, shapeBox);
-                graphics.FillPath(brush.get(), &shapePath);
-            }
-        }
-
-        // Border: follows the exact same outline.
-        if (o.borderKind == static_cast<int>(BorderKind::Line) && o.shapeKind != 0) {
-            double thick = o.borderThickPercent ? o.borderThick * std::min(sw, sh)
-                                                : o.borderThick;
-            thick = std::clamp(thick, 0.5, 200.0);
-            gdip::Pen pen(ToGdi(o.borderPaint), static_cast<gdip::REAL>(thick));
-            switch (static_cast<BorderLine>(o.borderLine)) {
-            case BorderLine::Dashed: pen.SetDashStyle(gdip::DashStyleDash); break;
-            case BorderLine::Dotted: pen.SetDashStyle(gdip::DashStyleDot); break;
-            case BorderLine::DashDot: pen.SetDashStyle(gdip::DashStyleDashDot); break;
-            case BorderLine::DashDotDot: pen.SetDashStyle(gdip::DashStyleDashDotDot); break;
-            default: pen.SetDashStyle(gdip::DashStyleSolid); break;
-            }
-            pen.SetLineJoin(gdip::LineJoinRound);
-            graphics.DrawPath(&pen, &shapePath);
-        }
-
-        if (!o.text.empty()) {
-            std::wstring familyName = o.fontFamily.empty() ? L"Segoe UI" : o.fontFamily;
-            std::unique_ptr<gdip::FontFamily> family(
-                new gdip::FontFamily(familyName.c_str()));
-            if (family->GetLastStatus() != gdip::Ok) {
-                family.reset(new gdip::FontFamily(L"Segoe UI"));
-            }
-            float size = o.hasFontSize
-                             ? static_cast<float>(o.fontSizePercent ? bh * o.fontSize
-                                                                    : o.fontSize)
-                             : static_cast<float>(bh * 0.72);
-            size = std::clamp(size, 6.0f, 800.0f);
-            const gdip::FontStyle style = static_cast<gdip::FontStyle>(
-                (o.fontWeight != 0 ? gdip::FontStyleBold : gdip::FontStyleRegular) |
-                (o.italic ? gdip::FontStyleItalic : 0));
-            gdip::StringFormat format;
-            if (o.textAlign == static_cast<int>(TextAlign::Left)) {
-                format.SetAlignment(gdip::StringAlignmentNear);
-            } else if (o.textAlign == static_cast<int>(TextAlign::Right)) {
-                format.SetAlignment(gdip::StringAlignmentFar);
-            } else {
-                format.SetAlignment(gdip::StringAlignmentCenter);
-            }
-            format.SetLineAlignment(gdip::StringAlignmentCenter);
-            uint32_t flags = gdip::StringFormatFlagsNoWrap |
-                             gdip::StringFormatFlagsNoClip;
-            if (o.textDirection == static_cast<int>(TextDirection::Vertical)) {
-                flags |= gdip::StringFormatFlagsDirectionVertical;
-            }
-            format.SetFormatFlags(flags);
-            format.SetTrimming(gdip::StringTrimmingEllipsisCharacter);
-
-            double mt = o.marginPercent ? o.marginTop * bh : o.marginTop;
-            double mr = o.marginPercent ? o.marginRight * bw : o.marginRight;
-            double mb = o.marginPercent ? o.marginBottom * bh : o.marginBottom;
-            double ml = o.marginPercent ? o.marginLeft * bw : o.marginLeft;
-            gdip::RectF textBox(
-                static_cast<float>(left + ml), static_cast<float>(top + mt),
-                static_cast<float>(std::max(1.0, bw - ml - mr)),
-                static_cast<float>(std::max(1.0, bh - mt - mb)));
-
-            if (!o.hasFontSize) {
-                gdip::Font probe(family.get(), size, gdip::FontStyleRegular, gdip::UnitPixel);
-                gdip::StringFormat measureFormat;
-                measureFormat.SetFormatFlags(gdip::StringFormatFlagsNoWrap);
-                gdip::RectF measured;
-                graphics.MeasureString(o.text.c_str(), -1, &probe,
-                                       gdip::PointF(0.0f, 0.0f), &measureFormat, &measured);
-                if (measured.Width > textBox.Width && measured.Width > 0.0f && size > 6.0f) {
-                    size = std::max(6.0f, size * 0.96f * textBox.Width / measured.Width);
-                }
-            }
-            gdip::Font font(family.get(), size, style, gdip::UnitPixel);
-            if (!o.textPaint.stops.empty()) {
-                std::unique_ptr<gdip::Brush> brush = MakePaintBrush(o.textPaint, textBox);
-                graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format, brush.get());
-            } else {
-                gdip::SolidBrush brush(ToGdi(o.textPaint));
-                graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format, &brush);
-            }
-        }
-
-        graphics.Restore(state);
-    }
-    graphics.Flush();
-}
-
-void RenderStageBackground(HDC dc, int w, int hgt, COLORREF accent) {
-    RECT rc{0, 0, w, hgt};
-    FillVGradient(dc, rc, Mix(RGB(16, 17, 24), accent, 0.10),
-                  Mix(RGB(34, 36, 50), accent, 0.04));
-
-    // Top edge glow + 1 px accent border, kept subtle.
-    for (int y = 0; y < 3; ++y) {
-        HBRUSH b = CreateSolidBrush(Mix(RGB(16, 17, 24), accent, 0.42 - 0.12 * y));
-        RECT line{0, y, w, y + 1};
-        FillRect(dc, &line, b);
-        DeleteObject(b);
-    }
-    HBRUSH border = CreateSolidBrush(Mix(RGB(60, 62, 80), accent, 0.35));
-    FrameRect(dc, &rc, border);
-    DeleteObject(border);
-
-    // Corner brackets, inset a little, length scales with the stage.
-    const int inset = 6;
-    const int len = std::clamp((w < hgt ? w : hgt) / 9, 10, 44);
-    HBRUSH bk = CreateSolidBrush(Mix(RGB(16, 17, 24), accent, 0.72));
-    struct Seg { int x, y, cx, cy; };
-    const Seg segs[] = {
-        {inset, inset, len, 2}, {inset, inset, 2, len},
-        {w - inset - len, inset, len, 2}, {w - inset - 2, inset, 2, len},
-        {inset, hgt - inset - 2, len, 2}, {inset, hgt - inset - len, 2, len},
-        {w - inset - len, hgt - inset - 2, len, 2}, {w - inset - 2, hgt - inset - len, 2, len},
-    };
-    for (const Seg& s : segs) {
-        RECT r{s.x, s.y, s.x + s.cx, s.y + s.cy};
-        FillRect(dc, &r, bk);
-    }
-    DeleteObject(bk);
-}
-
-void PaintStage(HWND hwnd, HDC target) {
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    const int w = rc.right - rc.left;
-    const int hgt = rc.bottom - rc.top;
-    if (w <= 0 || hgt <= 0) {
-        return;
-    }
-
-    StageContent* content = reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    const int index = content ? content->index : 0;
-    const COLORREF accent = AccentFor(index);
-    const int inset = 6;   // the placeholder rule keeps clear of the brackets
-
-    // Off-screen buffer: stages are moved every frame, so painting straight to
-    // the window would flicker.
-    HDC dc = CreateCompatibleDC(target);
-    HBITMAP bmp = CreateCompatibleBitmap(target, w, hgt);
-    HGDIOBJ oldBmp = SelectObject(dc, bmp);
-
-    // The gradient and furniture only change with the client size; keep them in
-    // a bitmap so an animated object only costs one blit plus its own text.
-    const bool needBg = !content || !content->bg || content->bgW != w || content->bgH != hgt;
-    if (needBg) {
-        RenderStageBackground(dc, w, hgt, accent);
-        if (content) {
-            HDC cacheDc = CreateCompatibleDC(target);
-            HBITMAP cache = CreateCompatibleBitmap(target, w, hgt);
-            HGDIOBJ oldCache = SelectObject(cacheDc, cache);
-            BitBlt(cacheDc, 0, 0, w, hgt, dc, 0, 0, SRCCOPY);
-            SelectObject(cacheDc, oldCache);
-            DeleteDC(cacheDc);
-            if (content->bg) {
-                DeleteObject(content->bg);
-            }
-            content->bg = cache;
-            content->bgW = w;
-            content->bgH = hgt;
-        }
-    } else {
-        HDC cacheDc = CreateCompatibleDC(target);
-        HGDIOBJ oldCache = SelectObject(cacheDc, content->bg);
-        BitBlt(dc, 0, 0, w, hgt, cacheDc, 0, 0, SRCCOPY);
-        SelectObject(cacheDc, oldCache);
-        DeleteDC(cacheDc);
-    }
-
-    if (content && !content->objects.empty()) {
-        // The chart supplied its own content: the placeholder number goes away.
-        DrawStageObjects(dc, *content, rc);
-    } else {
-        // Oversized index number; it is the only real content, so it gets the space.
-        const int size = std::clamp((w < hgt ? w : hgt) * 2 / 5, 22, 160);
-    HFONT font = CreateFontW(-MulDiv(size, GetDeviceCaps(dc, LOGPIXELSY), 72), 0, 0, 0,
-                             FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    wchar_t text[32] = {0};
-    swprintf_s(text, L"%d", index);
-
-    RECT textRc = rc;
-    SetTextColor(dc, Mix(RGB(16, 17, 24), accent, 0.30));
-    OffsetRect(&textRc, std::max(2, size / 40), std::max(2, size / 40));
-    DrawTextW(dc, text, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    textRc = rc;
-    SetTextColor(dc, RGB(238, 240, 250));
-    DrawTextW(dc, text, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    // Short accent rule under the number, width follows the glyph run.
-    // Put it below the glyph box: DT_VCENTER centres the font's line height,
-    // not the ink, so anchoring on size/2 used to strike through the digit.
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    SIZE glyph{};
-    GetTextExtentPoint32W(dc, text, static_cast<int>(wcslen(text)), &glyph);
-    const int ruleW = std::clamp(static_cast<int>(glyph.cx) + size / 2, 24, w - 32);
-    int ruleY = rc.top + hgt / 2 + tm.tmHeight / 2 + std::max(4, size / 14);
-    ruleY = std::min(ruleY, static_cast<int>(rc.bottom) - inset - 8);
-    HBRUSH rule = CreateSolidBrush(Mix(RGB(16, 17, 24), accent, 0.85));
-    RECT rr{(w - ruleW) / 2, ruleY, (w + ruleW) / 2, ruleY + 2};
-    FillRect(dc, &rr, rule);
-    DeleteObject(rule);
-
-    SelectObject(dc, oldFont);
-    DeleteObject(font);
-    }
-
-    BitBlt(target, 0, 0, w, hgt, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, oldBmp);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-}
-
-LRESULT CALLBACK StageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_CREATE: {
-        auto* cs = static_cast<CREATESTRUCTW*>(reinterpret_cast<void*>(lp));
-        StageContent* content = cs ? static_cast<StageContent*>(cs->lpCreateParams) : nullptr;
-        if (content) {
-            content->hwnd = hwnd;
-        }
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(content));
-        return 0;
-    }
-    case WM_NCDESTROY: {
-        StageContent* content =
-            reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        if (content) {
-            if (content->bg) {
-                DeleteObject(content->bg);
-            }
-            delete content;
-        }
-        return DefWindowProcW(hwnd, msg, wp, lp);
-    }
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd, &ps);
-        PaintStage(hwnd, dc);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    case WM_NCHITTEST:
-        return HTTRANSPARENT;   // clicks fall through to whatever is underneath
-    default:
-        break;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-void EnsureStageClass() {
-    static bool done = false;
-    if (done) {
-        return;
-    }
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = StageProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));   // IDC_ARROW
-    wc.hbrBackground = nullptr;
-    wc.lpszClassName = kStageClass;
-    RegisterClassExW(&wc);
-    done = true;
-}
-
-// QPC ticks -> milliseconds for the whole process.
-LONGLONG PerfFreq() {
-    static LONGLONG freq = [] {
-        LARGE_INTEGER li{};
-        QueryPerformanceFrequency(&li);
-        return li.QuadPart > 0 ? li.QuadPart : 1;
-    }();
-    return freq;
-}
-
-LONGLONG PerfNow() {
-    LARGE_INTEGER li{};
-    QueryPerformanceCounter(&li);
-    return li.QuadPart;
-}
-
-double TicksToMs(LONGLONG ticks) {
-    return static_cast<double>(ticks) * 1000.0 / static_cast<double>(PerfFreq());
-}
-
-LONGLONG MsToTicks(double ms) {
-    return static_cast<LONGLONG>(ms * static_cast<double>(PerfFreq()) / 1000.0);
 }
 
 // Optional per-frame trace for debugging: point WINDOWS_MOVE_TRACE at a file
 // and every applied frame is appended as "ms,index", followed by the rect of
 // each bound window: "ms,index,x,y,w,h,hasSize". Off by default.
 void TraceFrame(double positionMs, int index, int x, int y, int w, int h, bool hasSize) {
-    static FILE* fp = []() -> FILE* {
-        wchar_t path[MAX_PATH]{};
-        if (GetEnvironmentVariableW(L"WINDOWS_MOVE_TRACE", path, MAX_PATH) == 0) {
-            return nullptr;
+    static std::ofstream fp = []() -> std::ofstream {
+        const std::wstring path = platform::EnvironmentVariable(L"WINDOWS_MOVE_TRACE");
+        if (path.empty()) {
+            return std::ofstream();
         }
-        FILE* file = nullptr;
-        return _wfopen_s(&file, path, L"w") == 0 ? file : nullptr;
+        return std::ofstream(path, std::ios::out);
     }();
-    if (!fp) {
+    if (!fp.is_open()) {
         return;
     }
-    std::fprintf(fp, "%.2f,%d,%d,%d,%d,%d,%d\n", positionMs, index, x, y, w, h, hasSize ? 1 : 0);
-    std::fflush(fp);
+    fp << positionMs << ',' << index << ',' << x << ',' << y << ',' << w << ',' << h << ','
+       << (hasSize ? 1 : 0) << '\n';
+    fp.flush();
 }
 
 } // namespace
+
+// The stage's painter: it holds the objects that belong to one chart window at
+// the current instant and lays them out for the canvas. All the drawing verbs
+// are neutral; the backend decides what a rounded rectangle or a radial ramp
+// actually looks like.
+struct WindowPlayer::StageHost final : platform::StagePainter {
+    WindowPlayer*              owner = nullptr;
+    int                        index = 0;
+    std::vector<DrawnObject>   objects;
+
+    bool HasContent() const override { return !objects.empty(); }
+
+    bool RepaintsOnMove() const override {
+        return std::any_of(objects.begin(), objects.end(),
+                           [](const DrawnObject& o) { return o.space == 1; });
+    }
+
+    void PaintContent(platform::Canvas& canvas, platform::Point origin) override {
+        const int w = canvas.Width();
+        const int hgt = canvas.Height();
+
+        for (const DrawnObject& o : objects) {
+            const auto axis = [&](double v, int span, bool percent) {
+                return percent ? v * span : v;
+            };
+            double left = 0.0;
+            double top = 0.0;
+            double bw = 0.0;
+            double bh = 0.0;
+            if (o.space == 1) {
+                // Screen coordinates: the window is only a viewport, so shift
+                // them by its client origin.
+                left = o.x - origin.x;
+                top = o.y - origin.y;
+                bw = o.width;
+                bh = o.height;
+            } else {
+                left = axis(o.x, w, o.xPercent);
+                top = axis(o.y, hgt, o.yPercent);
+                bw = axis(o.width, w, o.wPercent);
+                bh = axis(o.height, hgt, o.hPercent);
+            }
+            if (bw <= 1.0 || bh <= 1.0) {
+                continue;
+            }
+
+            double sw = o.hasShapeWidth ? axis(o.shapeWidth, w, o.shapeWidthPercent) : bw;
+            double sh = o.hasShapeHeight ? axis(o.shapeHeight, hgt, o.shapeHeightPercent) : bh;
+            sw = std::clamp(sw, 0.0, 20000.0);
+            sh = std::clamp(sh, 0.0, 20000.0);
+            const double shapeLeft = left + (bw - sw) * 0.5;
+            const double shapeTop = top + (bh - sh) * 0.5;
+
+            platform::Shape shape;
+            shape.kind = ToShapeKind(o.shapeKind);
+            shape.box = platform::Box{shapeLeft, shapeTop, sw, sh};
+            shape.radius = o.shapeRadius;
+            shape.radiusPercent = o.shapeRadiusPercent;
+            shape.radiusSet = o.shapeRadiusSet;
+
+            // `Round` with an explicit radius is a circle of that radius at the
+            // centre, not the whole box: resolve it here so the canvas only has
+            // to know ellipses.
+            if (static_cast<ObjectShapeKind>(o.shapeKind) == ObjectShapeKind::Round &&
+                o.shapeRadiusSet && o.shapeRadius > 0.0001) {
+                const double r = o.shapeRadiusPercent
+                                     ? o.shapeRadius * std::min(sw, sh)
+                                     : o.shapeRadius;
+                shape.box = platform::Box{shapeLeft + sw * 0.5 - r,
+                                          shapeTop + sh * 0.5 - r, r * 2.0, r * 2.0};
+            }
+
+            canvas.Save();
+            if (std::fabs(o.degree) > 0.0001) {
+                canvas.Rotate(o.degree, left + bw * o.centerX, top + bh * o.centerY);
+            }
+
+            // Fill: none / colour / image. The shape may exist without a fill
+            // (outline only), which is why fillKind is checked on its own.
+            const bool hasShape = shape.kind != platform::ShapeKind::None;
+            if (hasShape && o.fillKind == static_cast<int>(FillKind::Image) &&
+                !o.imagePath.empty()) {
+                canvas.DrawImage(o.imagePath, shape);
+            } else if (hasShape && o.fillKind == static_cast<int>(FillKind::Color)) {
+                canvas.Fill(shape, ToPaint(o.fillPaint));
+            }
+
+            // Border: follows the exact same outline.
+            if (hasShape && o.borderKind == static_cast<int>(BorderKind::Line)) {
+                const double thick = o.borderThickPercent ? o.borderThick * std::min(sw, sh)
+                                                          : o.borderThick;
+                platform::StrokeStyle stroke;
+                stroke.paint = ToPaint(o.borderPaint);
+                stroke.widthPx = std::clamp(thick, 0.5, 200.0);
+                stroke.line = ToLineStyle(o.borderLine);
+                canvas.Stroke(shape, stroke);
+            }
+
+            if (!o.text.empty()) {
+                double mt = o.marginPercent ? o.marginTop * bh : o.marginTop;
+                double mr = o.marginPercent ? o.marginRight * bw : o.marginRight;
+                double mb = o.marginPercent ? o.marginBottom * bh : o.marginBottom;
+                double ml = o.marginPercent ? o.marginLeft * bw : o.marginLeft;
+
+                platform::TextStyle style;
+                style.family = o.fontFamily.empty() ? L"Segoe UI" : o.fontFamily;
+                style.sizePx = o.hasFontSize
+                                   ? (o.fontSizePercent ? bh * o.fontSize : o.fontSize)
+                                   : 0.0;
+                style.autoFit = !o.hasFontSize;
+                style.bold = o.fontWeight != 0;
+                style.italic = o.italic;
+                if (o.textAlign == static_cast<int>(TextAlign::Left)) {
+                    style.align = platform::TextAlign::Left;
+                } else if (o.textAlign == static_cast<int>(TextAlign::Right)) {
+                    style.align = platform::TextAlign::Right;
+                } else {
+                    style.align = platform::TextAlign::Center;
+                }
+                style.vertical = o.textDirection == static_cast<int>(TextDirection::Vertical);
+                style.marginLeft = ml;
+                style.marginTop = mt;
+                style.marginRight = mr;
+                style.marginBottom = mb;
+                style.box = platform::Box{left, top, bw, bh};
+                canvas.DrawText(o.text, style, ToPaint(o.textPaint));
+            }
+
+            canvas.Restore();
+        }
+    }
+};
+
+WindowPlayer::WindowPlayer() = default;
+WindowPlayer::~WindowPlayer() = default;
 
 std::vector<int> StackOrder(const Chart& chart, const std::vector<int>& indices) {
     std::vector<std::pair<std::pair<double, int>, int>> keyed;
@@ -695,11 +242,10 @@ void WindowPlayer::ApplyZOrder(bool force) {
     std::vector<int> normal;
     std::vector<int> topmost;
     for (const WindowState& st : wins_) {
-        if (!st.hwnd || !IsWindow(st.hwnd)) {
+        if (!platform::Alive(st.hwnd)) {
             continue;
         }
-        const LONG_PTR ex = GetWindowLongPtrW(st.hwnd, GWL_EXSTYLE);
-        ((ex & WS_EX_TOPMOST) != 0 ? topmost : normal).push_back(st.index);
+        (platform::IsTopmost(st.hwnd) ? topmost : normal).push_back(st.index);
     }
     if (chart_) {
         normal = StackOrder(*chart_, normal);
@@ -727,37 +273,35 @@ void WindowPlayer::ApplyZOrder(bool force) {
         return;
     }
 
-    auto hwndOf = [this](int idx) -> HWND {
+    auto windowOf = [this](int idx) -> platform::WindowId {
         for (const WindowState& st : wins_) {
             if (st.index == idx) {
                 return st.hwnd;
             }
         }
-        return nullptr;
+        return platform::kNoWindow;
     };
     // Build the chain from the top down: the highest window goes to the top of
     // its band, and every next one is inserted *behind* the one just placed
-    // (SetWindowPos takes hwndInsertAfter = the window it should sit below).
-    auto chain = [&](const std::vector<int>& list, HWND first) {
-        HWND prev = nullptr;
+    // (the platform call takes the window it should sit below).
+    auto chain = [&](const std::vector<int>& list, platform::WindowId first) {
+        platform::WindowId prev = platform::kNoWindow;
         for (auto it = list.rbegin(); it != list.rend(); ++it) {
-            HWND h = hwndOf(*it);
-            if (!h) {
+            const platform::WindowId id = windowOf(*it);
+            if (id == platform::kNoWindow) {
                 continue;
             }
-            SetWindowPos(h, prev ? prev : first, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
-                             SWP_NOSENDCHANGING);
-            prev = h;
+            platform::PlaceBelow(id, prev ? prev : first);
+            prev = id;
         }
     };
-    chain(normal, keepAbove_ ? keepAbove_ : HWND_TOP);
-    chain(topmost, HWND_TOPMOST);
+    chain(normal, keepAbove_);
+    chain(topmost, platform::kNoWindow);
     zApplied_ = want;
 }
 
 bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& targets,
-                         double speedScale, HWND keepAbove) {
+                         double speedScale, platform::WindowId keepAbove) {
     Stop();
 
     if (!chart || chart->Empty()) {
@@ -778,7 +322,7 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
 }
 
 bool WindowPlayer::Start(const CompiledChart& chart, const std::vector<WindowTarget>& targets,
-                         double speedScale, HWND keepAbove) {
+                         double speedScale, platform::WindowId keepAbove) {
     Stop();
 
     if (chart.Empty()) {
@@ -887,21 +431,16 @@ void WindowPlayer::ApplyObjects(double positionMs) {
     if (!HasObjects()) {
         return;
     }
-    for (HWND hwnd : owned_) {
-        if (!IsWindow(hwnd)) {
+    for (WindowState& st : wins_) {
+        if (!st.host || !st.stage) {
             continue;
         }
-        StageContent* content =
-            reinterpret_cast<StageContent*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (!content) {
+        std::vector<DrawnObject> next = ObjectsAt(positionMs, st.index);
+        if (SameObjects(st.host->objects, next)) {
             continue;
         }
-        std::vector<DrawnObject> next = ObjectsAt(positionMs, content->index);
-        if (SameObjects(content->objects, next)) {
-            continue;
-        }
-        content->objects = std::move(next);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        st.host->objects = std::move(next);
+        st.stage->Repaint();
     }
 }
 
@@ -934,19 +473,20 @@ bool WindowPlayer::InitialRect(int windowIndex, platform::Rect& out) const {
 }
 
 bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedScale,
-                         HWND keepAbove) {
+                         platform::WindowId keepAbove) {
     speed_ = std::clamp(speedScale > 0.0 ? speedScale : 1.0, kMinSpeed, kMaxSpeed);
     keepAbove_ = keepAbove;
 
     wins_.clear();
-    owned_.clear();
-    EnsureStageClass();
+    zApplied_.clear();
 
     // Objects that belong to one window at the first frame.
     auto objectsFor = [&](int index) { return ObjectsAt(0.0, index); };
 
     for (const WindowTarget& t : targets) {
-        HWND hwnd = t.hwnd;
+        WindowState st{};
+        st.index = t.index;
+
         if (t.selfHosted) {
             // Player-made window: the chart's addWindow rect is the first frame,
             // so spawn it already at that spot.
@@ -960,60 +500,58 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
                 want.right = want.left + w;
                 want.bottom = want.top + h;
             }
+            auto host = std::make_unique<StageHost>();
+            host->owner = this;
+            host->index = t.index;
+            host->objects = objectsFor(t.index);
+
             wchar_t title[64] = {0};
             swprintf_s(title, L"WindowsMove #%d", t.index);
-            StageContent* content = new StageContent();
-            content->index = t.index;
-            content->objects = objectsFor(t.index);
-            hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kStageClass, title,
-                WS_POPUP | WS_CLIPCHILDREN, want.left, want.top,
-                static_cast<int>(want.right - want.left), static_cast<int>(want.bottom - want.top),
-                nullptr, nullptr, GetModuleHandleW(nullptr), content);
-            if (!hwnd) {
-                delete content;
+            std::unique_ptr<platform::Stage> stage = platform::Stage::Create(
+                t.index, want, title, host.get());
+            if (!stage) {
                 continue;
             }
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            owned_.push_back(hwnd);
-        } else if (!hwnd || !IsWindow(hwnd)) {
+            stage->Show();
+            st.hwnd = stage->Id();
+            st.host = std::move(host);
+            st.stage = std::move(stage);
+        } else if (!platform::Alive(t.hwnd)) {
             continue;   // empty window: the chart may talk about it, nothing answers
+        } else {
+            st.hwnd = t.hwnd;
         }
-        platform::RestoreIfMaximized(reinterpret_cast<platform::WindowId>(hwnd));
 
-        RECT wr{};
-        if (!GetWindowRect(hwnd, &wr)) {
+        platform::RestoreIfMaximized(st.hwnd);
+
+        const platform::Rect wr = platform::Frame(st.hwnd);
+        if (wr.Empty()) {
             continue;
         }
-
-        WindowState st{};
-        st.index = t.index;
-        st.hwnd = hwnd;
-        st.curW = static_cast<int>(wr.right - wr.left);
-        st.curH = static_cast<int>(wr.bottom - wr.top);
+        st.curW = wr.Width();
+        st.curH = wr.Height();
 
         // The chart declares each window's initial state; snap to it before the
         // first frame so a chart starts from a known geometry.
         platform::Rect want{};
         if (InitialRect(t.index, want)) {
-            const int w = static_cast<int>(want.right - want.left);
-            const int h = static_cast<int>(want.bottom - want.top);
+            const int w = want.Width();
+            const int h = want.Height();
             if (w > 0 && h > 0 &&
                 (want.left != wr.left || want.top != wr.top || w != st.curW || h != st.curH)) {
-                SetWindowPos(hwnd, nullptr, want.left, want.top, w, h,
-                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                platform::SetFrame(st.hwnd, want.left, want.top, w, h, false);
                 st.curW = w;
                 st.curH = h;
             }
         }
-        wins_.push_back(st);
+        wins_.push_back(std::move(st));
     }
 
     if (wins_.empty()) {
         return false;
     }
 
-    startTick_ = PerfNow();
+    startSeconds_ = platform::NowSeconds();
     ApplyZOrder(true);
     Apply(0.0);
     return true;
@@ -1023,16 +561,11 @@ void WindowPlayer::Stop() {
     chart_ = nullptr;
     compiled_ = nullptr;
     wins_.clear();
-    for (HWND h : owned_) {
-        if (IsWindow(h)) {
-            DestroyWindow(h);
-        }
-    }
-    owned_.clear();
     duration_ = 0.0;
     loop_ = false;
     paused_ = false;
     pausedMs_ = 0.0;
+    zApplied_.clear();
 }
 
 void WindowPlayer::Pause() {
@@ -1050,8 +583,7 @@ void WindowPlayer::Seek(double ms) {
     const double target = std::clamp(ms, 0.0, duration_);
     pausedMs_ = target;
     if (!paused_) {
-        const double elapsedNeeded = (target + AudioOffsetMs()) / speed_;
-        startTick_ = PerfNow() - MsToTicks(elapsedNeeded);
+        startSeconds_ = platform::NowSeconds() - (target + AudioOffsetMs()) / speed_ / 1000.0;
     }
     Apply(target);
 }
@@ -1062,8 +594,7 @@ void WindowPlayer::Resume() {
     }
     paused_ = false;
     // Re-base the clock on the frozen instant so nothing jumps backwards.
-    const double elapsedNeeded = (pausedMs_ + AudioOffsetMs()) / speed_;
-    startTick_ = PerfNow() - MsToTicks(elapsedNeeded);
+    startSeconds_ = platform::NowSeconds() - (pausedMs_ + AudioOffsetMs()) / speed_ / 1000.0;
     Apply(pausedMs_);
 }
 
@@ -1075,8 +606,7 @@ void WindowPlayer::SetSpeedScale(double scale) {
     if ((chart_ || compiled_) && next != speed_) {
         // Re-base the clock so the timeline does not jump.
         const double pos = RealPositionMs();
-        const double elapsedNeeded = (pos + AudioOffsetMs()) / next;
-        startTick_ = PerfNow() - MsToTicks(elapsedNeeded);
+        startSeconds_ = platform::NowSeconds() - (pos + AudioOffsetMs()) / next / 1000.0;
     }
     speed_ = next;
 }
@@ -1092,7 +622,7 @@ double WindowPlayer::RealPositionMs() const {
     if (paused_) {
         return pausedMs_;
     }
-    const double elapsed = TicksToMs(PerfNow() - startTick_);
+    const double elapsed = (platform::NowSeconds() - startSeconds_) * 1000.0;
     double pos = elapsed * speed_ - AudioOffsetMs();
     if (pos < 0.0) {
         pos = 0.0;
@@ -1115,7 +645,7 @@ void WindowPlayer::Tick() {
         return;
     }
 
-    const double elapsed = TicksToMs(PerfNow() - startTick_);
+    const double elapsed = (platform::NowSeconds() - startSeconds_) * 1000.0;
     double pos = elapsed * speed_ - AudioOffsetMs();
 
     if (pos < 0.0) {
@@ -1125,7 +655,7 @@ void WindowPlayer::Tick() {
 
     if (pos >= duration_) {
         if (loop_) {
-            startTick_ = PerfNow();
+            startSeconds_ = platform::NowSeconds();
             Apply(0.0);
             return;
         }
@@ -1144,7 +674,7 @@ void WindowPlayer::Apply(double positionMs) {
     // objects of this frame, not the previous one.
     ApplyObjects(positionMs);
     for (WindowState& st : wins_) {
-        if (!IsWindow(st.hwnd)) {
+        if (!platform::Alive(st.hwnd)) {
             continue;
         }
         ApplyTo(st, positionMs);
@@ -1152,7 +682,9 @@ void WindowPlayer::Apply(double positionMs) {
 
     // Every bound window is gone: stop asking the host for more frames.
     const bool any = std::any_of(wins_.begin(), wins_.end(),
-                                 [](const WindowState& st) { return IsWindow(st.hwnd) != FALSE; });
+                                 [](const WindowState& st) {
+                                     return platform::Alive(st.hwnd);
+                                 });
     if (!any) {
         Stop();
     }
@@ -1168,10 +700,10 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
     int w = hasSize ? static_cast<int>(std::lround(s.size.cx)) : st.curW;
     int h = hasSize ? static_cast<int>(std::lround(s.size.cy)) : st.curH;
     if (w <= 0 || h <= 0) {
-        RECT wr{};
-        if (GetWindowRect(st.hwnd, &wr)) {
-            w = static_cast<int>(wr.right - wr.left);
-            h = static_cast<int>(wr.bottom - wr.top);
+        const platform::Rect wr = platform::Frame(st.hwnd);
+        if (!wr.Empty()) {
+            w = wr.Width();
+            h = wr.Height();
         }
     }
 
@@ -1182,8 +714,8 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
         // centre and override only what the chart actually specified.
         double cx = 0.0;
         double cy = 0.0;
-        RECT wr{};
-        if (GetWindowRect(st.hwnd, &wr)) {
+        const platform::Rect wr = platform::Frame(st.hwnd);
+        if (!wr.Empty()) {
             cx = (wr.left + wr.right) / 2.0;
             cy = (wr.top + wr.bottom) / 2.0;
         }
@@ -1220,8 +752,8 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
         }
     } else {
         // Size-only moment: keep the current top-left corner.
-        RECT wr{};
-        if (GetWindowRect(st.hwnd, &wr)) {
+        const platform::Rect wr = platform::Frame(st.hwnd);
+        if (!wr.Empty()) {
             x = wr.left;
             y = wr.top;
         }
@@ -1231,29 +763,24 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
                hasSize);
 
     // Skip redundant moves: during holds and before the first keyframe the
-    // rect does not change, and every SetWindowPos costs a cross-thread wait.
+    // rect does not change, and every resize costs a cross-thread wait.
     if (st.hasApplied && x == st.lastX && y == st.lastY && hasSize == st.lastSized &&
         (!hasSize || (w == st.lastW && h == st.lastH))) {
         return;
     }
 
-    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-    if (!hasSize) {
-        flags |= SWP_NOSIZE;
+    if (hasSize) {
+        platform::SetFrame(st.hwnd, x, y, w, h, false);
+    } else {
+        platform::SetPosition(st.hwnd, x, y, false);
     }
-
-    SetWindowPos(st.hwnd, nullptr, x, y, hasSize ? w : 0, hasSize ? h : 0, flags);
 
     // Screen-space objects do not travel with the window: their position in
     // the client area changes whenever the window moves or resizes, so the
     // cached picture must be repainted. Without this the window carried its
     // old content along and the object only appeared on the next resize.
-    StageContent* content =
-        reinterpret_cast<StageContent*>(GetWindowLongPtrW(st.hwnd, GWLP_USERDATA));
-    if (content && std::any_of(content->objects.begin(), content->objects.end(),
-                               [](const DrawnObject& o) { return o.space == 1; })) {
-        RedrawWindow(st.hwnd, nullptr, nullptr,
-                     RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+    if (st.host && st.stage && st.host->RepaintsOnMove()) {
+        st.stage->RepaintNow();
     }
 
     st.hasApplied = true;
@@ -1270,4 +797,3 @@ void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
 }
 
 } // namespace wmove
-

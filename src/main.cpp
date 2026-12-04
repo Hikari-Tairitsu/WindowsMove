@@ -2305,7 +2305,7 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(&c, {{0, probe}}, 4.0)) {
+        if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 4.0)) {
             printf("[FAIL] player did not start\n");
             ++failures;
         } else {
@@ -2341,7 +2341,7 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(&c, {{0, probe}}, 8.0)) {
+        if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 8.0)) {
             printf("[FAIL] player did not start on the position-only chart\n");
             ++failures;
         } else {
@@ -2376,7 +2376,7 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(&c, {{0, probe}}, 8.0)) {
+        if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 8.0)) {
             printf("[FAIL] player did not start on the size-only chart\n");
             ++failures;
         } else {
@@ -2414,7 +2414,7 @@ int RunSelfTest() {
             ++failures;
         } else {
             wmove::WindowPlayer player;
-            if (!player.Start(&c, {{0, probe}}, 1.0)) {
+            if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 1.0)) {
                 printf("[FAIL] player did not start on the seek chart\n");
                 ++failures;
             } else {
@@ -2605,7 +2605,7 @@ int RunSelfTest() {
                 GetWindowRect(probe, &a0);
                 GetWindowRect(probe2, &b0);
                 wmove::WindowPlayer player;
-                if (!player.Start(&c, {{0, probe}, {1, probe2}, {3, probe3}}, 8.0)) {
+                if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}, {1, wmove::platform::FromNativeHandle(probe2)}, {3, wmove::platform::FromNativeHandle(probe3)}}, 8.0)) {
                     printf("[FAIL] player did not start on the two-window chart\n");
                     ++failures;
                 } else if (player.BoundCount() != 3) {

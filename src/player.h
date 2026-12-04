@@ -1,21 +1,20 @@
 #pragma once
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-
-#include <windows.h>
+#include <memory>
 #include <vector>
 
 #include "chart.h"
 #include "compiled.h"
+#include "platform/stage.h"
+#include "platform/types.h"
+#include "platform/window.h"
 
 namespace wmove {
 
 // One chart window and the real window it was bound to.
 struct WindowTarget {
-    int  index = 0;      // chart window index (addWindow / bindWindow)
-    HWND hwnd = nullptr; // real top-level window
+    int               index = 0;                    // addWindow / bindWindow index
+    platform::WindowId hwnd = platform::kNoWindow;  // real top-level window
     // The chart said `bindWindow(target: self)`: the player spawns a stage
     // window for this index and destroys it when playback ends.
     bool selfHosted = false;
@@ -26,7 +25,9 @@ struct WindowTarget {
 // not bound are simply not driven; the chart keeps whatever it says about them.
 //
 // The player owns no timer: the host loop calls Tick() once per displayed
-// frame (right after DwmFlush), and position comes from a QPC clock.
+// frame (right after platform::WaitForFrame()), and position comes from a
+// monotonic clock. The player knows nothing about the OS: windows go through
+// platform::, painting through platform::Stage and platform::Canvas.
 // Stacking order of chart windows, bottom first: a bigger layer sits higher,
 // and for equal layers the smaller index sits higher (that is the order the
 // score asks for). Indices whose window is not declared count as layer 0.
@@ -34,15 +35,22 @@ std::vector<int> StackOrder(const Chart& chart, const std::vector<int>& indices)
 
 class WindowPlayer {
 public:
+    // Defined in the .cpp, where the stage painter is a complete type.
+    WindowPlayer();
+    ~WindowPlayer();
+    WindowPlayer(const WindowPlayer&) = delete;
+    WindowPlayer& operator=(const WindowPlayer&) = delete;
     // `keepAbove` is a window the chart's windows must stay under (the control
-    // panel, so the panel does not disappear behind them); null means "no
+    // panel, so the panel does not disappear behind them); kNoWindow means "no
     // ceiling", and the top of the stack goes to the top of the desktop.
     bool Start(const Chart* chart, const std::vector<WindowTarget>& targets,
-               double speedScale = 1.0, HWND keepAbove = nullptr);
+               double speedScale = 1.0,
+               platform::WindowId keepAbove = platform::kNoWindow);
     // Compiled form: the chart has already been resolved into a table, so a
     // frame is a lookup instead of curve evaluation. The player keeps a copy.
     bool Start(const CompiledChart& chart, const std::vector<WindowTarget>& targets,
-               double speedScale = 1.0, HWND keepAbove = nullptr);
+               double speedScale = 1.0,
+               platform::WindowId keepAbove = platform::kNoWindow);
     void Stop();
 
     bool Active() const { return chart_ != nullptr || compiled_ != nullptr; }
@@ -65,9 +73,15 @@ public:
     size_t BoundCount() const { return wins_.size(); }
 
 private:
+    struct StageHost;
+
     struct WindowState {
-        int  index = 0;
-        HWND hwnd = nullptr;
+        int                        index = 0;
+        platform::WindowId         hwnd = platform::kNoWindow;
+        // Declared in this order so destruction removes the stage before the
+        // painter it points at.
+        std::unique_ptr<StageHost>          host;
+        std::unique_ptr<platform::Stage>    stage;
         int  curW = 0;
         int  curH = 0;
         bool hasApplied = false;
@@ -78,7 +92,8 @@ private:
         bool lastSized = false;
     };
 
-    bool   Begin(const std::vector<WindowTarget>& targets, double speedScale, HWND keepAbove);
+    bool   Begin(const std::vector<WindowTarget>& targets, double speedScale,
+                 platform::WindowId keepAbove);
     bool   InitialRect(int windowIndex, platform::Rect& out) const;
     double LayerOf(int windowIndex) const;
     ChartSample SampleAt(double positionMs, int windowIndex) const;
@@ -101,15 +116,14 @@ private:
     const CompiledChart*  compiled_ = nullptr;
     CompiledChart         compiledStore_;
     std::vector<WindowState> wins_;
-    ULONGLONG             startTick_ = 0;
+    double                startSeconds_ = 0.0;
     double                speed_ = 1.0;
     double                duration_ = 0.0;
     bool                  loop_ = false;
     bool                  paused_ = false;
     double                pausedMs_ = 0.0;
     std::vector<int>      zApplied_;   // last stacking order pushed, bottom first
-    HWND                  keepAbove_ = nullptr;
-    std::vector<HWND>     owned_;      // stage windows this player created
+    platform::WindowId    keepAbove_ = platform::kNoWindow;
 };
 
 } // namespace wmove

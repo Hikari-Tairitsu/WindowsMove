@@ -100,6 +100,10 @@ std::wstring FileNameOf(const std::wstring& path) {
     return (sep == std::wstring::npos) ? path : path.substr(sep + 1);
 }
 
+HWND Native(wmove::platform::WindowId id) {
+    return reinterpret_cast<HWND>(id);
+}
+
 std::wstring WindowTitleOf(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) {
         return L"(无)";
@@ -194,14 +198,14 @@ std::vector<wmove::WindowTarget> CollectTargets() {
         if (g_unbound.count(idx)) {          // user asked for an empty window
             wmove::WindowTarget t;
             t.index = idx;
-            t.hwnd = nullptr;
+            t.hwnd = wmove::platform::kNoWindow;
             out.push_back(t);
             continue;
         }
         if (g_self.count(idx)) {             // user asked the player to spawn it
             wmove::WindowTarget t;
             t.index = idx;
-            t.hwnd = nullptr;
+            t.hwnd = wmove::platform::kNoWindow;
             t.selfHosted = true;
             out.push_back(t);
             continue;
@@ -224,7 +228,7 @@ std::vector<wmove::WindowTarget> CollectTargets() {
         }
         wmove::WindowTarget t;
         t.index = idx;
-        t.hwnd = h;
+        t.hwnd = wmove::platform::FromNativeHandle(h);
         t.selfHosted = selfHosted;
         out.push_back(t);
     }
@@ -256,7 +260,7 @@ std::wstring BindingSummary(const std::vector<wmove::WindowTarget>& targets) {
         swprintf_s(buf, L"%d→", targets[i].index);
         text += buf;
         if (targets[i].hwnd) {
-            text += WindowTitleOf(targets[i].hwnd);
+            text += WindowTitleOf(Native(targets[i].hwnd));
         } else {
             text += targets[i].selfHosted ? L"(自行生成)" : L"(空)";
         }
@@ -275,7 +279,7 @@ void RefreshBindingList() {
     for (const wmove::WindowTarget& t : targets) {
         std::wstring text = std::to_wstring(t.index) + L" → ";
         if (t.hwnd) {
-            text += WindowTitleOf(t.hwnd);
+            text += WindowTitleOf(Native(t.hwnd));
         } else {
             text += t.selfHosted ? L"(自行生成)" : L"(空)";
         }
@@ -411,8 +415,8 @@ bool StartPlay() {
         return false;
     }
     const bool started = g_compiledActive
-                             ? g_player.Start(g_compiled, targets, g_speedScale, g_hwnd)
-                             : g_player.Start(&g_chart, targets, g_speedScale, g_hwnd);
+                             ? g_player.Start(g_compiled, targets, g_speedScale, wmove::platform::FromNativeHandle(g_hwnd))
+                             : g_player.Start(&g_chart, targets, g_speedScale, wmove::platform::FromNativeHandle(g_hwnd));
     if (!started) {
         SetStatus(L"播放启动失败：绑定的窗口已经不在，或者谱面里没有可播的动作。");
         return false;

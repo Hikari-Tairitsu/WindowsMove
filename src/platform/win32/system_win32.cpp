@@ -128,6 +128,17 @@ std::wstring LocalTimeStamp() {
     return std::wstring(stamp);
 }
 
+std::wstring EnvironmentVariable(const std::wstring& name) {
+    const DWORD need = GetEnvironmentVariableW(name.c_str(), nullptr, 0);
+    if (need == 0) {
+        return std::wstring();
+    }
+    std::wstring value(need, L'\0');
+    const DWORD got = GetEnvironmentVariableW(name.c_str(), value.data(), need);
+    value.resize(got);
+    return value;
+}
+
 std::string ToUtf8(const std::wstring& text) {
     if (text.empty()) {
         return std::string();

@@ -34,6 +34,9 @@ std::wstring ExecutableDir();
 // Local wall-clock time formatted as "YYYY-MM-DD HH:MM:SS".
 std::wstring LocalTimeStamp();
 
+// Value of an environment variable, empty when unset.
+std::wstring EnvironmentVariable(const std::wstring& name);
+
 // Wide <-> UTF-8 conversion for console output.
 std::string  ToUtf8(const std::wstring& text);
 std::wstring ToWide(const std::string& text);

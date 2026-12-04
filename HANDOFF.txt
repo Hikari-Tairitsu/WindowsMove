@@ -1775,3 +1775,107 @@ WindowsMove 交接文档  (HANDOFF)
    DwmFlush 改调 platform::Init()/WaitForFrame()。
 4. 收尾：SYNTAX.md 无涉及；README 加一节「分层结构」；确认 archive/ 里的旧源码
    与 baseline-sixgroup 仍可回退。
+
+================================================================================
+重构第 2 步：canvas + stage 抽象（编译器和播放器彻底不碰 Win32）
+时间：2026-12-04
+================================================================================
+
+【目标】
+用户追加约束：「编译器和播放器本身不能依赖于 windows API」。第 1 步已把
+window/system/file 抽走，但 player.cpp 里还直接引用 HWND/HDC/GDI+，另外
+stage 窗口的 WndProc、CreateWindowExW、SetWindowPos 也都写死在播放器里。
+
+【新增文件】
+* src\platform\canvas.h —— 与 OS 无关的绘制接口：
+    Box{x,y,w,h}（double）、GradStop{ratio,color}、
+    PaintKind{Solid,Linear,Radial,Surround}、
+    Paint{kind,color,directionDeg,centerX,centerY,stops}、
+    ShapeKind{None,Rectangle,Ellipse,Rounded}、
+    Shape{kind,box,radius,radiusPercent,radiusSet}、
+    LineStyle{Solid,Dashed,Dotted,DashDot,DashDotDot}、
+    StrokeStyle{paint,widthPx,line}、TextAlign{Left,Center,Right}、
+    TextStyle{family,sizePx,autoFit,bold,italic,align,vertical,
+              marginLeft/Top/Right/Bottom,box}，
+    Canvas 纯虚接口：Width/Height/Save/Restore/Rotate/Fill/Stroke/
+                      DrawImage/DrawText。
+  这套类型描述的是「画什么」，不出现任何句柄、DC、位图。
+* src\platform\stage.h —— StagePainter（PaintContent(Canvas&, Point clientOrigin)、
+  HasContent()、RepaintsOnMove()）+ Stage（Create(索引, 初始 frame, 标题, painter)、
+  Id()、ClientOrigin()、Show()、Repaint()、RepaintNow()）。
+  播放器只认这个抽象：给我一个画布 + 客户区原点，我把这一窗的对象画上去。
+* src\platform\win32\canvas_win32.h/.cpp —— GDI+ 后端。对外只有一个入口
+  WrapDc(void* nativeDc, int w, int h) -> unique_ptr<Canvas>。内部包括：
+  GdiplusStartup（从 player.cpp 搬来）、矩形/椭圆/圆角路径（四段 Arc）、
+  线性渐变（LinearGradientBrush + SetInterpolationColors + WrapModeClamp）、
+  径向渐变（PathGradientBrush，颜色/位置表要倒序）、Surround 的 180 段 pie 扫描、
+  虚线 Pen（DashStyle 四档）、图片缓存 LoadImageCached（缺失时 [WARN]）、
+  字体回退 Segoe UI、DrawText 的 NoWrap/NoClip/垂直排版/尾部省略号/
+  自动缩字（MeasureString × 0.96，下限 6px）。
+* src\platform\win32\stage_win32.cpp —— 整个 stage 窗口后端：
+    kStageClass = L"WindowsMoveStage"、StageData{index,hwnd,painter,bg,bgW,bgH}、
+    AccentFor 8 色板、FillVGradient / RenderStageBackground（渐变 + 顶部 3px 光晕 +
+    FrameRect + 四角括号）/ RenderPlaceholder（超大编号 + 阴影 + accent 短横线）、
+    PaintStage（兼容 DC + 背景位图缓存 + WrapDc → painter->PaintContent，
+    没有内容时画占位编号）、StageProc（WM_CREATE 挂 GWLP_USERDATA、
+    WM_NCDESTROY 释放背景、WM_ERASEBKGND 返回 1、WM_PAINT、
+    WM_NCHITTEST 返回 HTTRANSPARENT）、EnsureStageClass、StageImpl
+    （WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE + WS_POPUP|WS_CLIPCHILDREN，
+    析构时 DestroyWindow）。
+
+【改写】
+* src\player.h —— 不再 include <windows.h>。
+  WindowTarget{int index; platform::WindowId hwnd; bool selfHosted;}；
+  Start(...) 的 keepAbove 改成 platform::WindowId；
+  WindowState 里放 unique_ptr<StageHost> 和 unique_ptr<platform::Stage>
+  （host 声明在 stage 之前，保证先销毁 stage 再销毁 painter）；
+  显式声明 WindowPlayer()/~WindowPlayer() 并 delete 拷贝 —— 指向不完整类型的
+  unique_ptr 会触发 C2338（can't delete an incomplete type），必须到 .cpp 里
+  写 = default。时钟改成 double startSeconds_。
+* src\player.cpp —— 全量重写。WindowPlayer::StageHost : platform::StagePainter
+  只做布局数学（space==1 用屏幕坐标减 clientOrigin，否则按百分比/像素换算，
+  shape box 居中，Round+radiusSet 换算成以中心为心的 2r 方框椭圆），
+  然后调 canvas 的 Save/Rotate/Fill/Stroke/DrawImage/DrawText；
+  ToPaint/ToLineStyle/ToShapeKind 是纯数据转换。
+  时间统一 platform::NowSeconds()；Z 序用 platform::IsTopmost/PlaceBelow；
+  Begin 用 platform::RestoreIfMaximized/Frame/SetFrame + platform::Stage::Create；
+  ApplyObjects 走 st.host->objects + st.stage->Repaint()；
+  ApplyTo 用 platform::Frame/SetFrame/SetPosition，移动后若 RepaintsOnMove()
+  就 RepaintNow()；TraceFrame 用 platform::EnvironmentVariable + std::ofstream。
+* src\ui.cpp —— 加 Native() 辅助做 WindowId→HWND；t.hwnd 用
+  platform::kNoWindow / platform::FromNativeHandle(h)；Start 传
+  platform::FromNativeHandle(g_hwnd)。
+* src\main.cpp —— selftest 里 5 处 player.Start 的 targets 改成
+  {{0, platform::FromNativeHandle(probe)}} 形式。
+* build.bat —— 追加 canvas_win32.cpp、stage_win32.cpp。
+
+【验证】
+* build 通过（/W4 /WX 无警告），[OK] built bin\WindowsMove.exe。
+* --selftest：0 failure（z-order 真实窗口堆叠、双窗口独立驱动都过）。
+* --check charts\basic\hello.txt、charts\window\object-grouped.txt 全 OK。
+* 渲染等价性（关键）：用 --play=charts\window\object-grouped.txt 跑起来，
+  按类名 WindowsMoveStage 找到舞台窗口，PrintWindow(PW_RENDERFULLCONTENT)
+  抓 1728×907 图，与重构前的基线图 final1-0-0.png 逐像素比对：
+    1567296 像素，差异(>9) 0 个，maxdelta 0，meandelta 0。
+  即渐变方向、圆角半径、径向白心、surround 彩虹、图片填充、旋转 16° 的
+  渐变色卡、竖排双点划线、模板+override 红卡，全部与重构前完全一致。
+  抓图脚本要留意：pwsh 进程必须先 SetProcessDPIAware()，否则 GetWindowRect
+  返回 1152×605（150% DPI 虚拟化），抓出来的图只有左上角一块，会误判成
+  「渲染错位」。脚本 & 启动参数用 -WorkingDirectory + 相对谱面路径，
+  绝不要把带空格的绝对路径塞进 -ArgumentList。
+
+【当前分层】
+    src\platform\*.h              纯接口（types/window/system/file/canvas/stage）
+    src\platform\win32\*_win32.cpp 唯一的 OS 实现
+    src\chart.*, compiled.*, player.*  零 Win32（只 include platform 头）
+    src\ui.*, main.cpp            仍是 Win32 前端，只在边界做 HWND↔WindowId
+
+【还没做的（下一步）】
+1. ui.cpp / main.cpp 归到 src\platform\win32\（ui_win32.cpp / main_win32.cpp），
+   main 里的 EnableDpiAwareness、timeBeginPeriod/EndPeriod、
+   CompositionEnabled/WaitForDisplay 改调 platform::Init()/Shutdown()/
+   WaitForFrame()（system_win32.cpp 里实现已有，还没接线）。
+2. 平台层目录粒度、形状表（ChartShape/Chart.shapes/FindShape 恒为空）是否删除、
+   编译表是否升版本号 —— 待用户定。
+3. Codeberg 凭据过期，第 1、2 步的本地提交都还没 push；重新登录后
+   git push origin main 即可。
