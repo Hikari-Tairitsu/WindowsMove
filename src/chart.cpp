@@ -3,6 +3,7 @@
 #include "platform/file.h"
 #include "platform/system.h"
 #include "platform/window.h"
+#include "preproc.h"
 
 #include <algorithm>
 #include <cmath>
@@ -625,7 +626,19 @@ bool ParsePair(const std::wstring& text, double& a, double& b) {
     return parts.size() == 2 && ParseNumber(parts[0], a) && ParseNumber(parts[1], b);
 }
 
+// The preprocessor flattens includes into one text; this table maps a merged
+// line back to the file and line the author actually wrote, so an error inside
+// lib/core.wmc does not claim to be on line 412 of the chart.
+const std::vector<preproc::Origin>* g_lineOrigins = nullptr;
+
 std::wstring AtLine(size_t line, const std::wstring& what) {
+    if (g_lineOrigins != nullptr && line >= 1 && line <= g_lineOrigins->size()) {
+        const preproc::Origin& origin = (*g_lineOrigins)[line - 1];
+        if (!origin.file.empty()) {
+            return origin.file + L" 第 " + std::to_wstring(origin.line) + L" 行：" + what;
+        }
+        return L"第 " + std::to_wstring(origin.line) + L" 行：" + what;
+    }
     return L"第 " + std::to_wstring(line) + L" 行：" + what;
 }
 
@@ -6130,19 +6143,34 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     return true;
 }
 
+// The whole front end over text already in memory. Used by the self test and by
+// anything that generates a chart without writing a file first.
+bool ParseChartSource(const std::wstring& text, const std::wstring& path,
+                      Chart& chart, std::wstring& error) {
+    preproc::Result source;
+    if (!preproc::RunText(text, path, source, error)) {
+        return false;
+    }
+    g_lineOrigins = &source.origins;
+    const bool ok = ParseChartText(source.text, chart, error);
+    g_lineOrigins = nullptr;
+    return ok;
+}
+
 bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) {
-    std::vector<char> bytes;
-    if (!ReadAllBytes(path, bytes, error)) {
+    // The language front end: #module / #include / #define / using are resolved
+    // before a single statement is parsed. The parser below therefore only ever
+    // sees plain statements, and knows nothing about modules.
+    preproc::Result source;
+    if (!preproc::Run(path, source, error)) {
         WriteErrorFile(path, error);
         return false;
     }
-    const std::wstring text = DecodeText(bytes);
-    if (text.empty()) {
-        error = L"文件内容无法按 UTF-8 或本地编码解码";
-        WriteErrorFile(path, error);
-        return false;
-    }
-    if (!ParseChartText(text, chart, error)) {
+
+    g_lineOrigins = &source.origins;
+    const bool parsed = ParseChartText(source.text, chart, error);
+    g_lineOrigins = nullptr;
+    if (!parsed) {
         WriteErrorFile(path, error);
         return false;
     }

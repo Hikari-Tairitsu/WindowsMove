@@ -8,6 +8,7 @@
 #include "chart.h"
 #include "compiled.h"
 #include "player.h"
+#include "preproc.h"
 #include "platform/file.h"
 #include "platform/probe.h"
 #include "platform/system.h"
@@ -2034,6 +2035,81 @@ int RunSelfTest() {
     }
 
     wmove::platform::DestroyProbeWindow(probe);
+
+    // ---- the language front end: modules, includes, #define, using --------
+    {
+        const wchar_t* lib =
+            L"#module core\n"
+            L"#define purple=addColor(type: pure, rgb: \"#A78BFA\")\n"
+            L"#define card=addObject(size: (width: 0.3, height: 0.2),\n"
+            L"                   shape: (type: rounded, radius: 0.08))\n";
+        const std::wstring dir = wmove::platform::TempDirectory();
+        const std::wstring libPath = dir + L"wmove-preproc-selftest" + L".wmc";
+        if (!wmove::platform::WriteUtf8File(libPath, lib)) {
+            fail("preproc: cannot write the temporary library");
+        } else {
+            std::wstring source =
+                L"#include \"" + libPath + L"\"\n"
+                L"using namespace core;\n"
+                L"using core as c;\n"
+                L"{\n"
+                L"    using core::purple;\n"
+                L"}\n"
+                L"Target:WindowsMove\n"
+                L"Units:ms\n"
+                L"addColor(index: 0, type: pure, rgb: \"#000000\")\n"
+                L"addObject(index: 0, size: (width: 1, height: 1), shape: (type: rect))\n";
+
+            wmove::preproc::Result flat;
+            if (!wmove::preproc::RunText(source, L"inline.wmc", flat, error)) {
+                printf("[FAIL] preproc: ");
+                WriteStdout(error);
+                printf("\n");
+                ++failures;
+            } else {
+                if (flat.objects.size() != 2) {
+                    printf("[FAIL] preproc: expected 2 object definitions, got %zu\n",
+                           flat.objects.size());
+                    ++failures;
+                } else if (flat.objects[0].fullName != L"core::purple" ||
+                           flat.objects[0].generator != L"addColor") {
+                    printf("[FAIL] preproc: the first definition should be core::purple/addColor\n");
+                    ++failures;
+                } else if (flat.objects[1].args.find(L"rounded") == std::wstring::npos) {
+                    printf("[FAIL] preproc: a multi-line #define lost its arguments\n");
+                    ++failures;
+                } else {
+                    printf("[OK] preproc: 2 objects from an included module\n");
+                }
+                if (flat.included.size() != 2) {
+                    printf("[FAIL] preproc: the entry and one include should be listed, got %zu\n",
+                           flat.included.size());
+                    ++failures;
+                }
+            }
+
+            // A bare reference must come out qualified, an aliased one too.
+            wmove::Chart qualified;
+            const std::wstring useSource =
+                L"#include \"" + libPath + L"\"\n"
+                L"using core as c;\n"
+                L"Units:ms\n"
+                L"addColor(index: 0, colorTemplate: c::purple)\n";
+            if (!wmove::preproc::RunText(useSource, L"inline.wmc", flat, error)) {
+                printf("[FAIL] preproc alias: ");
+                WriteStdout(error);
+                printf("\n");
+                ++failures;
+            } else if (flat.text.find(L"core::purple") == std::wstring::npos) {
+                printf("[FAIL] preproc alias: c::purple was not rewritten to core::purple\n");
+                ++failures;
+            } else {
+                printf("[OK] preproc alias: c::purple -> core::purple\n");
+            }
+            (void)qualified;
+        }
+        wmove::platform::RemoveFile(libPath);
+    }
 
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;

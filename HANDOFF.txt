@@ -1978,3 +1978,74 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 2. 形状表（ChartShape / Chart.shapes / FindShape）恒为空，是否彻底删除 —— 待定。
 3. 编译表是否升版本号 —— 待定。
 4. core 是否下沉到 src\core\ —— 纯路径调整，等真的开 mac 分支再做。
+
+================================================================================
+七、开发机环境变更（2026-12-04 晚，C 盘清理）
+================================================================================
+
+背景：C 盘 200 GB 基本用尽（可用 0 GB），白名单级清理只回收 0.29 GB，
+按用户指示卸载 Haskell 与 MySQL 两套工具链。
+
+1) Haskell（ghcup 全家桶）
+   - 位置 C:\ghcup，5.35 GB（ghc 9.12.2 3.45 GB / bin 1.61 GB / msys64 0.28 GB）。
+   - 无 MSI 卸载项、PATH 中无 ghcup 条目；用官方 `ghcup nuke`（0.1.50.2）彻底移除，
+     日志确认移除 GHC 9.12.2、Cabal 3.16.0.0、HLS 2.12.0.0、msys64，目录已不存在。
+
+2) MySQL 8.0（Oracle MSI 全家桶，7 个组件）
+   - 停服务 MySQL80 → `msiexec /x {GUID} /qn /norestart` 逐个卸载：
+     Server 8.0 / Workbench 8.0 CE / Shell / Router 8.0 / Examples and Samples /
+     Documents / MySQL Installer，全部 exit=0，注册表 Uninstall 项剩 0，服务已消失。
+   - 残留目录 C:\Program Files\MySQL、C:\Program Files (x86)\MySQL 已删除。
+   - 数据目录 C:\ProgramData\MySQL（207 MB）一并清除：内里只有系统库
+     （mysql / performance_schema / sys）与 MySQL 自带示例库 sakila、world，
+     无自建数据库，故按“删干净”处理。
+   - 注意：本机此后没有本地 MySQL 服务，涉及数据库的实验需另起实例或换方案。
+
+3) 结果
+   - C 盘可用 0.4 GB → 10.1 GB（ghcup 5.35 GB + MySQL 约 3.0 GB + 数据目录 0.2 GB + 白名单 0.29 GB）。
+   - 仍在 C 盘、未动的用户大文件（仅报告）：QQ nt_msg.db 2.8 GB、group_msg_fts.db 0.7 GB。
+
+================================================================================
+八、谱面语言前端（2026-12-04 晚）
+================================================================================
+
+1) 谱面后缀定为 .wmc
+   - charts\basic\hello.txt -> hello.wmc，charts\window\object-grouped.txt -> object-grouped.wmc（git mv）。
+   - .txt 仍然能读（过渡期兼容，文档不再示例）。
+   - ui_win32 的载入对话框过滤改为 "谱面 (*.wmc;*.txt)"，状态栏文案同步改成 .wmc。
+
+2) 新增前端层 src\preproc.{h,cpp}（namespace wmove::preproc，纯 C++，不碰 Win32）
+   - 职责：把 #module / #include / #define / using 解析掉，扁平化成一份文本交给 ParseChartText。
+   - 输出 Result { text, origins, included, objects }：origins 让报错仍指向作者写的文件和行
+     （chart.cpp 里的 g_lineOrigins 查表改写 AtLine），objects 留给对象层实例化用。
+   - 库搜索路径：#include <核心名> 依次查 <exe>\lib、<谱面目录>\lib、%WINDOWS_MOVE_PATH%；
+     #include "文件" 先查当前文件所在目录。按绝对路径去重（include-once），有循环包含检测。
+   - build.bat 在建完 exe 后把 lib\ 复制到 bin\lib，库跟着二进制走。
+
+3) #define 的语义（用户澄清过，不是 C++ 宏）
+   - #define 名字=生成函数(参数…) 定义的是"模块里的一个对象"，生成函数（addColor / addWindow /
+     addObject …）决定它是什么。它属于模块，不属于任何谱面。
+   - index 由真正要编译的谱面分配；color[0] / window[1] 这套编号只活在谱面里，库文件不写 index。
+   - 支持多行（括号未闭合就续到下一行），库因此可以写可读的六组参数。
+   - 前端只做"名字解析"：把 core::purple 规范化（别名、using 都算），不做文本展开。
+   - 被 include 的文件只允许 #module / #include / #define / using，写谱面语句直接报错
+     （README 已写明）。
+
+4) using 的三种形式和作用范围
+   - using namespace core;   整模块进作用域
+   - using core::purple;     只进一个名字
+   - using core as c;        模块别名（之后写 c::purple）
+   - 作用范围同 C++：{} 块内有效，"{" 入栈、"}" 出栈、}~>{ 出栈再入栈，单行 { … } 也是独立作用域。
+   - 注意：using 是语言关键字，写成不带 # 的 using；#using 也被接受（内部走同一个解析）。
+
+5) 回归结果
+   - build.bat /W4 /WX 干净通过；--selftest 0 failure，并新增两条前端用例
+     （多行 #define 从被包含模块读出 2 个对象；c::purple 规范化成 core::purple）。
+   - --check 三份谱面（hello.wmc / object-grouped.wmc / demo\modules.wmc）全过；
+     --diff object-grouped.wmc 最大偏差 0.00 px / 0.0000，渲染未变。
+
+【还没做的】
+- 对象层还没消费 preproc::Result::objects：目前 core::purple 这类引用还没在谱面里落地成
+  真实 chart 索引。这是"以 OOP 重写对象层"的第一件事：模块对象 → 谱面内分配的编号。
+- 内置模板（rect / round / rounded）还没下沉到 lib\core.wmc；等对象层定了类边界再搬。
+- build.bat 里"除 platform\win32 外禁止 <windows.h>"的自动校验还没加。

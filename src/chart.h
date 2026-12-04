@@ -706,6 +706,12 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
 // line number. Returns false on any structural problem.
 bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error);
 
+// The whole front end for text already in memory: runs the preprocessor
+// (#module / #include / #define / using) against `path` as the entry name, then
+// parses the flattened result. Use this when the source did not come from a file.
+bool ParseChartSource(const std::wstring& text, const std::wstring& path,
+                      Chart& chart, std::wstring& error);
+
 // Reads a file (UTF-8 with or without BOM, or the ANSI code page), then parses it.
 // On failure a "<name>.error.txt" file is written next to the chart; on success
 // a stale one is removed.

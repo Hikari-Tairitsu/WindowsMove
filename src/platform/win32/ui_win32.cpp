@@ -311,7 +311,7 @@ void RefreshInfo(bool force) {
     wchar_t buf[320] = {0};
 
     if (!g_compiledActive && g_chart.Empty()) {
-        info = L"谱面：未载入\n把 .txt 谱面拖到这个窗口，或者点「载入谱面…」。";
+        info = L"谱面：未载入\n把 .wmc 谱面拖到这个窗口，或者点「载入谱面…」。";
     } else {
         swprintf_s(buf,
                    L"谱面：%s\n移动段：%zu　尺寸段：%zu　计时器：%zu　时长：%.2f s\n时间：%s　坐标：%s　循环：%s\n",
@@ -400,7 +400,7 @@ bool StartPlay() {
         return true;
     }
     if (!g_compiledActive && g_chart.Empty()) {
-        SetStatus(L"还没有谱面：点「载入谱面…」，或者把 .txt 拖进来。");
+        SetStatus(L"还没有谱面：点「载入谱面…」，或者把 .wmc 拖进来。");
         return false;
     }
     const std::vector<wmove::WindowTarget> targets = CollectTargets();
@@ -551,12 +551,12 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
 // does, but from the panel, so the button and the command line cannot drift.
 void CompileCurrent() {
     if (g_chartPath.empty() || g_chart.Empty()) {
-        SetStatus(L"先载入一份 .txt 谱面，再编译。");
+        SetStatus(L"先载入一份 .wmc 谱面，再编译。");
         return;
     }
     const size_t n = g_chartPath.size();
     if (n > 4 && _wcsicmp(g_chartPath.c_str() + n - 4, L".wmb") == 0) {
-        SetStatus(L"当前载入的就是编译文件，不用再编译；改文本后重新载入 .txt。");
+        SetStatus(L"当前载入的就是编译文件，不用再编译；改文本后重新载入 .wmc。");
         return;
     }
 
@@ -590,7 +590,7 @@ void OpenChartDialog() {
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter = L"谱面 (*.txt)\0*.txt\0所有文件\0*.*\0";
+    ofn.lpstrFilter = L"谱面 (*.wmc;*.txt)\0*.wmc;*.txt\0所有文件\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"txt";
@@ -1011,7 +1011,7 @@ void CreateControls(HWND parent) {
     SendMessageW(g_speedBar, TBM_SETTICFREQ, 25, 0);
 
     g_status = make(L"STATIC",
-                    L"把 .txt 谱面拖进这个窗口，或点「载入谱面…」。",
+                    L"把 .wmc 谱面拖进这个窗口，或点「载入谱面…」。",
                     SS_LEFT, 16, 354, 488, 64, 0);
 }
 

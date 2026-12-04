@@ -3,22 +3,46 @@
 `charts\` 下只剩当前语法（六组对象）能跑的谱面。旧写法的 27 份示例连同旧源码一起收在
 `archive\2026-12-04-pre-grouped\`，不参与构建，也不在 `--check` 的遍历范围内。
 
+谱面文件的专用后缀是 **`.wmc`**（`WindowsMove Chart`）。`.txt` 仍然能读，属于过渡期的
+兼容，不写进文档示例。
+
 | 文件 | 内容 |
 | --- | --- |
-| `basic\hello.txt` | 最小谱面：只有 `movePosition` + `controlSize`，没有对象 |
-| `window\object-grouped.txt` | 六组对象全要素：铺底、linear 90°、radial、surround、图片填充、旋转 + `center`、竖排双点划线、`template` + `override` |
-| `window\images\bg.png` | `object-grouped.txt` 里 `fill: (type: img, …)` 用的示例图 |
+| `basic\hello.wmc` | 最小谱面：只有 `movePosition` + `controlSize`，没有对象 |
+| `window\object-grouped.wmc` | 六组对象全要素：铺底、linear 90°、radial、surround、图片填充、旋转 + `center`、竖排双点划线、`template` + `override` |
+| `demo\modules.wmc` | 模块玩法：`#include <core>` + `using namespace core` |
+| `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
 
 ```
-bin\WindowsMove.exe --check charts\basic\hello.txt
-bin\WindowsMove.exe --check charts\window\object-grouped.txt
-bin\WindowsMove.exe --play  charts\window\object-grouped.txt
+bin\WindowsMove.exe --check charts\basic\hello.wmc
+bin\WindowsMove.exe --check charts\window\object-grouped.wmc
+bin\WindowsMove.exe --play  charts\window\object-grouped.wmc
 ```
 
-`object-grouped.txt` 用 `space: view` 挂在 0 号舞台窗上，所以坐标是窗口客户区比例；
-想看得清楚就整屏播放。`basic\hello.txt` 直接把 `Target:` 改成你要折腾的窗口标题。
+`object-grouped.wmc` 用 `space: view` 挂在 0 号舞台窗上，所以坐标是窗口客户区比例；
+想看得清楚就整屏播放。`basic\hello.wmc` 直接把 `Target:` 改成你要折腾的窗口标题。
+
+## 模块与生成函数
+
+谱面当编程语言用：编译器只负责编译，预制对象放在库里（`lib\`），用 `#include` 引进来。
+
+```
+#module core                         这个文件是模块 core
+#include "util.wmc"                  同级目录里的文件
+#include <core>                      库搜索路径：<exe>\lib、<谱面>\lib、%WINDOWS_MOVE_PATH%
+#define purple=addColor(type: pure, rgb: "#A78BFA")
+using namespace core;                省掉 core:: 前缀
+using core::purple;                  只省掉这一个名字
+using core as c;                     给模块起别名，作用范围同 C++（块内有效）
+```
+
+`#define 名字=生成函数(参数…)` 定义的是**模块里的一个对象**，不是文本宏：
+生成函数（`addColor` / `addWindow` / `addObject` …）决定它是什么。`color[0]`、`window[1]`
+那套编号只属于谱面自己，库里不写 `index`。
+
+被 `#include` 的文件只允许 `#module` / `#include` / `#define` / `using`，写谱面语句会报错。
 
 ## 旧示例
 
