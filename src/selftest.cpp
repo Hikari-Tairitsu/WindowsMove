@@ -2524,7 +2524,10 @@ int RunSelfTest() {
             bool sameTopo = true;
             bool bakedKeys = false;
             if (star != nullptr) {
-                bakedKeys = star->track.size() > 8;
+                // A star's points move linearly with `inner`, so the simplifying
+                // pass may leave two keys where the baker wrote three hundred.
+                // What matters is that a track exists and both modes agree.
+                bakedKeys = star->track.size() >= 2;
                 for (const wmove::ShapeKey& k : star->track) {
                     if (k.topology != star->track.front().topology) {
                         sameTopo = false;
@@ -2593,8 +2596,8 @@ int RunSelfTest() {
                 printf("[FAIL] shape track: SampleObject did not report the moving parameter\n");
                 ++failures;
             } else if (!bakedKeys || !sameTopo) {
-                printf("[FAIL] shape track: v12 baked %s keys (topology stable=%d)\n",
-                       star == nullptr ? "no" : "some", sameTopo ? 1 : 0);
+                printf("[FAIL] shape track: v12 baked %zu keys (topology stable=%d)\n",
+                       star == nullptr ? 0 : star->track.size(), sameTopo ? 1 : 0);
                 ++failures;
             } else if (!steps) {
                 printf("[FAIL] shape track: a whole-number parameter did not step\n");
@@ -2608,6 +2611,202 @@ int RunSelfTest() {
             } else {
                 printf("[OK] shape track: %zu keys baked, outline %s, %.5f apart, roundtrip\n",
                        star->track.size(), steps ? "steps" : "slides", worstPath);
+            }
+        }
+    }
+
+    // v13: two outlines blended into each other. The morph is a generated shape
+    // with one parameter (`blend`), so it rides the v12 track unchanged: `align`
+    // is linear in it and bakes down to the two ends, `field` is not and bakes
+    // dense. Both must still draw what program mode draws.
+    {
+        const wchar_t* blendChart =
+            L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
+            L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
+            L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"
+            L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
+            L"createShape(index: 1, type: ngon, sides: 7)\n"
+            L"createShape(index: 2, type: morph, from: 0, to: 1)\n"
+            L"createShape(index: 3, type: path, path: \"M0.5,0 L1,0.5 L0.5,1 L0,0.5 Z "
+            L"M0.5,0.3 L0.7,0.5 L0.5,0.7 L0.3,0.5 Z\")\n"
+            L"createShape(index: 4, type: morph, from: 3, to: 1)\n"
+            L"createShape(index: 5, type: morph, from: 0, to: 1, blend: 1)\n"
+            L"createObject(index: 0, size: (width: 0.3, height: 0.3), position: (x: 0.1, y: 0.1), "
+            L"fill: (type: color, color: 0), shape: 2)\n"
+            L"createObject(index: 1, size: (width: 0.3, height: 0.3), position: (x: 0.1, y: 0.1), "
+            L"fill: (type: color, color: 0), shape: 0)\n"
+            L"createObject(index: 2, size: (width: 0.3, height: 0.3), position: (x: 0.1, y: 0.1), "
+            L"fill: (type: color, color: 0), shape: 1)\n"
+            L"createObject(index: 3, size: (width: 0.3, height: 0.3), position: (x: 0.6, y: 0.1), "
+            L"fill: (type: color, color: 0), shape: 4)\n"
+            L"createObject(index: 4, size: (width: 0.3, height: 0.3), position: (x: 0.1, y: 0.1), "
+            L"fill: (type: color, color: 0), shape: 5)\n"
+            L"bindWindow(index: 0, target: self)\n"
+            L"animateParameter(0, 1000, object: obj(0), parameter: object.shape.blend, "
+            L"value: (0, 1))\n"
+            L"animateParameter(0, 1000, object: obj(3), parameter: object.shape.blend, "
+            L"value: (0, 1))\n";
+        wmove::Chart blend;
+        std::wstring err;
+        if (!wmove::ParseChartText(blendChart, blend, err)) {
+            printf("[FAIL] shape blend: ");
+            WriteStdout(err);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ChartSource program(&blend);
+            const wmove::CompiledChart cc = wmove::CompileChart(blend);
+            const wmove::TableSource table(&cc);
+
+            const auto outlineOf = [](const std::vector<wmove::DrawnObject>& list, int index,
+                                      std::vector<wmove::platform::PathOp>& out) {
+                for (const wmove::DrawnObject& o : list) {
+                    if (o.index == index) {
+                        out = o.shapePath;
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const auto apart = [](const std::vector<wmove::platform::PathOp>& a,
+                                  const std::vector<wmove::platform::PathOp>& b) {
+                if (a.size() != b.size()) {
+                    return 1e9;
+                }
+                double worst = 0.0;
+                for (size_t i = 0; i < a.size(); ++i) {
+                    if (a[i].cmd != b[i].cmd) {
+                        return 1e9;
+                    }
+                    for (int k = 0; k < 3; ++k) {
+                        worst = std::fmax(worst, std::fabs(a[i].p[k].x - b[i].p[k].x));
+                        worst = std::fmax(worst, std::fabs(a[i].p[k].y - b[i].p[k].y));
+                    }
+                }
+                return worst;
+            };
+
+            std::vector<wmove::platform::PathOp> atZero;
+            std::vector<wmove::platform::PathOp> atRest;
+            std::vector<wmove::platform::PathOp> plainFrom;
+            std::vector<wmove::platform::PathOp> plainTo;
+            const auto list0 = program.ObjectsAt(0.0, 0);
+            // `blend` 0 and 1 are the written outlines themselves, not a point on
+            // a resampled curve -- that is what makes the rest state exact.
+            const bool endpoints =
+                outlineOf(list0, 0, atZero) && outlineOf(list0, 1, plainFrom) &&
+                outlineOf(list0, 4, atRest) && outlineOf(list0, 2, plainTo) &&
+                apart(atZero, plainFrom) < 1e-9 && apart(atRest, plainTo) < 1e-9;
+
+            // align keeps one vertex per point of the pair, so the count is fixed
+            // between the ends; that is what lets two keys describe it.
+            bool steady = true;
+            size_t count = 0;
+            for (double t = 100.0; t < 900.0; t += 100.0) {
+                std::vector<wmove::platform::PathOp> mid;
+                if (!outlineOf(program.ObjectsAt(t, 0), 0, mid)) {
+                    steady = false;
+                    break;
+                }
+                if (count == 0) {
+                    count = mid.size();
+                } else if (mid.size() != count) {
+                    steady = false;
+                }
+            }
+
+            double worstAlign = 0.0;
+            double worstField = 0.0;
+            bool modesOk = true;
+            size_t fieldCounts = 0;
+            size_t firstFieldCount = 0;
+            for (double t = 0.0; t <= blend.durationMs; t += 7.0) {
+                const auto a = program.ObjectsAt(t, 0);
+                const auto b = table.ObjectsAt(t, 0);
+                std::vector<wmove::platform::PathOp> pa0;
+                std::vector<wmove::platform::PathOp> pb0;
+                std::vector<wmove::platform::PathOp> pa3;
+                std::vector<wmove::platform::PathOp> pb3;
+                if (!outlineOf(a, 0, pa0) || !outlineOf(b, 0, pb0) ||
+                    !outlineOf(a, 3, pa3) || !outlineOf(b, 3, pb3)) {
+                    modesOk = false;
+                    break;
+                }
+                worstAlign = std::fmax(worstAlign, apart(pa0, pb0));
+                worstField = std::fmax(worstField, apart(pa3, pb3));
+                if (firstFieldCount == 0) {
+                    firstFieldCount = pa3.size();
+                } else if (pa3.size() != firstFieldCount) {
+                    ++fieldCounts;
+                }
+            }
+
+            // The shape is the parameter, so a `type:` that contradicts itself is
+            // a written mistake, not something to paper over.
+            const auto rejects = [](const wchar_t* text, const wchar_t* what) {
+                wmove::Chart bad;
+                std::wstring reason;
+                if (wmove::ParseChartText(text, bad, reason)) {
+                    printf("[FAIL] shape blend: accepted %ls\n", what);
+                    return false;
+                }
+                return true;
+            };
+            const wchar_t* head =
+                L"Units:ms\nDuration:800\nCoordUnits:percent\n"
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
+                L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"
+                L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
+                L"createShape(index: 1, type: ngon, sides: 7)\n"
+                L"createObject(index: 0, size: (width: 0.3, height: 0.3), position: (x: 0.1, y: 0.1), "
+                L"fill: (type: color, color: 0), shape: 0)\n";
+            const std::wstring wrongRange = std::wstring(head) +
+                L"createShape(index: 2, type: morph, from: 0, to: 1)\n"
+                L"createObject(index: 1, size: (width: 0.3, height: 0.3), position: (x: 0.6, y: 0.1), "
+                L"fill: (type: color, color: 0), shape: 2)\n"
+                L"animateParameter(0, 500, object: obj(1), parameter: object.shape.blend, "
+                L"value: (0, 1.4))\n";
+            const std::wstring twoTypes = std::wstring(head) +
+                L"createShape(index: 2, type: morph, from: 0, to: 1)\n"
+                L"createObject(index: 1, size: (width: 0.3, height: 0.3), position: (x: 0.6, y: 0.1), "
+                L"fill: (type: color, color: 0), shape: 2)\n"
+                L"animateParameter(0, 400, object: obj(1), parameter: object.shape.blend, "
+                L"value: (0, 1), type: align)\n"
+                L"animateParameter(400, 400, object: obj(1), parameter: object.shape.blend, "
+                L"value: (1, 0), type: field)\n";
+            const std::wstring typeOnPlain = std::wstring(head) +
+                L"animateParameter(0, 400, object: obj(0), parameter: object.shape.inner, "
+                L"value: (0.42, 0.1), type: field)\n";
+            const std::wstring sameEnds = std::wstring(head) +
+                L"createShape(index: 2, type: morph, from: 0, to: 0)\n";
+            const bool negatives = rejects(wrongRange.c_str(), L"blend out of range") &&
+                                   rejects(twoTypes.c_str(), L"two types on one morph") &&
+                                   rejects(typeOnPlain.c_str(), L"type: on a plain parameter") &&
+                                   rejects(sameEnds.c_str(), L"a morph onto itself");
+
+            if (!endpoints) {
+                printf("[FAIL] shape blend: blend 0 / 1 did not land on the written outlines "
+                       "(sizes %zu/%zu/%zu/%zu, apart %.6f / %.6f)\n",
+                       atZero.size(), plainFrom.size(), atRest.size(), plainTo.size(),
+                       apart(atZero, plainFrom), apart(atRest, plainTo));
+                ++failures;
+            } else if (!steady) {
+                printf("[FAIL] shape blend: align changed its vertex count mid-blend\n");
+                ++failures;
+            } else if (!modesOk || worstAlign > 1e-4 || worstField > 2e-3) {
+                printf("[FAIL] shape blend: program vs table drifted (align %.5f, field %.5f)\n",
+                       worstAlign, worstField);
+                ++failures;
+            } else if (fieldCounts == 0) {
+                printf("[FAIL] shape blend: the field morph never changed topology\n");
+                ++failures;
+            } else if (!negatives) {
+                ++failures;
+            } else {
+                printf("[OK] shape blend: align %zu points x %zu keys, field steps %zu times, "
+                       "%.5f / %.5f apart, %zu negatives refused\n",
+                       count, cc.FindShape(2)->track.size(), fieldCounts, worstAlign, worstField,
+                       static_cast<size_t>(4));
             }
         }
     }

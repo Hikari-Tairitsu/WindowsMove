@@ -30,6 +30,7 @@ cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /I"%~dp0src" ^
    "%~dp0src\\preproc.cpp" "%~dp0src\\chart.cpp" "%~dp0src\\compiled.cpp" "%~dp0src\\player.cpp" ^
    "%~dp0src\\framesource.cpp" ^
    "%~dp0src\\shapepath.cpp" "%~dp0src\\shapegen.cpp" "%~dp0src\\shapegen_gallery.cpp" ^
+   "%~dp0src\\shapemorph.cpp" ^
    /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib gdiplus.lib comctl32.lib comdlg32.lib shell32.lib winmm.lib dwmapi.lib
 
 if errorlevel 1 (

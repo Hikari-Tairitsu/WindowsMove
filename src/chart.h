@@ -2,12 +2,14 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "platform/canvas.h"
 #include "platform/types.h"
+#include "shapemorph.h"
 
 namespace wmove {
 
@@ -413,6 +415,25 @@ enum class TextDirection : int {
 // stretches the outline together with the box. The first subpath is the fill,
 // every extra `Move` opens a hole. `polygon` and the parametric generators all
 // compile down to this, so the painter only ever sees one representation.
+// createShape(index: N, type: morph, from: A, to: B) — a shape that is the blend
+// of two others (v13). It draws A at rest and can be slid towards B with
+// `animateParameter(..., parameter: object.shape.blend, value: (0, 1))`, whose
+// optional `type: align | field` picks the algorithm. The two outlines are copied
+// in here, so a morph is as self-contained as any other shape: nothing has to be
+// looked up while a frame is being painted.
+struct ShapeMorph {
+    bool     on = false;
+    int      from = -1;
+    int      to = -1;
+    shapemorph::Method method = shapemorph::Method::Auto;
+    std::vector<platform::PathOp> a;
+    std::vector<platform::PathOp> b;
+    // Field mode solves two distance fields per frame; this keeps the solved
+    // pair so playback and the compiler pay for it once. Mutable because asking
+    // a shape for its outline at a time does not change what the shape is.
+    mutable std::shared_ptr<shapemorph::FieldCache> cache;
+};
+
 struct ChartShape {
     int              index = 0;
     size_t           line = 0;
@@ -423,8 +444,10 @@ struct ChartShape {
     // A parametric generator keeps its name and the parameters as written, so
     // `ShapeOutlineAt` can rebuild the same curve at another parameter value.
     // Both are empty for a literal outline (`path:` / `points:`).
+    // A morph is a generator too (`morph`), with one parameter: `blend`.
     std::wstring                 generator;
     std::vector<std::pair<std::wstring, std::wstring>> genParams;
+    ShapeMorph                   morph;
 };
 
 // createObject(index: N,
@@ -574,6 +597,7 @@ struct Chart {
     const ChartWindow* WindowAt(int index) const;   // nullptr when undeclared
     const ChartColor* FindColor(int index) const;     // nullptr when undeclared
     const ChartShape* FindShape(int index) const;     // nullptr when undeclared
+    ChartShape*       FindShape(int index);           // ditto, for parse-time edits
     const ChartObject* FindObject(int index) const;   // nullptr when undeclared
     const WindowBinding* FindBinding(int index) const;   // nullptr when unbound
     // Every window index the chart can touch, sorted: declarations, bindings and

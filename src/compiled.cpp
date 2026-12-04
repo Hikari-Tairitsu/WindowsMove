@@ -79,14 +79,20 @@ bool OutlineAtTime(const Chart& chart, const ChartShape& shape, int objectIndex,
     const ObjectGeometry g = SampleObject(chart, t, objectIndex);
     live = !g.genParams.empty();
     std::wstring why;
-    if (!live) {
-        out = shape.path;
-    } else if (!ShapeOutlineAt(shape, g.genParams, out, why)) {
+    // Always ask the shape, not just when a parameter is moving: a morph with a
+    // written `blend:` sits somewhere between its two outlines at rest, and
+    // `shape.path` (the from side) would be the wrong answer for it.
+    if (!ShapeOutlineAt(shape, g.genParams, out, why)) {
         return false;
     }
     topology = OutlineTopology(out);
     return true;
 }
+
+void SimplifyTrack(std::vector<ShapeKey>& track, double tol);
+double KeyDeviation(const ShapeKey& a, const ShapeKey& b, const ShapeKey& mid);
+void RefineTrack(const Chart& chart, const ChartShape& shape, int objectIndex,
+                 std::vector<ShapeKey>& track);
 
 // Runs the generator once per step and keeps the frames that actually differ, so
 // a constant stretch costs one key and a morph costs one key per step. Whenever
@@ -118,11 +124,14 @@ void BakeShapeTrack(const Chart& chart, const ChartShape& shape, int objectIndex
 
     std::vector<platform::PathOp> ops;
     std::vector<platform::PathOp> mid;
+    std::vector<platform::PathOp> early;
     bool live = false;
     bool midLive = false;
+    bool earlyLive = false;
     bool prevLive = false;
     uint64_t topology = 0;
     uint64_t midTopology = 0;
+    uint64_t earlyTopology = 0;
     uint64_t prevTopology = 0;
     double prevT = 0.0;
     bool havePrev = false;
@@ -148,6 +157,17 @@ void BakeShapeTrack(const Chart& chart, const ChartShape& shape, int objectIndex
                 }
             }
             if (OutlineAtTime(chart, shape, objectIndex, hi, mid, midLive, midTopology)) {
+                // The table cannot interpolate across a cut, it holds the last
+                // key instead. Pin one key just before the jump so that the hold
+                // is a fraction of a millisecond, not a whole sampling step --
+                // otherwise the outline freezes visibly before every topology
+                // change (a hole closing, a loop merging).
+                const double before = (hi - 0.5 > prevT) ? hi - 0.5 : prevT;
+                if (before < hi &&
+                    OutlineAtTime(chart, shape, objectIndex, before, early, earlyLive,
+                                  earlyTopology)) {
+                    push(before, early, earlyTopology, false);
+                }
                 push(hi, mid, midTopology, true);
             }
         }
@@ -162,6 +182,147 @@ void BakeShapeTrack(const Chart& chart, const ChartShape& shape, int objectIndex
             push(durationMs, ops, topology, false);
         }
     }
+    // A linear blend needs two keys; a swept parameter keeps only the keys its
+    // own curvature needs. Either way the player still sees the same curve.
+    RefineTrack(chart, shape, objectIndex, track);
+    SimplifyTrack(track, 3e-4);
+}
+
+// Inserts the frames a coarse step missed. The field method draws its contour on
+// a grid, so its output is only piecewise smooth in the blend: a corner can pop
+// from one cell diagonal to the other between two steps, and the frame in
+// between then sits well off the line the player would draw. Checking every
+// midpoint and splitting where it is off costs a few extra keys, and keeps the
+// table honest about what program mode would show.
+void RefineTrack(const Chart& chart, const ChartShape& shape, int objectIndex,
+                 std::vector<ShapeKey>& track) {
+    constexpr double kTol = 5e-4;
+    constexpr int kDepth = 4;
+    std::vector<platform::PathOp> midOps;
+    bool midLive = false;
+    uint64_t midTopology = 0;
+    for (int depth = 0; depth < kDepth; ++depth) {
+        bool inserted = false;
+        std::vector<ShapeKey> out;
+        out.reserve(track.size() * 2);
+        out.push_back(track.front());
+        for (size_t i = 0; i + 1 < track.size(); ++i) {
+            const ShapeKey& a = track[i];
+            const ShapeKey& b = track[i + 1];
+            if (!b.hardCut && a.ops.size() == b.ops.size() && a.topology == b.topology) {
+                const double m = 0.5 * (a.timeMs + b.timeMs);
+                if (m > a.timeMs && m < b.timeMs &&
+                    OutlineAtTime(chart, shape, objectIndex, m, midOps, midLive, midTopology) &&
+                    midTopology == a.topology && midOps.size() == a.ops.size()) {
+                    ShapeKey key;
+                    key.timeMs = m;
+                    key.topology = midTopology;
+                    key.hardCut = false;
+                    key.ops = midOps;
+                    if (KeyDeviation(a, b, key) > kTol) {
+                        out.push_back(std::move(key));
+                        inserted = true;
+                    }
+                }
+            }
+            out.push_back(b);
+        }
+        track = std::move(out);
+        if (!inserted) {
+            break;
+        }
+    }
+}
+
+// How far one key sits from the line between two others, in box space. The
+// player interpolates between neighbours, so a key that lies on that line adds
+// nothing but bytes -- and a `morph` is linear in its blend, so most of its keys
+// do lie exactly on it.
+double KeyDeviation(const ShapeKey& a, const ShapeKey& b, const ShapeKey& mid) {
+    if (a.ops.size() != b.ops.size() || a.ops.size() != mid.ops.size()) {
+        return 1e9;
+    }
+    const double span = b.timeMs - a.timeMs;
+    if (span <= 0.0) {
+        return 1e9;
+    }
+    const double f = (mid.timeMs - a.timeMs) / span;
+    double worst = 0.0;
+    for (size_t i = 0; i < a.ops.size(); ++i) {
+        if (a.ops[i].cmd != b.ops[i].cmd || a.ops[i].cmd != mid.ops[i].cmd) {
+            return 1e9;
+        }
+        for (int k = 0; k < 3; ++k) {
+            const double x = a.ops[i].p[k].x + (b.ops[i].p[k].x - a.ops[i].p[k].x) * f;
+            const double y = a.ops[i].p[k].y + (b.ops[i].p[k].y - a.ops[i].p[k].y) * f;
+            const double dx = mid.ops[i].p[k].x - x;
+            const double dy = mid.ops[i].p[k].y - y;
+            worst = std::max(worst, std::sqrt(dx * dx + dy * dy));
+        }
+    }
+    return worst;
+}
+
+// Drops the keys a straight line already covers. A cut and the key right before
+// it are kept: together they are the "hold, then jump" pair.
+void SimplifyTrack(std::vector<ShapeKey>& track, double tol) {
+    if (track.size() < 3) {
+        return;
+    }
+    std::vector<char> keep(track.size(), 0);
+    keep.front() = 1;
+    keep.back() = 1;
+
+    const auto simplify = [&track, &keep, tol](size_t first, size_t last) {
+        if (last <= first + 1) {
+            return;
+        }
+        std::vector<std::pair<size_t, size_t>> stack;
+        stack.push_back({first, last});
+        while (!stack.empty()) {
+            const std::pair<size_t, size_t> span = stack.back();
+            stack.pop_back();
+            if (span.second <= span.first + 1) {
+                continue;
+            }
+            double worst = 0.0;
+            size_t at = 0;
+            for (size_t m = span.first + 1; m < span.second; ++m) {
+                const double dev = KeyDeviation(track[span.first], track[span.second], track[m]);
+                if (dev > worst) {
+                    worst = dev;
+                    at = m;
+                }
+            }
+            if (at == 0 || worst <= tol) {
+                continue;
+            }
+            keep[at] = 1;
+            stack.push_back({span.first, at});
+            stack.push_back({at, span.second});
+        }
+    };
+
+    // Never smooth across a cut: the hold before it is part of the picture.
+    size_t begin = 0;
+    for (size_t i = 1; i < track.size(); ++i) {
+        if (track[i].hardCut) {
+            keep[i] = 1;
+            keep[i - 1] = 1;
+            simplify(begin, i - 1);
+            begin = i;
+        }
+    }
+    simplify(begin, track.size() - 1);
+
+    std::vector<ShapeKey> kept;
+    kept.reserve(track.size());
+    for (size_t i = 0; i < track.size(); ++i) {
+        if (keep[i] != 0) {
+            kept.push_back(std::move(track[i]));
+        }
+    }
+    track = std::move(kept);
 }
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
@@ -332,7 +493,16 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         if (owner < 0) {
             continue;
         }
-        BakeShapeTrack(chart, s, owner, out.stepMs, out.durationMs, out.shapes[i].track);
+        // The field method solves a distance field twice per sample, so it is the
+        // expensive one; sampling it coarser is safe because the refine pass
+        // puts the frames back wherever the coarse grid missed the curve.
+        double step = out.stepMs;
+        if (s.morph.on &&
+            shapemorph::Resolve(s.morph.a, s.morph.b, s.morph.method) ==
+                shapemorph::Method::Field) {
+            step = std::max(step, 16.0);
+        }
+        BakeShapeTrack(chart, s, owner, step, out.durationMs, out.shapes[i].track);
     }
 
     const std::vector<int> needed = chart.NeededWindows();

@@ -2498,3 +2498,99 @@ ARAP 也不例外——它需要 A、B 共用同一套三角网格，所以照�
   必须配 RDP 简化（约 30 行）到 60 op 并把键距放到 16 ms，才降到几百 KB。
 结论：先做 #1；#2 跳过；#3 只在需要「转动/关节」时才加；#4 留给完全不同
 形状或带孔的兜底，并且要先解决体积。
+
+================================================================================
+十七、v13：形状互变（morph）（2026-12-05）
+================================================================================
+
+【起因】用户拍板
+「形状变换仍然用 animateParameter 进行，可选 type，即变换方式，先加 1，4，
+默认优先使用优先级高的」。也就是上面那节评估里的 #1（重采样+对齐+顶点插值）
+和 #4（SDF + marching squares）都要，默认用 #1，#1 用不了时才用 #4。
+
+【语法（已实现）】
+createShape(index: N, type: morph, from: A, to: B [, blend: 0])
+animateParameter(t1, t2, object: obj(N), parameter: object.shape.blend,
+                 value: (0, 1) [, type: align | field])
+- from / to 是形状编号，必须已经声明（写在 morph 前面），必须是能落成路径
+  轮廓的形状（path / points / 生成函数）；rect / round 这种基本形状不行。
+- blend 0 = from、1 = to，两端直接返回谱面写的那个轮廓（不是重采样近似），
+  所以静止态与动画首尾零偏差。createShape 里写 blend: 0.5 就是静止在半途。
+- type 可省略：省略 = auto，能 align 就 align，不能就退 field。写死则校验。
+- type 只能出现在 morph 的 blend 上；同一形状两段动画写了不同 type 报错；
+  blend 越界、from == to 都报错。
+
+【新增文件】
+- src\shapemorph.h / .cpp（约 640 行）：
+  Method{Auto,Align,Field}、ParseMethod（align/linear/vertex/pair、
+  field/sdf/distance/blob）、MethodName、Alignable、Resolve、Build(…, FieldCache*)。
+  align 一路：Flatten → 每子路径一条闭合多边形 → 按 |面积| 配对 →
+  Resample 到 96 点（尖角钉成锚点，非角按弧长分点）→ 绕向归一 →
+  BestShift（O(N²) 求循环位移，只求位移不做旋转，保证 blend=1 精确等于 B）→
+  逐点 lerp → EmitPolygon。
+  field 一路：96→128 网格（kGrid=128，pad 0.04）→ PolySdf 精确点到多边形边距离
+  + 偶数-奇数判内外 → 按 t 混合 → TraceLoops（marching squares，2/4 交点分情况，
+  中心值解鞍点）→ 每环 Chaikin×2 → RayStart 定起点 → ResampleFrom 48 点
+  （固定点数，避免逐帧 op 数抖动）→ 按 |面积| 降序排环（外形在前、洞在后）。
+
+【关键修补（都是踩出来的，别再踩回去）】
+1. CanonicalStart（取最右顶点）必须扔掉。相邻两帧的「最右顶点」会从角落
+   跳到另一个角落，点序整体转一位，逐点插值就会整圈乱转：align 路径一直是
+   0.00000，field 路径当时 0.0804。改用 RayStart：从形心沿 +x 射线与轮廓
+   的交点起算弧长，这个点随形状连续移动。
+2. 别再栅格化 + 距离变换。像素距离场是分段常数的，轮廓落在阶梯上，混合量
+   变一点点就整格跳一次，相邻帧差一格（0.0087 量级）。改成 PolySdf 直接算
+   到多边形边的精确距离，这一项直接掉到 0.0005。
+3. 轨迹要能补帧。field 的轮廓在网格上是分段光滑的，粗步长（16 ms）之间可能
+   差 0.004，所以 BakeShapeTrack 之后加 RefineTrack：逐区间取中点、超过 5e-4
+   就插进去，最多四层。加了它就敢把 field 步长放到 16 ms（体积和时间都省）。
+4. 每个 cut 之前补一个 hi-0.5 ms 的关键帧。table 档跨 cut 是「保持上一帧再
+   跳」，若上一帧在 16 ms 之前，形状会明显先冻住；补一帧后保持期只有半毫秒。
+5. 场方法要缓存距离场。FieldCache 挂在 ShapeMorph 上（shared_ptr），按
+   a/b 的 op 数 + 网格参数认领：4 秒 demo 的 --diff 从 34 s 降到 6 s，
+   --compile 从 21 s 降到 3 s。
+
+【改了什么（其他文件）】
+- build.bat：源文件列表加 src\shapemorph.cpp。
+- chart.h：引入 shapemorph.h；struct ShapeMorph{on, from, to, method, a, b,
+  mutable cache}；ChartShape::morph；Chart::FindShape 非 const 重载。
+- chart.cpp：ShapeOutlineAt 的 morph 分支放在最前（先读 createShape 写的
+  blend，再让动画覆盖）；ParseShapeArgs 加 from/to/blend 三个独立槽 + morph
+  分支；ResolveMorph（查 from/to、复制两份轮廓、建缓存）；三处调用点接入；
+  animateParameter 支持 type|method 与 object.shape.blend；程序档画对象时
+  「有生成函数就重建轮廓」——原来只在有动画参数时才重建，会把写死的
+  blend 当成 0。
+- compiled.cpp：OutlineAtTime 一律调 ShapeOutlineAt（同上理由）；KeyDeviation、
+  SimplifyTrack、RefineTrack、cut 前补帧、field 步长 16 ms。
+- selftest.cpp：shape track 断言放宽（简化后星形 inner 只剩 2 键）；
+  新增 shape blend 用例：align 端点严格等于 A/B、align 点数恒定、field 会
+  换拓扑、两档轮廓 0.00000 / 0.00056、四条负例（越界 / 两种 type /
+  给普通参数写 type / from == to）。
+
+【实测数字】
+- --selftest：0 failure；shape blend: align 97 点 × 4 键，field 换 142 次拓扑，
+  0.00000 / 0.00056 分开。
+- charts\demo\shape-blend.wmc（4 s，三个 morph）：--check 通过，--diff
+  0.0006 通过；编译 3.1 s，.wmb 631 KB，其中 align 两段各 ~22 KB、
+  field 一段 407 KB（102 键，7 个 cut）。
+- 全谱面回归：hello / modules / shape-morph / shapes-any / object-grouped
+  全部 --check 与 --diff 通过（最大 outline 0.0002）。
+
+【已知取舍（写进 SYNTAX.md 了）】
+- field 抹圆尖角：尖角处距离场不可导，网格 + Chaikin 只能近似，星形尖端
+  差 ~0.0005。要尖角就别用 field。
+- field 每个环固定 48 点、体积大一个量级；align 两键。
+- field 的 blend 越接近 1，尖端形成越快，靠 RefineTrack 补帧；再密就上
+  4 ms 步长，代价是体积翻倍。
+- morph 的形状只能被一个对象引用这条 v12 约束，morph 沿用（改 blend 会连累
+  别的对象）。
+
+【下一步（如果继续）】
+- program 档动画结束会回到谱面写的值（v12 语义），morph 也一样：想停在终点
+  就把 blend 写在 createShape 上，或让 Duration 与动画对齐。
+- #3 ARAP 仍未做：只有需要「转动 / 关节」的动作才值得加，前提是先有 #1 的
+  对应（已经有了，BuildAlign 就是）。
+- 截图：grab4.ps1 这次抓到的三张是同一位图（md5 一样），说明 stage 的首帧
+  被 PrintWindow 缓存了，窗口被挡时不会再收到 WM_PAINT。要抓中间帧得先把
+  stage 窗口提到前台再抓，或者给播放器加一个 --seek=<ms> 之类的开关。
+- SYNTAX.pdf 仍是 add* 时代的旧版，没跟着改。

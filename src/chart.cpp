@@ -1530,6 +1530,15 @@ const ChartShape* Chart::FindShape(int index) const {
     return nullptr;
 }
 
+ChartShape* Chart::FindShape(int index) {
+    for (ChartShape& s : shapes) {
+        if (s.index == index) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
 size_t Chart::MoveCount() const {
     size_t n = 0;
     for (const Clock& c : clocks) {
@@ -1826,6 +1835,29 @@ std::wstring GeneratorParamText(const std::wstring& written, double value) {
 bool ShapeOutlineAt(const ChartShape& shape,
                     const std::vector<std::pair<std::wstring, double>>& params,
                     std::vector<platform::PathOp>& out, std::wstring& why) {
+    if (shape.morph.on) {
+        // `blend` is the one parameter of a morph. Written in createShape it sets
+        // where the shape sits at rest; the animation overrides it while it runs.
+        double blend = 0.0;
+        for (const auto& written : shape.genParams) {
+            if (written.first == L"blend") {
+                ParseNumber(written.second, blend);
+                break;
+            }
+        }
+        for (const auto& live : params) {
+            if (live.first == L"blend") {
+                blend = live.second;
+                break;
+            }
+        }
+        if (shape.morph.a.empty() || shape.morph.b.empty()) {
+            out = shape.path;
+            return true;
+        }
+        return shapemorph::Build(shape.morph.a, shape.morph.b, blend, shape.morph.method, out,
+                                 why, shape.morph.cache.get());
+    }
     if (shape.generator.empty()) {
         out = shape.path;   // path: / points: is already the answer
         return true;
@@ -1869,6 +1901,9 @@ bool ShapeOutlineAt(const ChartShape& shape,
 // materialised on first mention, and by a one-off inline `shape: (...)` group.
 bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
                     ChartShape& shape, bool& hasIndex, std::wstring& why);
+
+// Resolves the two shape numbers of a `type: morph` shape (see below).
+bool ResolveMorph(Chart& chart, ChartShape& shape, size_t line, std::wstring& error);
 
 bool ParseHexRgb(const std::wstring& text, uint8_t& r, uint8_t& g, uint8_t& b) {
     std::wstring t = UnquoteText(text);
@@ -2642,6 +2677,9 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                     next = std::max(next, existing.index + 1);
                 }
                 inlineShape.index = next;
+                if (!ResolveMorph(chart, inlineShape, call.line, error)) {
+                    return false;
+                }
                 obj.shapeKind = ObjectShapeKind::Path;
                 obj.shapeIndex = next;
                 obj.hasShapeRadius = false;
@@ -3254,6 +3292,13 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
     std::wstring pathText;
     std::wstring pointsText;
     std::vector<std::pair<std::wstring, std::wstring>> params;
+    // type: morph -- two shape numbers and an optional starting blend.
+    std::wstring morphFrom;
+    std::wstring morphTo;
+    std::wstring morphBlend;
+    bool hasMorphFrom = false;
+    bool hasMorphTo = false;
+    bool hasMorphBlend = false;
 
     for (const std::wstring& arg : args) {
         std::wstring name, value;
@@ -3298,6 +3343,31 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
         } else if (key == L"points" || key == L"vertices") {
             pointsText = value;
             hasPoints = true;
+        } else if (key == L"from" || key == L"to" || key == L"blend") {
+            // Kept apart from the generator parameters: these three only mean
+            // something to `type: morph`.
+            if (key == L"from") {
+                if (hasMorphFrom) {
+                    why = L"createShape 的 from 只能写一次";
+                    return false;
+                }
+                morphFrom = value;
+                hasMorphFrom = true;
+            } else if (key == L"to") {
+                if (hasMorphTo) {
+                    why = L"createShape 的 to 只能写一次";
+                    return false;
+                }
+                morphTo = value;
+                hasMorphTo = true;
+            } else {
+                if (hasMorphBlend) {
+                    why = L"createShape 的 blend 只能写一次";
+                    return false;
+                }
+                morphBlend = value;
+                hasMorphBlend = true;
+            }
         } else {
             params.push_back({key, value});
         }
@@ -3318,6 +3388,60 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
             hasPoints = false;
         }
     }
+    // type: morph — a shape that is a blend of two others. The outlines are
+    // resolved by the caller (ResolveMorph), because only it has the chart.
+    const std::wstring typeKey = Lower(typeText);
+    if (typeKey == L"morph" || typeKey == L"blend" || typeKey == L"mix") {
+        if (hasPath || hasPoints) {
+            why = L"type: morph 不接受 path / points，它读的是 from / to 两个形状";
+            return false;
+        }
+        if (!params.empty()) {
+            why = L"createShape 不支持参数 “" + params.front().first + L"”";
+            return false;
+        }
+        if (!hasMorphFrom || !hasMorphTo) {
+            why = L"type: morph 要写 from: N, to: M（两个形状编号）";
+            return false;
+        }
+        int fromIndex = 0;
+        int toIndex = 0;
+        if (!ParseInteger(UnquoteText(morphFrom), fromIndex) || fromIndex < 0 || fromIndex > 65535) {
+            why = L"morph 的 from 要是形状编号（0 到 65535）";
+            return false;
+        }
+        if (!ParseInteger(UnquoteText(morphTo), toIndex) || toIndex < 0 || toIndex > 65535) {
+            why = L"morph 的 to 要是形状编号（0 到 65535）";
+            return false;
+        }
+        if (fromIndex == toIndex) {
+            why = L"morph 的 from 和 to 是同一个形状，没有可变的余地";
+            return false;
+        }
+        shape.morph.on = true;
+        shape.morph.from = fromIndex;
+        shape.morph.to = toIndex;
+        if (hasMorphBlend) {
+            double start = 0.0;
+            if (!ParseNumber(UnquoteText(morphBlend), start)) {
+                why = L"morph 的 blend 不是数字";
+                return false;
+            }
+            if (start < 0.0 || start > 1.0) {
+                why = L"morph 的 blend 要在 0 到 1 之间（0 = from，1 = to）";
+                return false;
+            }
+            shape.genParams.push_back({L"blend", morphBlend});
+        }
+        shape.generator = L"morph";
+        shape.kind = ObjectShapeKind::Path;
+        return true;
+    }
+    if (hasMorphFrom || hasMorphTo || hasMorphBlend) {
+        why = L"from / to / blend 只用于 type: morph";
+        return false;
+    }
+
     if (basic) {
         if (hasPath || hasPoints) {
             why = L"type: " + typeText + L" 不需要 path 或 points，改成 type: polygon 或 type: path";
@@ -3331,6 +3455,38 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
     }
     return BuildShapeOutline(typeText, pathText, hasPath, pointsText, hasPoints, params,
                              shape.kind, shape, why);
+}
+
+// Fills in a `type: morph` shape: the two outlines are copied in, so the shape
+// can be drawn without asking the chart anything, and `path` mirrors the from
+// side, which is what it looks like at rest.
+bool ResolveMorph(Chart& chart, ChartShape& shape, size_t line, std::wstring& error) {
+    if (!shape.morph.on) {
+        return true;
+    }
+    const ChartShape* from = chart.FindShape(shape.morph.from);
+    const ChartShape* to = chart.FindShape(shape.morph.to);
+    if (from == nullptr) {
+        error = AtLine(line, L"morph 的 from: " + std::to_wstring(shape.morph.from) +
+                                 L" 还没有用 createShape 声明（它要写在 morph 前面）");
+        return false;
+    }
+    if (to == nullptr) {
+        error = AtLine(line, L"morph 的 to: " + std::to_wstring(shape.morph.to) +
+                                 L" 还没有用 createShape 声明（它要写在 morph 前面）");
+        return false;
+    }
+    if (from->path.empty() || to->path.empty()) {
+        error = AtLine(line, L"morph 的 from / to 是空形状，没有可插值的轮廓");
+        return false;
+    }
+    shape.morph.a = from->path;
+    shape.morph.b = to->path;
+    shape.path = shape.morph.a;
+    if (!shape.morph.cache) {
+        shape.morph.cache = std::make_shared<shapemorph::FieldCache>();
+    }
+    return true;
 }
 
 // A shape reference is the chart's own number or a module object. The first
@@ -3416,6 +3572,9 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
         return false;
     }
     shape.index = next;
+    if (!ResolveMorph(chart, shape, line, error)) {
+        return false;
+    }
     kind = shape.kind;
     radius = shape.radius;
     radiusPercent = shape.radiusPercent;
@@ -4470,6 +4629,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                           L" 行重复了");
             return false;
         }
+        if (!ResolveMorph(chart, shape, call.line, error)) {
+            return false;
+        }
         chart.shapes.push_back(shape);
     }
 
@@ -4973,6 +5135,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::vector<int> windowTargets;
             bool hasClockTarget = false;
             int  clockTarget = -1;
+            // Optional `type:` on a shape blend: which morph algorithm to use.
+            bool hasMorphType = false;
+            shapemorph::Method morphMethod = shapemorph::Method::Auto;
 
             auto SlotOf = [](const std::wstring& n) -> int {
                 if (n == L"x" || n == L"left") { return 0; }
@@ -5116,6 +5281,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         paramName = path.prop;
                     }
                     paramPath = path;
+                    continue;
+                }
+
+                if (lowerName == L"type" || lowerName == L"method") {
+                    if (hasMorphType) {
+                        error = AtLine(call.line, L"animateParameter 的 type 只能写一次");
+                        return false;
+                    }
+                    if (!shapemorph::ParseMethod(UnquoteText(value), morphMethod)) {
+                        error = AtLine(call.line, L"animateParameter 的 type 只能是 align / "
+                                                      L"field（sdf）/ auto");
+                        return false;
+                    }
+                    hasMorphType = true;
                     continue;
                 }
 
@@ -5473,13 +5652,26 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     // The compiler never learns what `inner` means; it only knows the
                     // generator was asked for a number, and bakes the curve it returns.
                     const std::wstring genKey = p.substr(6);
-                    const ChartShape* shape =
+                    ChartShape* shape =
                         (obj->shapeIndex >= 0) ? chart.FindShape(obj->shapeIndex) : nullptr;
                     if (obj->shapeKind != ObjectShapeKind::Path || shape == nullptr ||
-                        shape->generator.empty()) {
+                        (shape->generator.empty() && !shape->morph.on)) {
                         error = AtLine(call.line, L"animateParameter 的 " + p +
-                                                      L" 只对生成函数形状（star / ngon / …）有效；"
-                                                      L"path 与 points 的顶点不能插值");
+                                                      L" 只对生成函数形状（star / ngon / …）"
+                                                      L"或 morph 形状有效；path 与 points 的顶点"
+                                                      L"不能插值");
+                        return false;
+                    }
+                    const bool isMorph = shape->morph.on;
+                    if (isMorph && genKey != L"blend") {
+                        error = AtLine(call.line, L"形状 " + std::to_wstring(obj->shapeIndex) +
+                                                      L" 是 morph，只有一个参数 blend（不能改 “" +
+                                                      genKey + L"”）");
+                        return false;
+                    }
+                    if (!isMorph && hasMorphType) {
+                        error = AtLine(call.line, L"animateParameter 的 type 只用于 morph 形状的 "
+                                                      L"shape.blend");
                         return false;
                     }
                     int users = 0;
@@ -5502,57 +5694,117 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     from = fromLit.value;
                     to = toLit.value;
-                    // The generator is the authority on its own parameters: a value it
-                    // rejects is a typo, and a name it never reads is a typo too.
-                    std::vector<platform::PathOp> base;
-                    std::vector<platform::PathOp> probe;
-                    std::wstring why;
-                    if (!ShapeOutlineAt(*shape, {}, base, why)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p +
-                                                      L" 无从校验：" + why);
-                        return false;
-                    }
-                    if (!ShapeOutlineAt(*shape, {{genKey, from}}, probe, why)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 起点不对：" + why);
-                        return false;
-                    }
-                    const bool fromMoved = (probe.size() != base.size()) || [&] {
-                        for (size_t i = 0; i < probe.size(); ++i) {
-                            if (probe[i].cmd != base[i].cmd) {
-                                return true;
+                    if (isMorph) {
+                        if (from < 0.0 || from > 1.0 || to < 0.0 || to > 1.0) {
+                            error = AtLine(call.line, L"morph 的 blend 要在 0 到 1 之间"
+                                                          L"（0 = from 的形状，1 = to 的形状）");
+                            return false;
+                        }
+                        if (hasMorphType) {
+                            // The algorithm belongs to the pair, not to one span: two
+                            // spans of the same shape must not pick different ones, or
+                            // the outline would jump when the second one starts.
+                            if (shape->morph.method != shapemorph::Method::Auto &&
+                                shape->morph.method != morphMethod) {
+                                error = AtLine(call.line, L"形状 " +
+                                    std::to_wstring(obj->shapeIndex) + L" 的变换方式已经是 " +
+                                    shapemorph::MethodName(shape->morph.method) +
+                                    L"，同一个形状不能两种混用");
+                                return false;
                             }
-                            for (int k = 0; k < 3; ++k) {
-                                if (std::fabs(probe[i].p[k].x - base[i].p[k].x) > 1e-12 ||
-                                    std::fabs(probe[i].p[k].y - base[i].p[k].y) > 1e-12) {
-                                    return true;
+                            shape->morph.method = morphMethod;
+                        }
+                        // Ask for two interior values: both ends must build, and
+                        // they must differ, or the animation has nothing to show.
+                        std::vector<platform::PathOp> low;
+                        std::vector<platform::PathOp> high;
+                        std::wstring why;
+                        if (!ShapeOutlineAt(*shape, {{L"blend", 0.25}}, low, why)) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 无从校验：" + why);
+                            return false;
+                        }
+                        if (!ShapeOutlineAt(*shape, {{L"blend", 0.75}}, high, why)) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 终点不对：" + why);
+                            return false;
+                        }
+                        const bool same = (low.size() == high.size()) && [&] {
+                            for (size_t i = 0; i < low.size(); ++i) {
+                                if (low[i].cmd != high[i].cmd) {
+                                    return false;
+                                }
+                                for (int k = 0; k < 3; ++k) {
+                                    if (std::fabs(low[i].p[k].x - high[i].p[k].x) > 1e-6 ||
+                                        std::fabs(low[i].p[k].y - high[i].p[k].y) > 1e-6) {
+                                        return false;
+                                    }
                                 }
                             }
+                            return true;
+                        }();
+                        if (same) {
+                            error = AtLine(call.line, L"morph 的 from: " +
+                                std::to_wstring(shape->morph.from) + L" 和 to: " +
+                                std::to_wstring(shape->morph.to) +
+                                L" 长得一样，没有可变的余地");
+                            return false;
                         }
-                        return false;
-                    }();
-                    if (!ShapeOutlineAt(*shape, {{genKey, to}}, probe, why)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 终点不对：" + why);
-                        return false;
-                    }
-                    const bool toMoved = (probe.size() != base.size()) || [&] {
-                        for (size_t i = 0; i < probe.size(); ++i) {
-                            if (probe[i].cmd != base[i].cmd) {
-                                return true;
-                            }
-                            for (int k = 0; k < 3; ++k) {
-                                if (std::fabs(probe[i].p[k].x - base[i].p[k].x) > 1e-12 ||
-                                    std::fabs(probe[i].p[k].y - base[i].p[k].y) > 1e-12) {
+                    } else {
+                        // The generator is the authority on its own parameters: a value
+                        // it rejects is a typo, and a name it never reads is a typo too.
+                        std::vector<platform::PathOp> base;
+                        std::vector<platform::PathOp> probe;
+                        std::wstring why;
+                        if (!ShapeOutlineAt(*shape, {}, base, why)) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 无从校验：" + why);
+                            return false;
+                        }
+                        if (!ShapeOutlineAt(*shape, {{genKey, from}}, probe, why)) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 起点不对：" + why);
+                            return false;
+                        }
+                        const bool fromMoved = (probe.size() != base.size()) || [&] {
+                            for (size_t i = 0; i < probe.size(); ++i) {
+                                if (probe[i].cmd != base[i].cmd) {
                                     return true;
                                 }
+                                for (int k = 0; k < 3; ++k) {
+                                    if (std::fabs(probe[i].p[k].x - base[i].p[k].x) > 1e-12 ||
+                                        std::fabs(probe[i].p[k].y - base[i].p[k].y) > 1e-12) {
+                                        return true;
+                                    }
+                                }
                             }
+                            return false;
+                        }();
+                        if (!ShapeOutlineAt(*shape, {{genKey, to}}, probe, why)) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 终点不对：" + why);
+                            return false;
                         }
-                        return false;
-                    }();
-                    if (!fromMoved && !toMoved) {
-                        error = AtLine(call.line, L"animateParameter 的生成函数 " +
-                                                      shape->generator + L" 没用到参数 “" +
-                                                      genKey + L"”（参数名写错了？）");
-                        return false;
+                        const bool toMoved = (probe.size() != base.size()) || [&] {
+                            for (size_t i = 0; i < probe.size(); ++i) {
+                                if (probe[i].cmd != base[i].cmd) {
+                                    return true;
+                                }
+                                for (int k = 0; k < 3; ++k) {
+                                    if (std::fabs(probe[i].p[k].x - base[i].p[k].x) > 1e-12 ||
+                                        std::fabs(probe[i].p[k].y - base[i].p[k].y) > 1e-12) {
+                                        return true;
+                                    }
+                                }
+                            }
+                            return false;
+                        }();
+                        if (!fromMoved && !toMoved) {
+                            error = AtLine(call.line, L"animateParameter 的生成函数 " +
+                                                          shape->generator + L" 没用到参数 “" +
+                                                          genKey + L"”（参数名写错了？）");
+                            return false;
+                        }
                     }
                     percent = false;
                     genParam = genKey;
@@ -7909,7 +8161,10 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         std::vector<platform::PathOp> morph;
         if (o.shapeKind == ObjectShapeKind::Path && o.shapeIndex >= 0) {
             if (const ChartShape* shape = chart.FindShape(o.shapeIndex)) {
-                if (shape->generator.empty() || g.genParams.empty()) {
+                // A generator has to be asked even when nothing moves: a morph
+                // with a written `blend:` rests between its two outlines, and
+                // `shape.path` is only the from side.
+                if (shape->generator.empty()) {
                     f.path = &shape->path;
                 } else {
                     std::wstring why;
