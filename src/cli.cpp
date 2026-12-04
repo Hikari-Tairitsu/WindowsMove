@@ -214,6 +214,8 @@ int RunDiff(const std::wstring& file) {
     double worstObj = 0.0;
     double worstAt = 0.0;
     double worstObjAt = 0.0;
+    double worstPath = 0.0;
+    double worstPathAt = 0.0;
     std::wstring worstWhy;
     int worstIndex = -1;
     size_t checked = 0;
@@ -258,8 +260,29 @@ int RunDiff(const std::wstring& file) {
                     d = std::fmax(d, std::fabs(a[k].y - b[k].y));
                     d = std::fmax(d, std::fabs(a[k].width - b[k].width));
                     d = std::fmax(d, std::fabs(a[k].height - b[k].height));
+                    // v12: a generator that moves is evaluated on one side and
+                    // looked up on the other, so the outline itself is compared.
+                    bool pathSame = a[k].shapePath.size() == b[k].shapePath.size();
+                    for (size_t i = 0; pathSame && i < a[k].shapePath.size(); ++i) {
+                        if (a[k].shapePath[i].cmd != b[k].shapePath[i].cmd) {
+                            pathSame = false;
+                            break;
+                        }
+                        for (int j = 0; j < 3; ++j) {
+                            const double dx = std::fabs(a[k].shapePath[i].p[j].x -
+                                                        b[k].shapePath[i].p[j].x);
+                            const double dy = std::fabs(a[k].shapePath[i].p[j].y -
+                                                        b[k].shapePath[i].p[j].y);
+                            if (std::fmax(dx, dy) > worstPath) {
+                                worstPath = std::fmax(dx, dy);
+                                worstPathAt = t;
+                            }
+                        }
+                    }
                     const wchar_t* field = nullptr;
-                    if (a[k].shapeKind != b[k].shapeKind) {
+                    if (!pathSame) {
+                        field = L"shapePath";
+                    } else if (a[k].shapeKind != b[k].shapeKind) {
                         field = L"shapeKind";
                     } else if (a[k].degree != b[k].degree) {
                         field = L"degree";
@@ -336,13 +359,18 @@ int RunDiff(const std::wstring& file) {
     if (chart.ObjectCount() > 0) {
         printf("objects : max deviation %.4f (declaration units, at %.0f ms)\n", worstObj,
                worstObjAt);
+        printf("outline : max deviation %.4f (0..1 box units)", worstPath);
+        if (worstPath > 0.0) {
+            printf(" at %.0f ms", worstPathAt);
+        }
+        printf("\n");
     }
     if (!worstWhy.empty()) {
         printf("why     : ");
         WriteStdout(worstWhy);
         printf("\n");
     }
-    return (worstPos <= 1.0 && worstSize <= 1.0 && worstObj <= 1e-3) ? 0 : 2;
+    return (worstPos <= 1.0 && worstSize <= 1.0 && worstObj <= 1e-3 && worstPath <= 2e-3) ? 0 : 2;
 }
 
 int RunCheck(const std::wstring& file) {

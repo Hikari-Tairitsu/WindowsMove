@@ -563,6 +563,23 @@ const wmove::shapegen::Registrar gGear(L"gear", &BuildGear);   // 之后就能�
 
 **内部只有一种表示**：三种写法都编译成同一张路径表（`M/L/Q/C/Z` + 三点坐标），`.wmb` 里也只存这一份；同一个 `createShape` 被多个对象引用时，对象只记形状编号。所以填充、渐变、`border` 描边、`fill.type: img` 的裁剪、缩放动画对三种写法是完全一致的。
 
+**生成函数的参数可以动画（v12）**：几何是参数的函数，那就让参数动起来。
+
+```
+createShape(index: 2, type: star, points: 5, inner: 0.42)
+createObject(index: 1, shape: 2, size: (width: 0.22, height: 0.22),
+          position: (x: 0.06, y: 0.1), fill: (color: 1))
+
+animateParameter(0, 1200, object: obj(1), parameter: object.shape.inner, value: (0.42, 0.10))
+```
+
+* 参数名就是生成函数自己的名字（`inner` / `shaft` / `head` / `arm` / `points` / `sides` / `start` / `rotate`）。写错会被挡下来：`生成函数 star 没用到参数 “innr”`——编译器拿一个试探值重建一次轮廓，轮廓没变就说明这个名字生成函数根本没读过。
+* **小数 = 连续参数，整数 = 离散参数**：`inner: 0.42` 这类小数在动画里连续插值；`points: 5`、`sides: 6` 这种写成整数的按整数取整，动画时一档一档跳——半个五角星不是形状。两类参数在 `.wmb` 里都变成轨道关键帧。
+* 只对**生成函数**形状有效：`path` / `points` 的顶点是手写坐标，没有可插值的参数；而且这个形状必须只被一个对象引用（共用一份 `createShape` 时改参数会连累别的对象，编译器会让你另开一份）。
+* 参数只在区间内生效，区间结束时回到谱面写的值，所以起止值最好接得上，否则会看到一下回弹——这是谱面语义，两种播放模式回弹的时机完全一致。
+* 播放：program 档每帧重新调一次生成函数；table 档读编译期烘好的轨道（同拓扑的关键帧之间逐点插值，拓扑变了就停在上一档，起止边界按精确时间阶跃），播放期不碰插件。`--diff` 现在连轮廓一起比对，`--selftest` 有一条 `shape track` 守着它。
+* 完整示例 `charts\demo\shape-morph.wmc`：六种形状同时变形，含离散的边数与尖数。
+
 ## 5.5 出场时间与窗口：`showObject(...)`
 
 ```
@@ -609,11 +626,13 @@ animateParameter(0, 2000, parameter: object[5].shape.width, value: (0.2, 0.08))
 | `object[N].transparent` | `0~1`；`opacity` 会按反义换算 |
 | `object[N].shape.width` / `shape.height` | 只对 `rectangle` / `rounded` 有效；大于 0、不超过 20000 |
 | `object[N].shape.radius` | 只对 `round` / `rounded` 有效；`px` 绝对像素，`pt` / 裸比例按短边比例 |
+| `object[N].shape.<参数名>` | 只对生成函数形状有效；值按生成函数自己的含义解释（比例 / 个数），小数连续、整数阶跃 |
 
 * `object.scale`、`object.shape.radius`、`shape.width` 这类不带 `object[编号]` 的路径，要先用 `object: object[N]` / `obj(N)` 指定对象；带了 `[N]` 就不用再写 `object:`。
 * 值默认**按对象该字段的单位**解释；也能写 `px` / `pt` 覆盖。屏幕坐标对象会把混写单位折成屏幕坐标；`space: view` 对象只允许沿用该字段的单位（`pt` 与 `px` 不能互相插值）。
 * 和窗口参数一样只在区间内生效、可以打组（`=[group:N]`）、同一对象的同一参数不能有重叠区间；`bpm` 不适用。
 * 颜色引用（`fill.color` / `border.color` / `text.color`）、`shape.type`、`text.content` 不能插值；写了会报错说明原因。
+* `shape.<参数名>` 走的是生成函数（见 5.4.3）：`object[N].shape.width` / `shape.radius` 是本语言自己的两个量，其余名字一律交给形状的生成函数判断，因此 `object.shape.inner`、`object.shape.sides` 这种写法只在 `type: star` / `ngon` 上成立。同一个对象的两个不同参数可以各自重叠着跑（`shaft` 与 `head` 互不干扰）。
 * 对象动画和 `showObject` 互不干扰：动画改几何/样式，出场段决定这一帧画不画、画在哪些窗口。所以可以让对象「一边走一边换窗、一边缩放」。完整示例 `charts\window\object-path.txt`。
 
 ## 5.7 两条轨迹的过渡：`<… transform=(A, B) …>{ … }~>{ … }`
@@ -997,6 +1016,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `=[group:N]` + `tangent` | 已缓动好的采样点 |
 | `<reference=N>` | 参考窗口同一毫秒的中心，已解算 |
 | `animateParameter` | 已叠加到目标参数的采样值 |
+| 生成函数 `type: star` 这类 | 编译期算好的轮廓；参数有动画时再多一条关键帧轨道 |
 | 段/计时器/组结构 | 丢弃，只留结果 |
 
 一句话：**播放器读表时不再认识“段”“组”“缓动”“参考”，只认识“这一毫秒的矩形”**。
@@ -1011,6 +1031,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * v9 在对象行上再增加 `scale`、形状宽高与标志位；每行采样在原有 4 个几何浮点数后增加 `hasStyle` 和 `degree` / `transparent` / `shapeWidth` / `shapeHeight` / `shapeRadius`，样式参数动画因此也能查表播放。v3~v8 仍按旧布局读入；
 * v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。v10 的形状表按「编号 + 类型 + 半径」读入；v3~v9 的表仍按旧布局读入；
 * v11 给形状表每条记录追加轮廓：`op 数` + 每条一条 32 位命令码 + 三个固定点（每个点两个 64 位浮点，未用到的点为 0）；对象行末尾追加 `shapeSlot`（该对象借用的形状编号，`-1` = 没有，普通矩形 / 圆 / 圆角矩形仍只存在对象自己的字段里）。所以同一份轮廓在文件里只存一份，引用它的对象各记一个编号。v3~v10 的文件照旧能读，路径为空；
+* v12 给形状表再追加**轨道**：`关键帧数` + 每帧 `时间(ms)` / `拓扑哈希(64 位)` / `是否阶跃` / `op 数` + 该帧的完整路径。参数没有动画的形状这一项是 0，`.wmb` 与 v11 内容等价。v3~v11 的文件照旧能读，轨道为空；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
 体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 35 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 211 KB（3 个窗口 × 2000 行，浮点采样行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。

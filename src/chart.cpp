@@ -1730,8 +1730,7 @@ std::wstring UnquoteText(std::wstring s) {
 bool BuildShapeOutline(const std::wstring& type, const std::wstring& pathText, bool hasPath,
                        const std::wstring& pointsText, bool hasPoints,
                        const std::vector<std::pair<std::wstring, std::wstring>>& params,
-                       ObjectShapeKind& kind, std::vector<platform::PathOp>& out,
-                       std::wstring& why) {
+                       ObjectShapeKind& kind, ChartShape& shape, std::wstring& why) {
     if (hasPath && hasPoints) {
         why = L"path 和 points 只能写一个";
         return false;
@@ -1741,10 +1740,12 @@ bool BuildShapeOutline(const std::wstring& type, const std::wstring& pathText, b
             why = L"写了 path 之后不能再带其它参数（“" + params.front().first + L"”）";
             return false;
         }
-        if (!ParsePathData(UnquoteText(pathText), out, why)) {
+        if (!ParsePathData(UnquoteText(pathText), shape.path, why)) {
             return false;
         }
         kind = ObjectShapeKind::Path;
+        shape.generator.clear();
+        shape.genParams.clear();
         return true;
     }
     if (hasPoints) {
@@ -1752,10 +1753,12 @@ bool BuildShapeOutline(const std::wstring& type, const std::wstring& pathText, b
             why = L"写了 points 之后不能再带其它参数（“" + params.front().first + L"”）";
             return false;
         }
-        if (!ParsePointList(pointsText, out, why)) {
+        if (!ParsePointList(pointsText, shape.path, why)) {
             return false;
         }
         kind = ObjectShapeKind::Path;
+        shape.generator.clear();
+        shape.genParams.clear();
         return true;
     }
 
@@ -1786,13 +1789,79 @@ bool BuildShapeOutline(const std::wstring& type, const std::wstring& pathText, b
     for (const auto& param : params) {
         request.params.push_back(shapegen::Param{param.first, param.second});
     }
-    if (!shapegen::Build(request, out, why)) {
+    if (!shapegen::Build(request, shape.path, why)) {
         if (why.empty()) {
             why = L"形状 “" + type + L"” 的参数不对";
         }
         return false;
     }
+    // Kept so a later animateParameter can re-run the generator at another value.
+    shape.generator = name;
+    shape.genParams = params;
     kind = ObjectShapeKind::Path;
+    return true;
+}
+
+// Text form of one generator parameter. A parameter the chart wrote as a whole
+// number (`points: 5`, `sides: 6`) stays whole while it animates, so the
+// generator's TakeCount keeps accepting it and the outline steps from five
+// spikes to six instead of sliding through 5.5.
+std::wstring GeneratorParamText(const std::wstring& written, double value) {
+    const std::wstring text = UnquoteText(written);
+    double probe = 0.0;
+    const bool integral = value == std::floor(value) && std::fabs(value) < 1e9;
+    const bool whole = text.empty() ? integral
+                                    : (ParseNumber(text, probe) &&
+                                       probe == std::floor(probe) &&
+                                       std::fabs(probe) < 1e9);
+    wchar_t buf[64];
+    if (whole) {
+        swprintf_s(buf, L"%d", static_cast<int>(std::lround(value)));
+    } else {
+        swprintf_s(buf, L"%.6g", value);
+    }
+    return buf;
+}
+
+bool ShapeOutlineAt(const ChartShape& shape,
+                    const std::vector<std::pair<std::wstring, double>>& params,
+                    std::vector<platform::PathOp>& out, std::wstring& why) {
+    if (shape.generator.empty()) {
+        out = shape.path;   // path: / points: is already the answer
+        return true;
+    }
+    shapegen::Request request;
+    request.type = shape.generator;
+    for (const auto& written : shape.genParams) {
+        std::wstring text = written.second;
+        for (const auto& live : params) {
+            if (live.first == written.first) {
+                text = GeneratorParamText(written.second, live.second);
+                break;
+            }
+        }
+        request.params.push_back(shapegen::Param{written.first, text});
+    }
+    // A parameter the chart never wrote can still be animated (the generator's
+    // own default is simply replaced).
+    for (const auto& live : params) {
+        bool seen = false;
+        for (const auto& written : shape.genParams) {
+            if (written.first == live.first) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            request.params.push_back(shapegen::Param{live.first, GeneratorParamText(L"", live.second)});
+        }
+    }
+    if (!shapegen::Build(request, out, why)) {
+        if (why.empty()) {
+            why = L"形状 “" + shape.generator + L"” 的参数不对";
+        }
+        return false;
+    }
     return true;
 }
 
@@ -3261,7 +3330,7 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
         return true;
     }
     return BuildShapeOutline(typeText, pathText, hasPath, pointsText, hasPoints, params,
-                             shape.kind, shape.path, why);
+                             shape.kind, shape, why);
 }
 
 // A shape reference is the chart's own number or a module object. The first
@@ -5304,6 +5373,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 bool percent = false;
                 double from = 0.0;
                 double to = 0.0;
+                std::wstring genParam;   // ShapeGen only
                 const std::wstring& p = paramPath.prop;
                 if (p == L"scale" || p == L"zoom" || p == L"size") {
                     if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
@@ -5398,6 +5468,95 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     percent = fromPercent;
                     prop = ObjectParamProp::ShapeRadius;
+                } else if (p.size() > 6 && p.compare(0, 6, L"shape.") == 0) {
+                    // A parameter of the shape's generator: shape.inner, shape.points…
+                    // The compiler never learns what `inner` means; it only knows the
+                    // generator was asked for a number, and bakes the curve it returns.
+                    const std::wstring genKey = p.substr(6);
+                    const ChartShape* shape =
+                        (obj->shapeIndex >= 0) ? chart.FindShape(obj->shapeIndex) : nullptr;
+                    if (obj->shapeKind != ObjectShapeKind::Path || shape == nullptr ||
+                        shape->generator.empty()) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                      L" 只对生成函数形状（star / ngon / …）有效；"
+                                                      L"path 与 points 的顶点不能插值");
+                        return false;
+                    }
+                    int users = 0;
+                    for (const ChartObject& other : chart.objects) {
+                        if (other.shapeIndex == obj->shapeIndex) {
+                            ++users;
+                        }
+                    }
+                    if (users > 1) {
+                        error = AtLine(call.line, L"形状 " +
+                                                      std::to_wstring(obj->shapeIndex) + L" 被 " +
+                                                      std::to_wstring(users) +
+                                                      L" 个对象共用，animateParameter 不能只改一个；"
+                                                      L"给这个对象单独写一份 createShape");
+                        return false;
+                    }
+                    if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        return false;
+                    }
+                    from = fromLit.value;
+                    to = toLit.value;
+                    // The generator is the authority on its own parameters: a value it
+                    // rejects is a typo, and a name it never reads is a typo too.
+                    std::vector<platform::PathOp> base;
+                    std::vector<platform::PathOp> probe;
+                    std::wstring why;
+                    if (!ShapeOutlineAt(*shape, {}, base, why)) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                      L" 无从校验：" + why);
+                        return false;
+                    }
+                    if (!ShapeOutlineAt(*shape, {{genKey, from}}, probe, why)) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 起点不对：" + why);
+                        return false;
+                    }
+                    const bool fromMoved = (probe.size() != base.size()) || [&] {
+                        for (size_t i = 0; i < probe.size(); ++i) {
+                            if (probe[i].cmd != base[i].cmd) {
+                                return true;
+                            }
+                            for (int k = 0; k < 3; ++k) {
+                                if (std::fabs(probe[i].p[k].x - base[i].p[k].x) > 1e-12 ||
+                                    std::fabs(probe[i].p[k].y - base[i].p[k].y) > 1e-12) {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }();
+                    if (!ShapeOutlineAt(*shape, {{genKey, to}}, probe, why)) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 终点不对：" + why);
+                        return false;
+                    }
+                    const bool toMoved = (probe.size() != base.size()) || [&] {
+                        for (size_t i = 0; i < probe.size(); ++i) {
+                            if (probe[i].cmd != base[i].cmd) {
+                                return true;
+                            }
+                            for (int k = 0; k < 3; ++k) {
+                                if (std::fabs(probe[i].p[k].x - base[i].p[k].x) > 1e-12 ||
+                                    std::fabs(probe[i].p[k].y - base[i].p[k].y) > 1e-12) {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }();
+                    if (!fromMoved && !toMoved) {
+                        error = AtLine(call.line, L"animateParameter 的生成函数 " +
+                                                      shape->generator + L" 没用到参数 “" +
+                                                      genKey + L"”（参数名写错了？）");
+                        return false;
+                    }
+                    percent = false;
+                    genParam = genKey;
+                    prop = ObjectParamProp::ShapeGen;
                 } else if (p == L"color" || p == L"colour" || p == L"textcolor" ||
                            p == L"shape.kind" || p == L"shape.type") {
                     error = AtLine(call.line, L"animateParameter 不能插值 " + p +
@@ -5440,6 +5599,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 seg.group = call.group;
                 seg.object = objectShape;
                 seg.prop = prop;
+                seg.genParam = genParam;
                 seg.from = from;
                 seg.to = to;
                 seg.percent = percent;
@@ -6606,12 +6766,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                              if (a.prop != b.prop) {
                                  return static_cast<int>(a.prop) < static_cast<int>(b.prop);
                              }
+                             if (a.genParam != b.genParam) {
+                                 return a.genParam < b.genParam;   // shape.shaft vs shape.head
+                             }
                              return a.startMs < b.startMs;
                          });
         for (size_t i = 1; i < c.objParams.size(); ++i) {
             const ObjectParamSegment& prev = c.objParams[i - 1];
             const ObjectParamSegment& cur = c.objParams[i];
-            if (prev.object != cur.object || prev.prop != cur.prop) {
+            if (prev.object != cur.object || prev.prop != cur.prop ||
+                prev.genParam != cur.genParam) {
                 continue;
             }
             if (cur.startMs < prev.endMs) {
@@ -7544,6 +7708,20 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
                 out.shapeRadiusPercent = p.percent;
                 out.shapeRadiusSet = true;
                 break;
+            case ObjectParamProp::ShapeGen: {
+                bool seen = false;
+                for (auto& entry : out.genParams) {
+                    if (entry.first == p.genParam) {
+                        entry.second = value;   // a later clock wins, as above
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    out.genParams.push_back({p.genParam, value});
+                }
+                break;
+            }
             }
         }
     }
@@ -7724,9 +7902,23 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         f.centerX = g.centerX;
         f.centerY = g.centerY;
         f.transparent = g.transparent;
+        // An animated generator is re-run here, once per frame: program mode pays a
+        // few shape builds instead of storing a table of them (see compiled.cpp for
+        // the baked form of the same curve). `morph` lives for this object only and
+        // the assembler copies the outline, so the frame owns what it draws.
+        std::vector<platform::PathOp> morph;
         if (o.shapeKind == ObjectShapeKind::Path && o.shapeIndex >= 0) {
             if (const ChartShape* shape = chart.FindShape(o.shapeIndex)) {
-                f.path = &shape->path;
+                if (shape->generator.empty() || g.genParams.empty()) {
+                    f.path = &shape->path;
+                } else {
+                    std::wstring why;
+                    if (ShapeOutlineAt(*shape, g.genParams, morph, why)) {
+                        f.path = &morph;
+                    } else {
+                        f.path = &shape->path;   // 参数跑到生成函数不接受的值：退回静态轮廓
+                    }
+                }
             }
         }
 

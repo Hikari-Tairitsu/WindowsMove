@@ -12,6 +12,7 @@
 | `window\object-grouped.wmc` | 六组对象全要素：铺底、linear 90°、radial、surround、图片填充、旋转 + `center`、竖排双点划线、`template` + `override` |
 | `demo\modules.wmc` | 模块玩法：`#include <core>` + `using namespace core`，颜色与形状都从库里借 |
 | `demo\shapes-any.wmc` | 任意形状：顶点表、路径命令（带洞）、生成函数、行内写法与描边 |
+| `demo\shape-morph.wmc` | 形状会动：生成函数的参数写进 `animateParameter`，连续参数滑、整数参数跳 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -84,6 +85,22 @@ type: star, points: 5, inner: 0.42                                      生成�
 `src\shapegen.cpp` 只管注册表。加一种新形状 = 在 gallery（或自己的 `.cpp`）里写一个
 `Builder` 再 `Registrar` 注册一行，编译器不认识它的名字也能用；从 `build.bat` 里去掉
 gallery，`star` 这些名字就报「不认识的形状」并列出可用名字。
+
+## 形状会动
+
+生成函数的参数可以进 `animateParameter`，几何每帧按新参数重算：
+
+```
+animateParameter(0, 1200, object: obj(1), parameter: object.shape.inner, value: (0.42, 0.10))
+animateParameter(0, 3000, object: obj(2), parameter: object.shape.sides, value: (3, 8))
+```
+
+* 参数名由生成函数自己解释；写成**小数**就连续插值，写成**整数**就取整、一档一档跳。
+* 只对生成函数形状有效，且这个形状只能被一个对象引用（共用一份要改参数就另开一份）。
+* program 档每帧调生成函数；table 档读 `.wmb` v12 里烘好的轨道，播放期不碰插件。
+  `--diff` 会连轮廓一起比对，两档必须一致。
+
+演示谱面：`charts\demo\shape-morph.wmc`（星芒变胖瘦、多边形跳边数、箭头与十字变粗、六边形自转）。
 
 ## 旧示例
 

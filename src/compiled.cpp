@@ -11,8 +11,161 @@
 namespace wmove {
 namespace {
 
+// ---------------------------------------------------------------------------
+// v12: baking an animated generator into a track
+//
+// A parametric shape is a function of its parameters. When a parameter moves,
+// the compiler runs that function at every step and stores the results, because
+// the whole point of table mode is that playback never calls a plugin. Playback
+// then interpolates between neighbouring keys -- but only while the command
+// sequence is unchanged: going from five spikes to six is a step, not a slide.
+// ---------------------------------------------------------------------------
+
+uint64_t OutlineTopology(const std::vector<platform::PathOp>& ops) {
+    uint64_t h = 1469598103934665603ull;   // FNV-1a
+    const auto mix = [&h](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    mix(static_cast<uint64_t>(ops.size()));
+    for (const platform::PathOp& op : ops) {
+        mix(static_cast<uint64_t>(op.cmd) + 1ull);
+    }
+    return h;
+}
+
+bool SameOutline(const std::vector<platform::PathOp>& a,
+                 const std::vector<platform::PathOp>& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].cmd != b[i].cmd) {
+            return false;
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (std::fabs(a[i].p[k].x - b[i].p[k].x) > 1e-12 ||
+                std::fabs(a[i].p[k].y - b[i].p[k].y) > 1e-12) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// The object whose animateParameter tracks feed this shape, or -1. A generator
+// may only be animated through the one object that borrows it (the parser
+// rejects a shared shape, so at most one candidate exists).
+int ShapeTrackOwner(const Chart& chart, const ChartShape& shape) {
+    for (const Clock& c : chart.clocks) {
+        for (const ObjectParamSegment& p : c.objParams) {
+            if (p.prop != ObjectParamProp::ShapeGen) {
+                continue;
+            }
+            const ChartObject* obj = chart.FindObject(p.object);
+            if (obj != nullptr && obj->shapeIndex == shape.index) {
+                return p.object;
+            }
+        }
+    }
+    return -1;
+}
+
+// The outline an object would draw at t, plus whether a track is live there and
+// the hash of its command sequence. Absent parameters mean "drawn as written",
+// which is also a state: an animation starts and ends.
+bool OutlineAtTime(const Chart& chart, const ChartShape& shape, int objectIndex, double t,
+                   std::vector<platform::PathOp>& out, bool& live, uint64_t& topology) {
+    const ObjectGeometry g = SampleObject(chart, t, objectIndex);
+    live = !g.genParams.empty();
+    std::wstring why;
+    if (!live) {
+        out = shape.path;
+    } else if (!ShapeOutlineAt(shape, g.genParams, out, why)) {
+        return false;
+    }
+    topology = OutlineTopology(out);
+    return true;
+}
+
+// Runs the generator once per step and keeps the frames that actually differ, so
+// a constant stretch costs one key and a morph costs one key per step. Whenever
+// the state changes kind -- a whole-number parameter ticking over, or a track
+// starting / ending -- the exact instant is found by bisection and keyed as a
+// cut, because program mode jumps there and the table must jump with it.
+void BakeShapeTrack(const Chart& chart, const ChartShape& shape, int objectIndex,
+                    double stepMs, double durationMs, std::vector<ShapeKey>& track) {
+    const double step = (stepMs > 0.05) ? stepMs : 4.0;
+    const size_t rows = static_cast<size_t>(std::floor(durationMs / step)) + 1;
+    size_t stride = 1;
+    const size_t budget = 4096;   // a longer score samples coarser, still fine
+    if (rows > budget) {
+        stride = (rows + budget - 1) / budget;
+    }
+
+    const auto push = [&track](double t, const std::vector<platform::PathOp>& built,
+                               uint64_t topology, bool hardCut) {
+        if (!track.empty() && SameOutline(track.back().ops, built)) {
+            return;
+        }
+        ShapeKey key;
+        key.timeMs = t;
+        key.topology = topology;
+        key.hardCut = hardCut;
+        key.ops = built;
+        track.push_back(std::move(key));
+    };
+
+    std::vector<platform::PathOp> ops;
+    std::vector<platform::PathOp> mid;
+    bool live = false;
+    bool midLive = false;
+    bool prevLive = false;
+    uint64_t topology = 0;
+    uint64_t midTopology = 0;
+    uint64_t prevTopology = 0;
+    double prevT = 0.0;
+    bool havePrev = false;
+    for (size_t i = 0; i <= rows; i += stride) {
+        const double t = std::min(static_cast<double>(i) * step, durationMs);
+        if (!OutlineAtTime(chart, shape, objectIndex, t, ops, live, topology)) {
+            continue;
+        }
+        const bool kindChanged = live != prevLive || topology != prevTopology;
+        if (havePrev && kindChanged) {
+            // Bisect for the first instant that is already in the new state.
+            double lo = prevT;
+            double hi = t;
+            for (int k = 0; k < 40 && (hi - lo) > 1e-6; ++k) {
+                const double m = 0.5 * (lo + hi);
+                if (!OutlineAtTime(chart, shape, objectIndex, m, mid, midLive, midTopology)) {
+                    break;
+                }
+                if (midLive == prevLive && midTopology == prevTopology) {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            if (OutlineAtTime(chart, shape, objectIndex, hi, mid, midLive, midTopology)) {
+                push(hi, mid, midTopology, true);
+            }
+        }
+        push(t, ops, topology, false);
+        prevT = t;
+        prevLive = live;
+        prevTopology = topology;
+        havePrev = true;
+    }
+    if (havePrev && track.back().timeMs < durationMs) {
+        if (OutlineAtTime(chart, shape, objectIndex, durationMs, ops, live, topology)) {
+            push(durationMs, ops, topology, false);
+        }
+    }
+}
+
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 11;
+constexpr uint32_t kVersion = 12;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -33,6 +186,12 @@ void PutF64(std::vector<uint8_t>& out, double v) {
     uint8_t raw[8];
     std::memcpy(raw, &v, 8);
     out.insert(out.end(), raw, raw + 8);
+}
+
+void PutU64(std::vector<uint8_t>& out, uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        out.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+    }
 }
 
 void PutWString(std::vector<uint8_t>& out, const std::wstring& s) {
@@ -58,6 +217,18 @@ bool ReaderI32(const std::vector<uint8_t>& in, size_t& pos, int32_t& v) {
         return false;
     }
     v = static_cast<int32_t>(raw);
+    return true;
+}
+
+bool ReaderU64(const std::vector<uint8_t>& in, size_t& pos, uint64_t& v) {
+    if (pos + 8 > in.size()) {
+        return false;
+    }
+    v = 0;
+    for (int i = 0; i < 8; ++i) {
+        v |= static_cast<uint64_t>(in[pos + static_cast<size_t>(i)]) << (i * 8);
+    }
+    pos += 8;
     return true;
 }
 
@@ -148,6 +319,20 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         cs.radiusPercent = s.radiusPercent;
         cs.path = s.path;
         out.shapes.push_back(cs);
+    }
+    // v12: a generator whose parameters move is baked here, so table mode plays an
+    // animated parametric shape the same way program mode evaluates it -- without
+    // the plugin ever being called during playback.
+    for (size_t i = 0; i < chart.shapes.size() && i < out.shapes.size(); ++i) {
+        const ChartShape& s = chart.shapes[i];
+        if (s.generator.empty()) {
+            continue;
+        }
+        const int owner = ShapeTrackOwner(chart, s);
+        if (owner < 0) {
+            continue;
+        }
+        BakeShapeTrack(chart, s, owner, out.stepMs, out.durationMs, out.shapes[i].track);
     }
 
     const std::vector<int> needed = chart.NeededWindows();
@@ -480,6 +665,21 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
             for (const platform::PathPoint& p : op.p) {
                 PutF64(out, p.x);
                 PutF64(out, p.y);
+            }
+        }
+        // v12: the baked frames of an animated generator, time-stamped.
+        PutU32(out, static_cast<uint32_t>(s.track.size()));
+        for (const ShapeKey& key : s.track) {
+            PutF64(out, key.timeMs);
+            PutU64(out, key.topology);
+            PutI32(out, key.hardCut ? 1 : 0);
+            PutU32(out, static_cast<uint32_t>(key.ops.size()));
+            for (const platform::PathOp& op : key.ops) {
+                PutI32(out, static_cast<int>(op.cmd));
+                for (const platform::PathPoint& p : op.p) {
+                    PutF64(out, p.x);
+                    PutF64(out, p.y);
+                }
             }
         }
     }
@@ -821,6 +1021,43 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     shape.path.push_back(op);
                 }
             }
+            if (version >= 12) {
+                uint32_t keys = 0;
+                if (!Reader(in, pos, keys) || keys > 65536) {
+                    error = L"编译文件的形状轨道损坏";
+                    return false;
+                }
+                shape.track.reserve(keys);
+                for (uint32_t k = 0; k < keys; ++k) {
+                    ShapeKey key;
+                    uint32_t ops = 0;
+                    int32_t hardCut = 0;
+                    if (!ReaderF64(in, pos, key.timeMs) || !ReaderU64(in, pos, key.topology) ||
+                        !ReaderI32(in, pos, hardCut) || !Reader(in, pos, ops) || ops > 65536) {
+                        error = L"编译文件的形状轨道损坏";
+                        return false;
+                    }
+                    key.hardCut = hardCut != 0;
+                    key.ops.reserve(ops);
+                    for (uint32_t j = 0; j < ops; ++j) {
+                        int32_t cmd = 0;
+                        platform::PathOp op;
+                        if (!ReaderI32(in, pos, cmd)) {
+                            error = L"编译文件的形状轨道损坏";
+                            return false;
+                        }
+                        op.cmd = static_cast<platform::PathCmd>(cmd);
+                        for (platform::PathPoint& p : op.p) {
+                            if (!ReaderF64(in, pos, p.x) || !ReaderF64(in, pos, p.y)) {
+                                error = L"编译文件的形状轨道损坏";
+                                return false;
+                            }
+                        }
+                        key.ops.push_back(op);
+                    }
+                    shape.track.push_back(std::move(key));
+                }
+            }
             c.shapes.push_back(shape);
         }
     }
@@ -1093,6 +1330,57 @@ ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowInde
     return out;
 }
 
+// Outline of an animated generator at ms: interpolate between the two adjacent
+// keys when they describe the same command sequence, hold the earlier one when
+// they do not (a vertex count changes in steps, it cannot be half-way).
+bool SampleShapeTrack(const CompiledShape& shape, double ms, std::vector<platform::PathOp>& out) {
+    const std::vector<ShapeKey>& track = shape.track;
+    if (track.empty()) {
+        return false;
+    }
+    if (ms <= track.front().timeMs) {
+        out = track.front().ops;
+        return true;
+    }
+    if (ms >= track.back().timeMs) {
+        out = track.back().ops;
+        return true;
+    }
+    size_t lo = 0;
+    size_t hi = track.size() - 1;
+    while (hi - lo > 1) {
+        const size_t mid = (lo + hi) / 2;
+        if (track[mid].timeMs <= ms) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    const ShapeKey& a = track[lo];
+    const ShapeKey& b = track[hi];
+    const double span = b.timeMs - a.timeMs;
+    const double u = (span > 0.0) ? std::clamp((ms - a.timeMs) / span, 0.0, 1.0) : 0.0;
+    out = a.ops;
+    if (b.hardCut) {
+        // A cut: nothing between the two keys, the old shape holds until it.
+        return true;
+    }
+    if (a.topology != b.topology || a.ops.size() != b.ops.size()) {
+        return true;
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i].cmd != b.ops[i].cmd) {
+            out = a.ops;
+            return true;
+        }
+        for (int k = 0; k < 3; ++k) {
+            out[i].p[k].x = a.ops[i].p[k].x + (b.ops[i].p[k].x - a.ops[i].p[k].x) * u;
+            out[i].p[k].y = a.ops[i].p[k].y + (b.ops[i].p[k].y - a.ops[i].p[k].y) * u;
+        }
+    }
+    return true;
+}
+
 std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
                                           int windowIndex) {
     const double step = chart.stepMs > 0.05 ? chart.stepMs : 4.0;
@@ -1219,11 +1507,16 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
             }
         }
 
+        std::vector<platform::PathOp> morph;
         if (o.shapeSlot >= 0) {
             // The outline is shared by every object that borrowed this shape, so
             // it is copied here once per frame rather than re-parsed.
             if (const CompiledShape* shape = chart.FindShape(o.shapeSlot)) {
-                f.path = &shape->path;
+                if (shape->track.empty() || !SampleShapeTrack(*shape, ms, morph)) {
+                    f.path = &shape->path;
+                } else {
+                    f.path = &morph;
+                }
             }
         }
 

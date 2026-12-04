@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "platform/canvas.h"
@@ -196,7 +197,8 @@ enum class ObjectParamProp {
     Transparent,
     ShapeWidth,
     ShapeHeight,
-    ShapeRadius
+    ShapeRadius,
+    ShapeGen          // one parameter of the shape's generator (v12)
 };
 
 struct ObjectParamSegment {
@@ -208,6 +210,8 @@ struct ObjectParamSegment {
     int              group = 0;
     int              object = 0;
     ObjectParamProp  prop = ObjectParamProp::X;
+    // ShapeGen only: which generator parameter (`inner`, `points`, ...).
+    std::wstring     genParam;
     bool             hasTransform = false;   // x / y only
     CoordSystem      fromCoord{};
     CoordSystem      toCoord{};
@@ -416,6 +420,11 @@ struct ChartShape {
     double           radius = 0.0;
     bool             radiusPercent = true;   // true = fraction of min(w, h)
     std::vector<platform::PathOp> path;      // kind == Path, 0..1 space
+    // A parametric generator keeps its name and the parameters as written, so
+    // `ShapeOutlineAt` can rebuild the same curve at another parameter value.
+    // Both are empty for a literal outline (`path:` / `points:`).
+    std::wstring                 generator;
+    std::vector<std::pair<std::wstring, std::wstring>> genParams;
 };
 
 // createObject(index: N,
@@ -692,6 +701,10 @@ struct ObjectGeometry {
     bool   shapeRadiusPercent = true;
     bool   shapeRadiusSet = false;
 
+    // Generator parameters moved by `animateParameter(object[N].shape.<param>)`,
+    // in declaration order. Empty means "the shape is drawn as written".
+    std::vector<std::pair<std::wstring, double>> genParams;
+
     bool   hasBox = false;
     double boxX = 0.0;      // left edge, screen px
     double boxY = 0.0;
@@ -708,6 +721,14 @@ struct ObjectScreenBox {
     double width = 0.0;
     double height = 0.0;
 };
+
+// The outline of `shape` at one instant: the generator is re-run with the values
+// in `params` (what SampleObject reported at the same time) laid over the ones
+// the chart wrote. A literal outline ignores `params` and copies `shape.path`.
+// Both playback modes call this, so a moving shape is the same curve everywhere.
+bool ShapeOutlineAt(const ChartShape& shape,
+                    const std::vector<std::pair<std::wstring, double>>& params,
+                    std::vector<platform::PathOp>& out, std::wstring& why);
 
 // The object's geometry at tMs, with every animateParameter track applied
 // (later clocks win, exactly like window parameters).

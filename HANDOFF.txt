@@ -336,7 +336,7 @@ WindowsMove 交接文档  (HANDOFF)
   · SYNTAX.pdf 重出 16 页；SYNTAX.md 5 节补了层级执行规则、面板压在链顶、置顶窗口例外、重排时机
 * 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
   旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
-  https://codeberg.org/Hikaritsu/WindowsMove.git（main）。
+  https://github.com/Hikari-Tairitsu/WindowsMove.git（main；2026-12-04 起用，Codeberg 仓已按对方规定删除）。
 * 本轮之前的一个坑：main.cpp 曾被 PowerShell 的 Get-Content/Set-Content
   整文件重写，中文字符串全部变成"UTF-8 字节被 GBK 误解码"的乱码，
   已用 python 反向还原（逐行 encode('gbk').decode('utf-8')）+ 手补 11 行，
@@ -612,9 +612,13 @@ clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、�
 --------------------------------------------------------
 十一、git 工作流
 --------------------------------------------------------
-仓库就在项目目录里，远端是 Codeberg：
+仓库就在项目目录里，远端只剩 GitHub：
 
-  origin  https://codeberg.org/Hikaritsu/WindowsMove.git   （分支 main）
+  origin  https://github.com/Hikari-Tairitsu/WindowsMove.git   （分支 main）
+
+2026-12-04：Codeberg 仓库已删除（对方规定不允许这类项目），此后只推 GitHub。
+`origin` 已经从 codeberg 的 SSH 地址改到 GitHub，`github` 这个备用 remote 指向同一个
+地址，推哪个都一样。本文档里其余提到 Codeberg 的地方都是当时的记录，不再生效。
 
 日常：
 
@@ -2218,16 +2222,21 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
   对象、内置模板下沉到库、build.bat 里的 <windows.h> 检查，都还没动。
 
 ================================================================================
-十四、GitHub 镜像仓（主仓仍是 Codeberg）
+十四、GitHub 仓（2026-12-04 起是唯一远端）
 ================================================================================
+
+【2026-12-04 变更】
+- Codeberg 仓库已删除（对方规定不允许这类项目）。主仓 `origin` 已从 codeberg 的 SSH
+  地址改到 https://github.com/Hikari-Tairitsu/WindowsMove.git，之后只推 GitHub。
+- 下面写"主仓 / 镜像"的段落是当时的记录，现在两个 remote 指向同一个 GitHub 地址，
+  推哪个都一样；Github\WindowsMove 那个目录仍可以当纯检出用。
 
 【两个仓的关系】
 - 主仓：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，remote origin =
-  git@codeberg.org:Hikaritsu/WindowsMove.git（SSH）。提交、写文档、改代码都在这边先做。
+  https://github.com/Hikari-Tairitsu/WindowsMove.git（HTTPS）。提交、写文档、改代码都在这边做。
 - 镜像：D:\Sort - Disk D\Works\Projects\Mine\Github\WindowsMove，
   remote origin = https://github.com/Hikari-Tairitsu/WindowsMove.git（HTTPS）。
-- 两边现在是同一条历史（GitHub 的 main 跟着 Codeberg 走，哈希随时可查），所以镜像就是普通快进推送，
-  不需要再合并、也不需要再 force。
+- 两边是同一条历史，镜像就是普通快进推送，不需要再合并、也不需要再 force。
 
 【这次怎么做的】
 - GitHub 侧原来只有一个 Initial commit 3318bcc，里面就两行英文 README
@@ -2240,11 +2249,9 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 - 以 3318bcc 作为 lease 值而不是裸 --force，是为了万一远端被人改过就拒绝执行。
 
 【以后推的姿势】
-- 先 origin（Codeberg）再 github，顺序别反，Codeberg 永远是最新的那个：
-      git push origin main
-      git push github main
-- 只推一边会不一致；两边 HEAD 不一致时用 git ls-remote origin main 和
-  git ls-remote github 对比哈希，别凭感觉。
+- 只推一个远端：`git push origin main`（origin 就是 GitHub）。github 这个备用 remote
+  指向同一地址，推它等价，不必两边都推。
+- 不确定远端到哪了就用 `git ls-remote origin main` 对比哈希，别凭感觉。
 
 【凭据（踩过）】
 - 没装 gh；GitHub 的 SSH 22 端口在这台机器上被拒（Connection refused），
@@ -2329,3 +2336,88 @@ src\framesource.cpp (新)  AssembleDrawnObject / SortDrawn / FrameSource::Stack 
    「points 是离散参数，动画会阶跃」，而不是等看到形状在跳。
 3. 三种播放档的第三档（解析播放 / 热重载）还没做。现在的「重载」按钮是它的
    低配版；真要做得让 LiveSource 持有 Chart 指针并在文件变动时重建。
+
+================================================================================
+十六、v12：形状参数轨道（2026-12-04）
+================================================================================
+
+【起因】用户的理念与这一步的位置
+- 编译器要泛用、插件保易用、接口保扩展性。判据是那句「把这段代码删掉，语言还
+  能不能表达任意形状」——形状生成器是插件（shapegen.h 只注册/调用），语言本身
+  不认识 star，这一点在 v11 已经做到了。
+- 但 v11 把生成函数的参数在解析期就烘成了 path：ChartShape 只有 kind/radius/path，
+  没有保存生成函数名与参数，所以参数无法动画。v12 补的就是这块，同时守住
+  「table 档播放期不碰插件」这条线——参数由编译期烘成轨道，不是把插件挪到播放期。
+- 用户明确否决过「把插件挪到播放期」：「后者完全违背了编译的目的」。
+
+【改了什么】
+- chart.h
+  · ChartShape 增加 generator（生成函数名）与 genParams（参数原文 name→text），
+    于是同一个形状可以在任意参数值上重建轮廓。
+  · ObjectParamProp 增加 ShapeGen；ObjectParamSegment 增加 genParam（是哪个参数）。
+  · ObjectGeometry 增加 genParams（这一帧的生成参数值），与 x/y/scale 同一条
+    求值路径、同一个「后声明的时钟覆盖先声明的」规则。
+  · 新增 ShapeOutlineAt(shape, params, out, why)：拿参数值重建轮廓；静态轮廓
+    （path / points）直接返回 shape.path。
+- chart.cpp
+  · BuildShapeOutline 现在把 generator/genParams 记进 ChartShape（签名从 out 改成
+    ChartShape&）。
+  · animateParameter 的扩展点分支新增 shape.<参数名>：要求对象是生成函数形状、
+    该形状只被一个对象引用（否则报「被 N 个对象共用」）、起止值都要能被生成函数
+    接受；再用「拿试探值重建一次，轮廓必须有变化」判定参数名真的被生成函数读过，
+    否则报「生成函数 star 没用到参数 “innr”」。
+  · 排序/重叠检查把 genParam 也算进 key，所以同一对象的 shaft 与 head 可以同时跑，
+    而同一参数仍然不许重叠。
+  · SampleObjectDepth 的 switch 增加 ShapeGen 分支（写进 out.genParams）。
+  · ObjectsForWindow（program 档）每帧调 ShapeOutlineAt，轮廓拷进 DrawnObject。
+- compiled.h / compiled.cpp
+  · ShapeKey{timeMs, topology, hardCut, ops}；CompiledShape 增加 track；kVersion 11→12。
+  · 烘焙 BakeShapeTrack：按 4 ms 走一遍整条时间轴（>4096 行就自动放稀），
+    相邻帧轮廓相同就合并；参数不在生效区间时按「谱面写的轮廓」记账（否则动画
+    结束后会一直停在最后一帧）。
+  · 状态换档（拓扑变 / 区间开始结束）用二分找精确时刻，插一个 hardCut 关键帧：
+    播放时该键之前保持上一档，到点再跳，和 program 档同一瞬间换。
+  · SampleShapeTrack：同拓扑逐点 lerp，不同拓扑或 hardCut 就保持上一档。
+  · 保存/加载照老办法小端手写；v11 及更早的文件 track 为空，行为不变。
+- cli.cpp
+  · --diff 增加 outline 行：逐对象比 shapePath 的 op 数与每个点，容差 2e-3；
+    op 数/cmd 不同直接判「shapePath 不同」并返回 2。以前只比位置/尺寸，形状动画
+    这类差异会被漏掉。
+- selftest.cpp
+  · 新增 shape track 一条：star.inner 连续动画 + ngon.sides 离散动画；断言
+    SampleObject 报出了参数、轨道关键帧 > 8 且拓扑稳定、整数参数确实换档、
+    两档轮廓逐点差 0.00000、.wmb 往返后轨道长度不变。
+  · animBad 增加 3 条：非生成函数形状、共用形状、参数名写错。
+- charts\demo\shape-morph.wmc：六种形状同时变形（星芒胖瘦、多边形跳边数、
+  箭头/十字变粗、五角星跳尖数、六边形自转）。
+
+【两个设计决定，值得记住】
+1. 离散还是连续，不用新枚举，看字面量：参数在谱面上写成整数（points: 5、sides: 6）
+   就按整数取整，写小数（inner: 0.42）就连续插值。原先想给 shapegen::Param 加
+   ParamKind{Continuous,Discrete}，但那样等于让编译器（或插件注册表）再维护一张
+   「谁是整数」的表；现在这个信息由生成函数自己的 TakeCount / TakeFraction 表达，
+   编译器不多知道一个字。半个五角星不是形状，这句话在谱面上就是「别写 5.5」。
+2. table 档不是「把插件搬到播放期」，而是「把函数值提前算好」：轨道里存的是路径，
+   播放时只做查表 + 插值。所以 .wmb 仍然可以在没有插件的机器上播；plugin 只影响
+   编译期。代价是文件变大（形变动画每秒约 250 帧路径），换来的是发布端零求值。
+
+【验证】
+- build.bat /W4 /WX 干净。
+- --selftest 0 failure，新增输出：
+  [OK] shape track: 251 keys baked, outline steps, 0.00000 apart, roundtrip
+- charts\ 下 5 份 .wmc 全部 --check 通过；--diff 全部 exit 0：
+  shape-morph outline 0.0002、其余 0.0000，position/size 全 0.00 px。
+- 截图 E:\DoubaoScratch\shots\morph-a-0.png（约 t=0.4 s）与 morph-c-0.png
+  （约 t=2.5 s）：多边形从 4 边长到 7 边、紫色星从 6 尖长到 9 尖、十字与箭头变粗、
+  六边形自转，两次抓图互不相同，说明形状确实在动。
+
+【留给后面】
+- 段与段之间值不接续时（0.42→0.10 之后紧接着 0.30→0.42）在段内会有一次跳变，
+  这一跳在 table 档会被 4 ms 的键距均摊掉一点；真要做干净，得在参数值层面判
+  连续性，而不是只看轮廓拓扑。
+- --diff 的 2e-3 容差是为了容纳 interpolation 与现算的细微差；如果以后形状轨道
+  改成更高阶插值，这个数要重新量。
+- 三档播放的第三档（解析播放 / 热重载 LiveSource）仍未做。
+- shapegen 的 Param 里 TakeFraction/TakeCount 还没有「参数种类」的自描述，
+  --check 也就还没有「这个参数是离散的」这种提前提示；现在靠 .wmb 轨道里的
+  拓扑变化事后看。

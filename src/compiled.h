@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -68,16 +69,33 @@ struct CompiledColor {
     std::vector<ColorStop> stops;
 };
 
+// v12: one baked sample of a parametric shape whose parameters move. `topology`
+// hashes the command sequence (count and kinds), so playback only interpolates
+// between keys that share it -- vertex by vertex -- and holds the previous key
+// otherwise, because half of a five-pointed star is not a shape.
+struct ShapeKey {
+    double                        timeMs = 0.0;   // master ms
+    std::uint64_t                 topology = 0;
+    // Arriving at this key is a cut: hold the previous shape until timeMs, then
+    // jump. Set where the command sequence changes kind and where an animated
+    // track starts or ends -- the two places program mode does not slide either.
+    bool                          hardCut = false;
+    std::vector<platform::PathOp> ops;            // 0..1 box space
+};
+
 // A reusable shape (see ChartShape). Radius is kept symbolic because it may be
 // a fraction of the object box; the painter resolves it per object.
 // v11: `path` carries an arbitrary outline (kind 4) in 0..1 box space, so one
 // table entry serves every object that borrows it.
+// v12: `track` is non-empty when a generator parameter is animated; `path` then
+// holds the outline at t=0 and the track is the authority.
 struct CompiledShape {
     int index = 0;
     int kind = 1;              // ObjectShapeKind
     double radius = 0.0;
     bool radiusPercent = true;
     std::vector<platform::PathOp> path;
+    std::vector<ShapeKey> track;
 };
 
 // A display object of the score (see ChartObject). It belongs to the chart, not

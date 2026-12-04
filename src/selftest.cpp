@@ -1575,6 +1575,28 @@ int RunSelfTest() {
               L"时段重叠了", "animateParameter overlap" },
             { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, rotation: (0, 90))\n",
               L"不支持参数", "animateParameter unknown key" },
+            // v12: only a generator has animatable parameters, only its own
+            // borrower may animate them, and a name it never reads is a typo.
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\ncreateShape(index: 0, type: path, path: \"M0,0 L1,0 L1,1 Z\")\n"
+              L"createObject(index: 0, size: (width: 10, height: 10), position: (x: 0, y: 0), "
+              L"shape: 0)\nanimateParameter(0, 500, object: object[0], "
+              L"parameter: object.shape.inner, value: (0.2, 0.5))\n",
+              L"生成函数形状", "animateParameter shape param on a literal outline" },
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\ncreateShape(index: 0, type: star, points: 5, inner: 0.42)\n"
+              L"createObject(index: 0, size: (width: 10, height: 10), position: (x: 0, y: 0), "
+              L"shape: 0)\ncreateObject(index: 1, size: (width: 10, height: 10), "
+              L"position: (x: 20, y: 0), shape: 0)\n"
+              L"animateParameter(0, 500, object: object[0], parameter: object.shape.inner, "
+              L"value: (0.42, 0.1))\n",
+              L"共用", "animateParameter shape param on a shared shape" },
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\ncreateShape(index: 0, type: star, points: 5, inner: 0.42)\n"
+              L"createObject(index: 0, size: (width: 10, height: 10), position: (x: 0, y: 0), "
+              L"shape: 0)\nanimateParameter(0, 500, object: object[0], "
+              L"parameter: object.shape.innr, value: (0.42, 0.1))\n",
+              L"没用到参数", "animateParameter misspelled generator param" },
         };
         for (const AnimBad& b : animBad) {
             wmove::Chart bc;
@@ -2461,6 +2483,131 @@ int RunSelfTest() {
             } else {
                 printf("[OK] modes: program and table agree (%.2f px, %.4f units, order %d,%d)\n",
                        worstPos, worstObj, stackA[0], stackA[1]);
+            }
+        }
+    }
+
+    // v12: a parametric shape is a function, so its parameters can move too.
+    // Program mode re-runs the generator every frame, table mode reads a track the
+    // compiler baked -- the same curve, and a whole-number parameter steps.
+    {
+        const wchar_t* morphChart =
+            L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
+            L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
+            L"createColor(index: 0, type: pure, rgb: \"#FFCC33\")\n"
+            L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
+            L"createShape(index: 1, type: ngon, sides: 5)\n"
+            L"createObject(index: 0, size: (width: 0.3, height: 0.3), "
+            L"position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), shape: 0)\n"
+            L"createObject(index: 1, size: (width: 0.2, height: 0.2), "
+            L"position: (x: 0.6, y: 0.1), fill: (type: color, color: 0), shape: 1)\n"
+            L"bindWindow(index: 0, target: self)\n"
+            L"animateParameter(0, 1000, object: obj(0), parameter: object.shape.inner, "
+            L"value: (0.42, 0.10))\n"
+            L"animateParameter(0, 1000, object: obj(1), parameter: object.shape.sides, "
+            L"value: (5, 9))\n";
+        wmove::Chart morph;
+        std::wstring err;
+        if (!wmove::ParseChartText(morphChart, morph, err)) {
+            printf("[FAIL] shape track: ");
+            WriteStdout(err);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::ObjectGeometry g = wmove::SampleObject(morph, 500.0, 0);
+            const bool sampled = g.genParams.size() == 1 && g.genParams[0].first == L"inner" &&
+                                 std::fabs(g.genParams[0].second - 0.26) < 1e-6;
+
+            const wmove::CompiledChart cc = wmove::CompileChart(morph);
+            const wmove::CompiledShape* star = cc.FindShape(0);
+            const wmove::CompiledShape* poly = cc.FindShape(1);
+            bool sameTopo = true;
+            bool bakedKeys = false;
+            if (star != nullptr) {
+                bakedKeys = star->track.size() > 8;
+                for (const wmove::ShapeKey& k : star->track) {
+                    if (k.topology != star->track.front().topology) {
+                        sameTopo = false;
+                    }
+                }
+            }
+            bool steps = false;
+            if (poly != nullptr && poly->track.size() >= 2) {
+                const size_t base = poly->track.front().ops.size();
+                for (const wmove::ShapeKey& k : poly->track) {
+                    if (k.ops.size() != base) {
+                        steps = true;
+                    }
+                }
+            }
+
+            // The two modes must draw the same outline for the continuous shape.
+            const wmove::ChartSource program(&morph);
+            const wmove::TableSource table(&cc);
+            double worstPath = 0.0;
+            bool pathShapeOk = true;
+            for (double t = 0.0; t <= morph.durationMs; t += 7.0) {
+                const auto a = program.ObjectsAt(t, 0);
+                const auto b = table.ObjectsAt(t, 0);
+                if (a.size() != 2 || b.size() != 2) {
+                    pathShapeOk = false;
+                    continue;
+                }
+                for (size_t k = 0; k < a.size(); ++k) {
+                    if (a[k].index != 0) {
+                        continue;   // the stepping shape is only asked to step
+                    }
+                    const auto& pa = a[k].shapePath;
+                    const auto& pb = b[k].shapePath;
+                    if (pa.size() != pb.size()) {
+                        pathShapeOk = false;
+                        continue;
+                    }
+                    for (size_t i = 0; i < pa.size(); ++i) {
+                        for (int j = 0; j < 3; ++j) {
+                            worstPath = std::fmax(worstPath,
+                                                  std::fabs(pa[i].p[j].x - pb[i].p[j].x));
+                            worstPath = std::fmax(worstPath,
+                                                  std::fabs(pa[i].p[j].y - pb[i].p[j].y));
+                        }
+                    }
+                }
+            }
+
+            bool roundOk = false;
+            const std::wstring tempDir = wmove::platform::TempDirectory();
+            if (star != nullptr && poly != nullptr && !tempDir.empty()) {
+                std::wstring file = tempDir + L"wmove-shape-track-selftest.wmb";
+                std::wstring fileErr;
+                wmove::CompiledChart loaded;
+                roundOk = wmove::SaveCompiled(cc, file, fileErr) &&
+                          wmove::LoadCompiled(file, loaded, fileErr) &&
+                          loaded.FindShape(0) != nullptr &&
+                          loaded.FindShape(1) != nullptr &&
+                          loaded.FindShape(0)->track.size() == star->track.size() &&
+                          loaded.FindShape(1)->track.size() == poly->track.size();
+                wmove::platform::RemoveFile(file);
+            }
+
+            if (!sampled) {
+                printf("[FAIL] shape track: SampleObject did not report the moving parameter\n");
+                ++failures;
+            } else if (!bakedKeys || !sameTopo) {
+                printf("[FAIL] shape track: v12 baked %s keys (topology stable=%d)\n",
+                       star == nullptr ? "no" : "some", sameTopo ? 1 : 0);
+                ++failures;
+            } else if (!steps) {
+                printf("[FAIL] shape track: a whole-number parameter did not step\n");
+                ++failures;
+            } else if (!pathShapeOk || worstPath > 1e-3) {
+                printf("[FAIL] shape track: program vs table outline drifted (%.5f)\n", worstPath);
+                ++failures;
+            } else if (!roundOk) {
+                printf("[FAIL] shape track: v12 track did not roundtrip through .wmb\n");
+                ++failures;
+            } else {
+                printf("[OK] shape track: %zu keys baked, outline %s, %.5f apart, roundtrip\n",
+                       star->track.size(), steps ? "steps" : "slides", worstPath);
             }
         }
     }
