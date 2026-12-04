@@ -1,6 +1,6 @@
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-11-29
+最后更新：2026-12-04
 ========================================================
 
 【一句话】
@@ -1485,3 +1485,108 @@ addObject 增加统一缩放 scale，形状可以独立设置宽高 / 半径；�
 
 【提交】
 * 6ff87de animateParameter: dot paths, object scale, shape size (wmb v9)
+
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-12-04（六组对象写法）
+========================================================
+
+【本轮：object 参数模型重做成六组，旧写法保留为 legacy】
+
+1) 两套解析器，靠文件头切换
+   - ChartSyntax { Legacy, Grouped }；ParseChartText / LoadChartFile 多一个
+     默认语法形参，文件里的 `Syntax:` 覆盖它：legacy / old / flat、
+     grouped / new / six。
+   - CLI：`--syntax legacy|grouped|new|six` 与 `--syntax=grouped`，
+     对 --play / --check / --compile / --diff 都生效。
+   - 面板：kIdSyntax = 2014 的下拉「旧写法 legacy / 六组写法 grouped」，
+     ui 里 CurrentSyntax() / SetDefaultSyntax() 把默认语法交给 LoadChartFile；
+     改下拉且当前是 .txt 会自动按新语法重载。
+   - 两套完全分开：grouped 下 addObject 只认六组，template 对象只认模板参数
+     （六组写进 override），不会和 legacy 的扁平参数混用。
+
+2) 六组语法（src/chart.cpp ParseGroupedObject）
+   addObject(index, size:(width,height,degree,scale,fixed),
+             position:(x,y,layer,anchor,center),
+             fill:(type none|color|img, color, path),
+             border:(type none|line, lineType, color, thick),
+             text:(align,margin,direction,content,font,color),
+             shape:(type,radius,width,height))
+   - anchor 默认 (0,0)、center 默认 (0.5,0.5)；缩放/旋转绕 center，
+     再平移补偿让 anchor 落在 position.x/y 上（CompileChart 里
+     co.x = o->x - anchorX*width）。文档里必须强调这两者不是一回事。
+   - layer 与窗口共用一套层级；同层按 index 升序画（后声明的在上）。
+     这条顺序是 legacy 的既有行为，改成降序会让旧谱面翻车，已回滚过。
+   - 模板：rect/rectangle、round/circle(radius .5)、rounded(radius .1)、
+     text/label；override 浅层合并，且 override 优先于模板顶层的简写
+     （实现是 overrideGroups 集合 + GroupOfTopKey/FindTop）。
+
+3) 颜色资源（ParseGroupedColorArgs / ApplyColorTemplate）
+   addColor(index, type: pure|gradient, rgb:"#RRGGBB", transparent:0..1)
+   addColor(index, type: gradient, gradientType: linear|radial|surround,
+            direction: 度, controlPoint:(x,y),
+            colorGroup((比例,"#RRGGBB",transparent), …))
+   - linear 的 direction：0° 左→右、顺时针正；radial/surround 用 controlPoint
+     相对被填充形状局部包围盒。
+   - 预设 colorTemplate：pure_white/black/gray/blue/red、sunset、ocean、
+     mono、rainbow；同样支持 override。
+   - ChartColor 增加 kind/gradientType/direction/controlX/controlY/stops；
+     ColorStop 字段是 ratio/r/g/b/a（不是 at/transparent，写 selftest 时踩过）。
+
+4) 渲染（src/player.cpp DrawStageObjects）
+   - fill none / color / img；img 走 LoadImageCached + SetClip(shapePath) 铺满。
+   - border 沿 shapePath 描边：solid/dashed/dotted/dash_dot/dash_dot_dot。
+   - 文字：FontFamily + FontStyleBold/Italic、UnitPixel、居中/左右/竖排、
+     margin 内缩、fontSize 百分比按对象高度。
+   - 渐变两个坑（都已修）：
+     a. LinearGradientBrush 默认 WrapModeTile，斜向渐变会在区间外镜像重复，
+        出现一道硬边；改成 RectF + angle 构造 + SetInterpolationColors 之后
+        SetWrapMode(WrapModeClamp)。
+     b. PathGradientBrush 的比例 1 在中心、0 在边界，直接喂 colorGroup 会让
+        径向渐变反色（中心深、边缘白）；颜色和位置要一起倒过来。
+
+5) 图片路径（LoadChartFile）
+   - 相对谱面目录解析，GetFullPathNameW 绝对化；绝对路径允许但不建议。
+   - 缺失 / 是目录：stderr 打 `[WARN] 图片不存在: <绝对路径>`（按路径只打一次），
+     不致命，fill 降级为空，其余照画。
+   - 中文 stderr 只能用 ToUtf8 + fwrite + fflush，wprintf/wcerr 在重定向下会丢字。
+
+6) 编译表 v10（src/compiled.cpp）
+   - 颜色表追加渐变字段；对象表追加 style block（layer/anchor/center/
+     fillKind/imagePath/border*/font*/align/direction/margins）。
+   - v10 之前的 .wmb 仍按缺省样式读入；charts 里 object-style.wmb 是历史中间
+     格式残留，基线上就读不了，不是本轮回归。
+
+【验证】
+* build.bat 构建成功（VS 2022 + vcpkg 的 GDI+）。
+* --selftest：PASS (0 failure(s))，含新增 13d2 grouped 用例
+  （六组解析、sunset、linear 色标、模板+override、layer/anchor/center、
+  dashed 边框、字体、编译后 x=0.4 的 anchor 补偿）。
+* charts 递归 --check：28 个 txt（含新增 object-grouped.txt），0 失败。
+* charts 递归 --diff：5 个失败（showcase-30s、units、object-cross-window、
+  self-demo、sweep-reveal），与 e36a27d 基线 worktree 的输出完全一致，属既有问题。
+* 20 个 .wmb 中 19 个可读；唯一失败的 object-style.wmb 基线同样失败。
+* 截图验收（1728x907）：linear 90 / radial / surround 三种渐变方向与色心正确、
+  图片按圆角裁剪、五种线型、旋转 16° 且 center(0.2,0.2) 支点正确、layer 叠放正确。
+
+【文档】
+* SYNTAX.md：头部指令表加 `Syntax:`；新增 5.4.2 六组写法（六组字段表、
+  anchor/center、layer、图片与警告、线型、字体、模板+override、颜色资源与
+  colorTemplate 预设表）；10.2 补 v10 布局；10.3 补 `--syntax`；10.4 补面板下拉。
+* SYNTAX.pdf 重出，32 页（mk_syntax_html.py + Edge headless --no-pdf-header-footer
+  + pypdf 查页数）。
+* README.md、charts/README.md 补两套写法与 object-grouped.txt。
+* 新增 charts/window/object-grouped.txt + charts/window/images/bg.png。
+
+【已知边界 / 待定】
+* grouped 目前不是默认语法（默认 legacy）；要不要改成默认还没定。
+* fixed:true 只在“只写一个尺寸”时复制另一个，宽高都写时不按比例推导。
+* surround 首尾不同色不校验也不警告，接缝会有一道硬边（文档里写了“建议同色”）。
+* shape 子参数只有 type/radius/width/height，没有独立定位。
+* border.color 允许引用渐变，但文档只按纯色说明。
+* animateParameter 还没扩到新样式字段（fontSize、border.thick 之类）。
+
+【提交】
+* 本轮改动：chart.h/chart.cpp、compiled.h/compiled.cpp、player.cpp、
+  ui.h/ui.cpp、main.cpp、SYNTAX.md/pdf、README.md、charts/README.md、
+  charts/window/object-grouped.txt、charts/window/images/bg.png。
