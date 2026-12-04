@@ -1,11 +1,5 @@
 #pragma once
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-
-#include <windows.h>
-
 #include <string>
 #include <vector>
 
@@ -154,7 +148,7 @@ struct CompiledWindow {
     int index = 0;
     double layer = 0.0;
     bool hasRect = false;   // addWindow declared its initial geometry
-    RECT rect{};
+    platform::Rect rect{};
     std::wstring bindingTitle;   // bindWindow target (empty = none)
     bool bindingExact = false;
     bool bindingSelf = false;    // bindWindow asked the player to spawn this window
@@ -182,7 +176,7 @@ struct CompiledChart {
 
     bool Empty() const { return windows.empty() || durationMs <= 0.0; }
     int SlotOf(int windowIndex) const;
-    const CompiledWindow* FindWindow(int windowIndex) const;
+    const CompiledWindow* WindowAt(int windowIndex) const;
 };
 
 // Resolve the whole timeline. `stepMs` is the table resolution (default 4 ms,

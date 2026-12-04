@@ -1,14 +1,10 @@
 #pragma once
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-
-#include <windows.h>
-
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include "platform/types.h"
 
 namespace wmove {
 
@@ -118,7 +114,7 @@ struct MoveSegment {
     bool              hasTransform = false;
     CoordSystem       fromCoord{};
     CoordSystem       toCoord{};
-    std::vector<POINT> points;  // >= 2
+    std::vector<platform::Point> points;  // >= 2
 };
 
 // controlSize(t1, t2, w0,h0, w1,h1): over [t1, t2] the window size eases
@@ -132,8 +128,8 @@ struct SizeSegment {
     int    group = 0;       // =[group:N] it belongs to, 0 = none
     std::vector<int> windows;   // <window=(A,B,…)> targets; empty = not specified
     int    reference = -1;      // <reference=N>: sizes scale with window N, -1 = absolute
-    SIZE   from{};
-    SIZE   to{};
+    platform::Size   from{};
+    platform::Size   to{};
 };
 
 // animateParameter(t1, t2, window: (A,B), x: (from, to), …):
@@ -279,8 +275,8 @@ struct TransformSegment {
 struct ChartWindow {
     int    index = 0;     // 1..255, unique within the chart
     size_t line = 0;
-    LONG   x = 0;         // initial left edge (px, already converted)
-    LONG   y = 0;         // initial top edge
+    int    x = 0;         // initial left edge (px, already converted)
+    int    y = 0;         // initial top edge
     double width = 0.0;   // initial size (px, already converted)
     double height = 0.0;
     double layer = 0.0;   // z axis, may be negative
@@ -547,7 +543,7 @@ struct Chart {
     size_t ParamAnimCount() const;
     const Group* FindGroup(int number) const;   // nullptr when the group is unused
     size_t WindowCount() const;
-    const ChartWindow* FindWindow(int index) const;   // nullptr when undeclared
+    const ChartWindow* WindowAt(int index) const;   // nullptr when undeclared
     const ChartColor* FindColor(int index) const;     // nullptr when undeclared
     const ChartShape* FindShape(int index) const;     // nullptr when undeclared
     const ChartObject* FindObject(int index) const;   // nullptr when undeclared
@@ -561,9 +557,9 @@ struct Chart {
 // a chart may move the window without ever resizing it, or vice versa.
 struct ChartSample {
     bool  hasPosition = false;   // both axes are from one move statement
-    POINT center{};
+    platform::Point center{};
     bool  hasSize = false;
-    SIZE  size{};
+    platform::Size  size{};
     // Per-axis values in window-centre px. animateParameter may drive only one
     // of them, so a consumer that needs both should fall back to what it last used.
     bool  hasX = false;

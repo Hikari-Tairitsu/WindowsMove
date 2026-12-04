@@ -79,7 +79,7 @@ private:
     };
 
     bool   Begin(const std::vector<WindowTarget>& targets, double speedScale, HWND keepAbove);
-    bool   InitialRect(int windowIndex, RECT& out) const;
+    bool   InitialRect(int windowIndex, platform::Rect& out) const;
     double LayerOf(int windowIndex) const;
     ChartSample SampleAt(double positionMs, int windowIndex) const;
     // Everything chart window `index` should paint at this instant (objects and

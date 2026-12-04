@@ -16,9 +16,11 @@ if errorlevel 1 (
 
 if not exist "%~dp0bin" mkdir "%~dp0bin"
 
-cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX ^
+cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /I"%~dp0src" ^
    /Fo:"%~dp0bin\\" /Fe:"%~dp0bin\\WindowsMove.exe" ^
-   "%~dp0src\\main.cpp" "%~dp0src\\move_window.cpp" ^
+   "%~dp0src\\main.cpp" "%~dp0src\\platform\\win32\\system_win32.cpp" ^
+   "%~dp0src\\platform\\win32\\window_win32.cpp" ^
+   "%~dp0src\\platform\\win32\\file_win32.cpp" ^
    "%~dp0src\\chart.cpp" "%~dp0src\\compiled.cpp" "%~dp0src\\player.cpp" ^
    "%~dp0src\\ui.cpp" ^
    /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib gdiplus.lib comctl32.lib comdlg32.lib shell32.lib winmm.lib dwmapi.lib

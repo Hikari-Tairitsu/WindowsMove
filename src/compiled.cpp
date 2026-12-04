@@ -95,7 +95,7 @@ int CompiledChart::SlotOf(int windowIndex) const {
     return -1;
 }
 
-const CompiledWindow* CompiledChart::FindWindow(int windowIndex) const {
+const CompiledWindow* CompiledChart::WindowAt(int windowIndex) const {
     const int slot = SlotOf(windowIndex);
     return slot < 0 ? nullptr : &windows[static_cast<size_t>(slot)];
 }
@@ -142,7 +142,7 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
     for (int idx : needed) {
         CompiledWindow w;
         w.index = idx;
-        if (const ChartWindow* decl = chart.FindWindow(idx)) {
+        if (const ChartWindow* decl = chart.WindowAt(idx)) {
             w.layer = decl->layer;
             if (decl->width > 0.0 && decl->height > 0.0) {
                 w.hasRect = true;
@@ -988,15 +988,15 @@ ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowInde
 
     if (blended) {
         out.hasPosition = true;
-        out.center.x = static_cast<LONG>(std::lround(bx));
-        out.center.y = static_cast<LONG>(std::lround(by));
+        out.center.x = static_cast<int>(std::lround(bx));
+        out.center.y = static_cast<int>(std::lround(by));
         out.hasExactCenter = chart.subpixelSamples;
         out.exactCenterX = bx;
         out.exactCenterY = by;
         if (a.flags & kSampleSize) {
             out.hasSize = true;
-            out.size.cx = static_cast<LONG>(std::lround(bw));
-            out.size.cy = static_cast<LONG>(std::lround(bh));
+            out.size.cx = static_cast<int>(std::lround(bw));
+            out.size.cy = static_cast<int>(std::lround(bh));
             out.hasExactSize = chart.subpixelSamples;
             out.exactSizeW = bw;
             out.exactSizeH = bh;
@@ -1010,16 +1010,16 @@ ChartSample SampleCompiled(const CompiledChart& chart, double ms, int windowInde
 
     if (a.flags & kSamplePosition) {
         out.hasPosition = true;
-        out.center.x = static_cast<LONG>(std::lround(a.x));
-        out.center.y = static_cast<LONG>(std::lround(a.y));
+        out.center.x = static_cast<int>(std::lround(a.x));
+        out.center.y = static_cast<int>(std::lround(a.y));
         out.hasExactCenter = chart.subpixelSamples;
         out.exactCenterX = a.x;
         out.exactCenterY = a.y;
     }
     if (a.flags & kSampleSize) {
         out.hasSize = true;
-        out.size.cx = static_cast<LONG>(std::lround(a.w));
-        out.size.cy = static_cast<LONG>(std::lround(a.h));
+        out.size.cx = static_cast<int>(std::lround(a.w));
+        out.size.cy = static_cast<int>(std::lround(a.h));
         out.hasExactSize = chart.subpixelSamples;
         out.exactSizeW = a.w;
         out.exactSizeH = a.h;
@@ -1216,7 +1216,7 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
 }
 
 double CompiledLayerOf(const CompiledChart& chart, int windowIndex) {
-    const CompiledWindow* w = chart.FindWindow(windowIndex);
+    const CompiledWindow* w = chart.WindowAt(windowIndex);
     return w ? w->layer : 0.0;
 }
 

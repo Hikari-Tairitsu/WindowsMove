@@ -1,10 +1,10 @@
-﻿#ifndef _WIN32_WINNT
+#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
 
 #include "player.h"
 
-#include "move_window.h"
+#include "platform/window.h"
 
 #include <algorithm>
 #include <cmath>
@@ -670,7 +670,7 @@ std::vector<int> StackOrder(const Chart& chart, const std::vector<int>& indices)
     keyed.reserve(indices.size());
     for (int idx : indices) {
         double layer = 0.0;
-        if (const ChartWindow* w = chart.FindWindow(idx)) {
+        if (const ChartWindow* w = chart.WindowAt(idx)) {
             layer = w->layer;
         }
         // Sort keys: layer ascending (bottom first), then -index so that a
@@ -909,27 +909,27 @@ double WindowPlayer::LayerOf(int windowIndex) const {
     if (compiled_) {
         return CompiledLayerOf(*compiled_, windowIndex);
     }
-    const ChartWindow* w = chart_ ? chart_->FindWindow(windowIndex) : nullptr;
+    const ChartWindow* w = chart_ ? chart_->WindowAt(windowIndex) : nullptr;
     return w ? w->layer : 0.0;
 }
 
-bool WindowPlayer::InitialRect(int windowIndex, RECT& out) const {
+bool WindowPlayer::InitialRect(int windowIndex, platform::Rect& out) const {
     if (compiled_) {
-        const CompiledWindow* w = compiled_->FindWindow(windowIndex);
+        const CompiledWindow* w = compiled_->WindowAt(windowIndex);
         if (!w || !w->hasRect) {
             return false;
         }
         out = w->rect;
         return true;
     }
-    const ChartWindow* w = chart_ ? chart_->FindWindow(windowIndex) : nullptr;
+    const ChartWindow* w = chart_ ? chart_->WindowAt(windowIndex) : nullptr;
     if (!w || w->width <= 0.0 || w->height <= 0.0) {
         return false;
     }
-    out.left = static_cast<LONG>(w->x);
-    out.top = static_cast<LONG>(w->y);
-    out.right = out.left + static_cast<LONG>(std::lround(w->width));
-    out.bottom = out.top + static_cast<LONG>(std::lround(w->height));
+    out.left = w->x;
+    out.top = w->y;
+    out.right = out.left + static_cast<int>(std::lround(w->width));
+    out.bottom = out.top + static_cast<int>(std::lround(w->height));
     return true;
 }
 
@@ -950,11 +950,11 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
         if (t.selfHosted) {
             // Player-made window: the chart's addWindow rect is the first frame,
             // so spawn it already at that spot.
-            RECT want{};
+            platform::Rect want{};
             if (!InitialRect(t.index, want)) {
-                const RECT vs = VirtualScreenBounds();
-                const LONG w = 200;
-                const LONG h = 120;
+                const platform::Rect vs = platform::VirtualScreenRect();
+                const int w = 200;
+                const int h = 120;
                 want.left = (vs.left + vs.right) / 2 - w / 2;
                 want.top = (vs.top + vs.bottom) / 2 - h / 2;
                 want.right = want.left + w;
@@ -979,7 +979,7 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
         } else if (!hwnd || !IsWindow(hwnd)) {
             continue;   // empty window: the chart may talk about it, nothing answers
         }
-        RestoreIfMaximized(hwnd);
+        platform::RestoreIfMaximized(reinterpret_cast<platform::WindowId>(hwnd));
 
         RECT wr{};
         if (!GetWindowRect(hwnd, &wr)) {
@@ -994,7 +994,7 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
 
         // The chart declares each window's initial state; snap to it before the
         // first frame so a chart starts from a known geometry.
-        RECT want{};
+        platform::Rect want{};
         if (InitialRect(t.index, want)) {
             const int w = static_cast<int>(want.right - want.left);
             const int h = static_cast<int>(want.bottom - want.top);

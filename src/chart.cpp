@@ -1,10 +1,8 @@
-﻿#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
-
 #include "chart.h"
 
-#include "move_window.h"
+#include "platform/file.h"
+#include "platform/system.h"
+#include "platform/window.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,70 +28,10 @@ struct RawLine {
 
 // ---- text helpers ---------------------------------------------------------
 
-bool ReadAllBytes(const std::wstring& path, std::vector<char>& out, std::wstring& error) {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) {
-        error = L"打不开文件（错误码 " + std::to_wstring(GetLastError()) + L"）";
-        return false;
-    }
-
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 ||
-        size.QuadPart > 8 * 1024 * 1024) {
-        error = L"文件为空或超过 8 MB";
-        CloseHandle(f);
-        return false;
-    }
-
-    out.resize(static_cast<size_t>(size.QuadPart));
-    size_t got = 0;
-    while (got < out.size()) {
-        DWORD chunk = 0;
-        DWORD want = static_cast<DWORD>(out.size() - got);
-        if (!ReadFile(f, out.data() + got, want, &chunk, nullptr) || chunk == 0) {
-            break;
-        }
-        got += chunk;
-    }
-    out.resize(got);
-    CloseHandle(f);
-    return got > 0;
-}
-
-std::wstring DecodeText(const std::vector<char>& bytes) {
-    if (bytes.size() >= 2 &&
-        static_cast<unsigned char>(bytes[0]) == 0xFF &&
-        static_cast<unsigned char>(bytes[1]) == 0xFE) {
-        return std::wstring(reinterpret_cast<const wchar_t*>(bytes.data() + 2),
-                            (bytes.size() - 2) / sizeof(wchar_t));
-    }
-
-    size_t skip = 0;
-    if (bytes.size() >= 3 &&
-        static_cast<unsigned char>(bytes[0]) == 0xEF &&
-        static_cast<unsigned char>(bytes[1]) == 0xBB &&
-        static_cast<unsigned char>(bytes[2]) == 0xBF) {
-        skip = 3;
-    }
-
-    const int count = static_cast<int>(bytes.size() - skip);
-    int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                   bytes.data() + skip, count, nullptr, 0);
-    if (need <= 0) {
-        need = MultiByteToWideChar(CP_ACP, 0, bytes.data() + skip, count, nullptr, 0);
-        if (need <= 0) {
-            return std::wstring();
-        }
-        std::wstring s(static_cast<size_t>(need), L'\0');
-        MultiByteToWideChar(CP_ACP, 0, bytes.data() + skip, count, s.data(), need);
-        return s;
-    }
-
-    std::wstring s(static_cast<size_t>(need), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, count, s.data(), need);
-    return s;
-}
+// File reading, text decoding and path canonicalisation are OS services; the
+// chart layer only parses text.
+using platform::DecodeText;
+using platform::ReadAllBytes;
 
 void Trim(std::wstring& s) {
     size_t b = 0;
@@ -1087,41 +1025,12 @@ int ParenDepth(const std::wstring& text) {
     return depth;
 }
 
-std::string ToUtf8(const std::wstring& text) {
-    std::string utf8;
-    const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
-                                         static_cast<int>(text.size()), nullptr, 0, nullptr,
-                                         nullptr);
-    if (need > 0) {
-        utf8.resize(static_cast<size_t>(need));
-        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
-                            utf8.data(), need, nullptr, nullptr);
-    }
-    return utf8;
-}
-
 // Warnings go to stderr as UTF-8 so redirection to a file stays readable; the
 // console code page is not something the chart loader should depend on.
 void WarnStderr(const std::wstring& text) {
-    const std::string utf8 = ToUtf8(text + L"\n");
+    const std::string utf8 = platform::ToUtf8(text + L"\n");
     std::fwrite(utf8.data(), 1, utf8.size(), stderr);
     std::fflush(stderr);
-}
-
-bool WriteBytes(const std::wstring& path, const std::wstring& text) {
-    const std::string utf8 = ToUtf8(text);
-    const char bom[3] = { '\xEF', '\xBB', '\xBF' };
-
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    DWORD wrote = 0;
-    const bool ok = WriteFile(f, bom, 3, &wrote, nullptr) &&
-                    WriteFile(f, utf8.data(), static_cast<DWORD>(utf8.size()), &wrote, nullptr);
-    CloseHandle(f);
-    return ok;
 }
 
 std::wstring ErrorFilePath(const std::wstring& chartPath) {
@@ -1137,34 +1046,29 @@ std::wstring ErrorFilePath(const std::wstring& chartPath) {
 // that a bad chart leaves a readable report behind instead of vanishing into a
 // status bar.
 void WriteErrorFile(const std::wstring& chartPath, const std::wstring& message) {
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-
-    wchar_t stamp[64] = {};
-    swprintf_s(stamp, L"%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay,
-               st.wHour, st.wMinute, st.wSecond);
+    const std::wstring stamp = platform::LocalTimeStamp();
 
     std::wstring body;
     body += L"WindowsMove 谱面诊断\r\n";
     body += L"谱面：" + chartPath + L"\r\n";
-    body += L"时间：" + std::wstring(stamp) + L"\r\n";
+    body += L"时间：" + stamp + L"\r\n";
     body += L"原因：" + message + L"\r\n";
     body += L"\r\n";
     body += L"改好谱面后重新载入，这个文件会在解析成功时自动删掉。\r\n";
 
-    WriteBytes(ErrorFilePath(chartPath), body);
+    platform::WriteUtf8File(ErrorFilePath(chartPath), body);
 }
 
 // ---- Bezier ---------------------------------------------------------------
 
 // De Casteljau on the control polygon: works for any number of points, so a
 // movePosition() with 2 points is a straight line and 4 points is a cubic.
-void EvaluateBezier(const std::vector<POINT>& pts, double u, double& x, double& y) {
+void EvaluateBezier(const std::vector<platform::Point>& pts, double u, double& x, double& y) {
     std::vector<double> px;
     std::vector<double> py;
     px.reserve(pts.size());
     py.reserve(pts.size());
-    for (const POINT& p : pts) {
+    for (const platform::Point& p : pts) {
         px.push_back(static_cast<double>(p.x));
         py.push_back(static_cast<double>(p.y));
     }
@@ -1673,7 +1577,7 @@ size_t Chart::WindowCount() const {
     return windows.size();
 }
 
-const ChartWindow* Chart::FindWindow(int index) const {
+const ChartWindow* Chart::WindowAt(int index) const {
     for (const ChartWindow& w : windows) {
         if (w.index == index) {
             return &w;
@@ -2712,7 +2616,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         return false;
     }
 
-    if (obj.window >= 0 && !chart.FindWindow(obj.window)) {
+    if (obj.window >= 0 && !chart.WindowAt(obj.window)) {
         error = AtLine(call.line, L"addObject 的 window " +
                                       std::to_wstring(obj.window) +
                                       L" 号窗口还没有用 addWindow 声明");
@@ -3780,7 +3684,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
     }
-    RECT vs = VirtualScreenBounds();
+    platform::Rect vs = platform::VirtualScreenRect();
     const double vw = static_cast<double>(vs.right - vs.left);
     const double vh = static_cast<double>(vs.bottom - vs.top);
     const bool chartPercent = (chart.coords == CoordUnits::Percent);
@@ -3900,7 +3804,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     error = AtLine(call.line, L"addWindow 的 x 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
-                win.x = static_cast<LONG>(std::llround(toX(v)));
+                win.x = static_cast<int>(std::llround(toX(v)));
                 hasX = true;
             } else if (name == L"y" || name == L"top") {
                 double v = 0.0;
@@ -3908,7 +3812,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     error = AtLine(call.line, L"addWindow 的 y 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
-                win.y = static_cast<LONG>(std::llround(toY(v)));
+                win.y = static_cast<int>(std::llround(toY(v)));
                 hasY = true;
             } else if (name == L"width" || name == L"w") {
                 double v = 0.0;
@@ -3979,7 +3883,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(call.line, L"addWindow 的坐标超出允许范围");
             return false;
         }
-        if (const ChartWindow* existing = chart.FindWindow(win.index)) {
+        if (const ChartWindow* existing = chart.WindowAt(win.index)) {
             error = AtLine(call.line, L"addWindow 的 index " + std::to_wstring(win.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
@@ -4416,7 +4320,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (call.reference >= 0 && call.reference != kScreenRef) {
-            if (call.reference != 0 && chart.FindWindow(call.reference) == nullptr) {
+            if (call.reference != 0 && chart.WindowAt(call.reference) == nullptr) {
                 error = AtLine(call.line, L"<reference=" + std::to_wstring(call.reference) +
                                               L"> 的窗口还没有用 addWindow 声明");
                 return false;
@@ -4445,7 +4349,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
                 if (cs.kind == CoordKind::Window) {
-                    if (cs.index != 0 && chart.FindWindow(cs.index) == nullptr) {
+                    if (cs.index != 0 && chart.WindowAt(cs.index) == nullptr) {
                         error = AtLine(call.line, L"<transform> 里的 " +
                                                       std::to_wstring(cs.index) +
                                                       L" 号窗口还没有用 addWindow 声明");
@@ -4474,7 +4378,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (index == 0) {
                 continue;   // 0 is the default window, no declaration needed
             }
-            if (chart.FindWindow(index) == nullptr) {
+            if (chart.WindowAt(index) == nullptr) {
                 error = AtLine(call.line, L"<window=(…)> 里的 " + std::to_wstring(index) +
                                               L" 号窗口还没有用 addWindow 声明");
                 return false;
@@ -5190,7 +5094,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (call.hasTransform) {
                     for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
                         if (cs.kind == CoordKind::Window && cs.index != 0 &&
-                            chart.FindWindow(cs.index) == nullptr) {
+                            chart.WindowAt(cs.index) == nullptr) {
                             error = AtLine(call.line, L"<transform> 里的窗口 " +
                                                           std::to_wstring(cs.index) +
                                                           L" 还没有用 addWindow 声明");
@@ -5327,7 +5231,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             for (const int index : targets) {
-                if (chart.FindWindow(index) != nullptr) {
+                if (chart.WindowAt(index) != nullptr) {
                     continue;
                 }
                 if (index == 0) {
@@ -5545,7 +5449,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (index == 0) {
                     continue;
                 }
-                if (chart.FindWindow(index) == nullptr) {
+                if (chart.WindowAt(index) == nullptr) {
                     error = AtLine(call.line, L"showObject 的 " + std::to_wstring(index) +
                                                   L" 号窗口还没有用 addWindow 声明");
                     return false;
@@ -5661,9 +5565,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 seg.startMs = startMs;
                 seg.endMs = endMs;
                 for (size_t k = 0; k + 1 < posNums.size(); k += 2) {
-                    POINT p{};
-                    p.x = static_cast<LONG>(std::llround(toX(posNums[k])));
-                    p.y = static_cast<LONG>(std::llround(toY(posNums[k + 1])));
+                    platform::Point p{};
+                    p.x = static_cast<int>(std::llround(toX(posNums[k])));
+                    p.y = static_cast<int>(std::llround(toY(posNums[k + 1])));
                     if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
                         error = AtLine(call.line, L"坐标超出允许范围");
                         return false;
@@ -5736,9 +5640,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             for (size_t i = 2; i + 1 < v.size(); i += 2) {
-                POINT p{};
-                p.x = static_cast<LONG>(std::llround(toX(v[i])));
-                p.y = static_cast<LONG>(std::llround(toY(v[i + 1])));
+                platform::Point p{};
+                p.x = static_cast<int>(std::llround(toX(v[i])));
+                p.y = static_cast<int>(std::llround(toY(v[i + 1])));
                 if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
                     error = AtLine(call.line, L"坐标超出允许范围");
                     return false;
@@ -6260,17 +6164,10 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
                            (obj.imagePath[2] == L'\\' || obj.imagePath[2] == L'/'))));
         std::wstring full = obj.imagePath;
         if (!absolute && !dir.empty()) {
-            full = dir + L"\\" + obj.imagePath;
+            full = platform::JoinPath(dir, obj.imagePath);
         }
-        wchar_t resolved[MAX_PATH * 2] = {};
-        DWORD n = GetFullPathNameW(full.c_str(), static_cast<DWORD>(std::size(resolved)),
-                                  resolved, nullptr);
-        if (n > 0 && n < std::size(resolved)) {
-            full.assign(resolved, n);
-        }
-        const DWORD attrs = GetFileAttributesW(full.c_str());
-        if (attrs == INVALID_FILE_ATTRIBUTES ||
-            (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        full = platform::AbsolutePath(full);
+        if (!platform::FileExists(full)) {
             if (warnedImages.find(full) == warnedImages.end()) {
                 warnedImages[full] = true;
                 WarnStderr(L"[WARN] 图片不存在: " + full);
@@ -6280,7 +6177,7 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
     }
 
     // A chart that parses again should not leave a stale report behind.
-    DeleteFileW(ErrorFilePath(path).c_str());
+    platform::RemoveFile(ErrorFilePath(path));
     return true;
 }
 
@@ -6296,7 +6193,7 @@ struct ScreenBox {
 
 const ScreenBox& Screen() {
     static const ScreenBox box = [] {
-        RECT vs = VirtualScreenBounds();
+        platform::Rect vs = platform::VirtualScreenRect();
         ScreenBox b;
         b.left = static_cast<double>(vs.left);
         b.top = static_cast<double>(vs.top);
@@ -6363,7 +6260,7 @@ LocalFrame FrameOf(const Chart& chart, double tMs, int refIndex, int depth) {
 
     // Whatever the motion did not say yet comes from the window's declared state.
     if (!haveW || !haveH || !haveX || !haveY) {
-        if (const ChartWindow* w0 = chart.FindWindow(refIndex)) {
+        if (const ChartWindow* w0 = chart.WindowAt(refIndex)) {
             if (!haveW || !haveH) {
                 w = static_cast<double>(w0->width);
                 h = static_cast<double>(w0->height);
@@ -6387,7 +6284,7 @@ LocalFrame FrameOf(const Chart& chart, double tMs, int refIndex, int depth) {
     f.top = cy - h / 2.0;
     f.ax = w / 2.0;
     f.ay = h / 2.0;
-    if (const ChartWindow* w0 = chart.FindWindow(refIndex)) {
+    if (const ChartWindow* w0 = chart.WindowAt(refIndex)) {
         f.ax = w0->anchorX * w;
         f.ay = w0->anchorY * h;
     }
@@ -6583,7 +6480,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             // With <transform> the origin slides from the start system to the
             // end system as the curve advances, so the path starts where the
             // start frame says and lands where the end frame says.
-            const auto Place = [&](double x, double y, double u) -> POINT {
+            const auto Place = [&](double x, double y, double u) -> platform::Point {
                 if (m.hasTransform) {
                     CoordOrigin a = OriginOf(chart, tMs, m.fromCoord, depth);
                     CoordOrigin b = OriginOf(chart, tMs, m.toCoord, depth);
@@ -6606,9 +6503,9 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                     x = LocalToScreenX(chart, frame, x);
                     y = LocalToScreenY(chart, frame, y);
                 }
-                POINT p{};
-                p.x = static_cast<LONG>(std::llround(x));
-                p.y = static_cast<LONG>(std::llround(y));
+                platform::Point p{};
+                p.x = static_cast<int>(std::llround(x));
+                p.y = static_cast<int>(std::llround(y));
                 out.hasExactCenter = true;
                 out.exactCenterX = x;
                 out.exactCenterY = y;
@@ -6623,7 +6520,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 out.hasPosition = true;
                 wrotePosition = true;
                 if (tMs >= g->endMs) {
-                    const POINT p = Place(static_cast<double>(m.points.back().x),
+                    const platform::Point p = Place(static_cast<double>(m.points.back().x),
                                           static_cast<double>(m.points.back().y), 1.0);
                     out.center = p;
                     continue;
@@ -6636,7 +6533,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 out.hasPosition = true;
                 wrotePosition = true;
                 if (local >= m.endMs) {
-                    const POINT p = Place(static_cast<double>(m.points.back().x),
+                    const platform::Point p = Place(static_cast<double>(m.points.back().x),
                                           static_cast<double>(m.points.back().y), 1.0);
                     out.center = p;
                     continue;
@@ -6676,8 +6573,8 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 out.hasExactSize = true;
                 out.exactSizeW = w;
                 out.exactSizeH = h;
-                out.size.cx = static_cast<LONG>(std::llround(w));
-                out.size.cy = static_cast<LONG>(std::llround(h));
+                out.size.cx = static_cast<int>(std::llround(w));
+                out.size.cy = static_cast<int>(std::llround(h));
             };
             double lt = local;
             if (g) {
@@ -6790,9 +6687,9 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             } else {
                 out.hasSize = true;
                 if (p.prop == WindowParamProp::Width) {
-                    out.size.cx = static_cast<LONG>(std::llround(value));
+                    out.size.cx = static_cast<int>(std::llround(value));
                 } else {
-                    out.size.cy = static_cast<LONG>(std::llround(value));
+                    out.size.cy = static_cast<int>(std::llround(value));
                 }
             }
         }
@@ -6806,7 +6703,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
         if (!TargetsWindow(tr.windows)) {
             continue;
         }
-        const auto PositionOf = [&](const MoveSegment& m, double local) -> POINT {
+        const auto PositionOf = [&](const MoveSegment& m, double local) -> platform::Point {
             const double span = m.endMs - m.startMs;
             double u = (span > 0.0) ? (local - m.startMs) / span : 1.0;
             u = std::clamp(u, 0.0, 1.0);
@@ -6820,9 +6717,9 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                     y = InSystemY(chart, o, y);
                 }
             }
-            POINT p{};
-            p.x = static_cast<LONG>(std::llround(x));
-            p.y = static_cast<LONG>(std::llround(y));
+            platform::Point p{};
+            p.x = static_cast<int>(std::llround(x));
+            p.y = static_cast<int>(std::llround(y));
             return p;
         };
         double lo = std::min(tr.a.masterStartMs, tr.b.masterStartMs);
@@ -6870,8 +6767,8 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
                 local = ClockLocalMs(*tc, tMs, chart.bpm);
             }
         }
-        const POINT pa = PositionOf(tr.a, local);
-        const POINT pb = PositionOf(tr.b, local);
+        const platform::Point pa = PositionOf(tr.a, local);
+        const platform::Point pb = PositionOf(tr.b, local);
         const double x = static_cast<double>(pa.x) + (static_cast<double>(pb.x) - pa.x) * w;
         const double y = static_cast<double>(pa.y) + (static_cast<double>(pb.y) - pa.y) * w;
         out.hasPosition = true;
@@ -6879,14 +6776,14 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
         out.hasY = true;
         out.x = x;
         out.y = y;
-        out.center.x = static_cast<LONG>(std::llround(x));
-        out.center.y = static_cast<LONG>(std::llround(y));
+        out.center.x = static_cast<int>(std::llround(x));
+        out.center.y = static_cast<int>(std::llround(y));
     }
 
     if (out.hasX && out.hasY) {
         out.hasPosition = true;
-        out.center.x = static_cast<LONG>(std::llround(out.x));
-        out.center.y = static_cast<LONG>(std::llround(out.y));
+        out.center.x = static_cast<int>(std::llround(out.x));
+        out.center.y = static_cast<int>(std::llround(out.y));
     }
 
     for (SampleMemo& m : g_sampleMemo) {

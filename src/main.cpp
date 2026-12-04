@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "chart.h"
-#include "move_window.h"
+#include "platform/window.h"
 #include "player.h"
 #include "compiled.h"
 #include "ui.h"
@@ -108,7 +108,7 @@ void PrintW(const std::wstring& text) {
 }
 
 void PrintMonitors() {
-    auto monitors = wmove::EnumMonitorsSorted();
+    auto monitors = wmove::platform::Monitors();
     printf("Detected %zu monitor(s):\n", monitors.size());
     for (size_t i = 0; i < monitors.size(); ++i) {
         const auto& m = monitors[i];
@@ -753,7 +753,7 @@ int RunSelfTest() {
             printf("\n");
             ++failures;
         } else {
-            const RECT vs = wmove::VirtualScreenBounds();
+            const wmove::platform::Rect vs = wmove::platform::VirtualScreenRect();
             const long vw = vs.right - vs.left;
             const long vh = vs.bottom - vs.top;
             const wmove::ChartSample sm = wmove::SampleChart(c, 1000.0);
@@ -1276,7 +1276,7 @@ int RunSelfTest() {
                 const std::vector<wmove::DrawnObject> w0 = wmove::ObjectsForWindow(cc, 500.0, 0);
                 const std::vector<wmove::DrawnObject> w1 = wmove::ObjectsForWindow(cc, 500.0, 1);
                 const std::vector<wmove::DrawnObject> late = wmove::ObjectsForWindow(cc, 1500.0, 1);
-                const RECT vs = wmove::VirtualScreenBounds();
+                const wmove::platform::Rect vs = wmove::platform::VirtualScreenRect();
                 const double screenW = static_cast<double>(vs.right - vs.left);
                 const bool okPlay = w0.size() == 1 && w1.empty() && late.size() == 1 &&
                                     w0[0].space == 1 &&
@@ -1498,7 +1498,7 @@ int RunSelfTest() {
                 printf("\n");
                 ++failures;
             } else {
-                const RECT vs = wmove::VirtualScreenBounds();
+                const wmove::platform::Rect vs = wmove::platform::VirtualScreenRect();
                 const double vh = static_cast<double>(vs.bottom - vs.top);
                 const wmove::ChartSample mid = wmove::SampleChart(uc, 500.0, 0);
                 const wmove::Group* g1 = uc.FindGroup(1);
@@ -1549,7 +1549,7 @@ int RunSelfTest() {
                 printf("\n");
                 ++failures;
             } else {
-                const RECT vs = wmove::VirtualScreenBounds();
+                const wmove::platform::Rect vs = wmove::platform::VirtualScreenRect();
                 const double vw = static_cast<double>(vs.right - vs.left);
                 const wmove::ChartSample end = wmove::SampleChart(mc, 500.0, 0);
                 const bool ok =
@@ -2019,12 +2019,12 @@ int RunSelfTest() {
                 PrintW(error);
                 printf("\n");
                 ++failures;
-            } else if (wc.WindowCount() != 2 || wc.FindWindow(2) == nullptr ||
-                       wc.FindWindow(5) == nullptr) {
+            } else if (wc.WindowCount() != 2 || wc.WindowAt(2) == nullptr ||
+                       wc.WindowAt(5) == nullptr) {
                 fail("addWindow should register two windows");
-            } else if (wc.FindWindow(2)->x != 192 || wc.FindWindow(2)->y != 216 ||
-                       wc.FindWindow(2)->width != 480.0 || wc.FindWindow(2)->height != 108.0 ||
-                       wc.FindWindow(2)->layer != 2.5) {
+            } else if (wc.WindowAt(2)->x != 192 || wc.WindowAt(2)->y != 216 ||
+                       wc.WindowAt(2)->width != 480.0 || wc.WindowAt(2)->height != 108.0 ||
+                       wc.WindowAt(2)->layer != 2.5) {
                 fail("addWindow should store the converted initial geometry and layer");
             } else {
                 printf("[OK] addWindow: index 2 at (192,216) 480x108 layer 2.5, index 5 registered\n");
@@ -2123,7 +2123,7 @@ int RunSelfTest() {
                 const bool okParam = ac.ParamAnimCount() == 2 && ac.clocks[1].params.size() == 1 &&
                                      ac.clocks[1].params[0].from == 120.0 &&
                                      ac.clocks[1].params[0].to == 360.0 &&
-                                     ac.FindWindow(0) != nullptr;
+                                     ac.WindowAt(0) != nullptr;
                 if (!okX || !okHold || !okParam) {
                     printf("[FAIL] animateParameter: x=%.0f hasX=%d hasY=%d params=%zu\n", mid.x,
                            mid.hasX ? 1 : 0, mid.hasY ? 1 : 0, ac.ParamAnimCount());

@@ -1,4 +1,4 @@
-﻿#ifndef _WIN32_WINNT
+#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
 
@@ -18,7 +18,7 @@
 #include <set>
 
 #include "chart.h"
-#include "move_window.h"
+#include "platform/window.h"
 #include "player.h"
 #include "compiled.h"
 
@@ -921,7 +921,7 @@ void StartPick() {
     wc.lpszClassName = kPickClass;
     RegisterClassExW(&wc);
 
-    RECT vs = wmove::VirtualScreenBounds();
+    const wmove::platform::Rect vs = wmove::platform::VirtualScreenRect();
     g_pick = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                              kPickClass, L"pick", WS_POPUP,
                              vs.left, vs.top, vs.right - vs.left, vs.bottom - vs.top,
@@ -1192,23 +1192,23 @@ void OnHotkey(int hotkeyId) {
     }
     switch (hotkeyId) {
         case kSnapLeft:
-            wmove::SnapToSide(target, 0);
+            (void)wmove::platform::SnapToSide(wmove::platform::FromNativeHandle(target), 0);
             break;
         case kSnapRight:
-            wmove::SnapToSide(target, 1);
+            (void)wmove::platform::SnapToSide(wmove::platform::FromNativeHandle(target), 1);
             break;
         case kMaximize:
-            wmove::ToggleMaximize(target);
+            (void)wmove::platform::ToggleMaximize(wmove::platform::FromNativeHandle(target));
             break;
         case kCenter:
-            wmove::CenterOnMonitor(target);
+            (void)wmove::platform::CenterOnMonitor(wmove::platform::FromNativeHandle(target));
             break;
         case kNextMonitor:
-            wmove::MoveToAdjacentMonitor(target, +1);
+            (void)wmove::platform::MoveToAdjacentMonitor(wmove::platform::FromNativeHandle(target), +1);
             break;
         default:
             if (hotkeyId >= kMonitorBase && hotkeyId < kMonitorBase + 9) {
-                wmove::MoveToMonitorIndex(target, hotkeyId - kMonitorBase + 1);
+                (void)wmove::platform::MoveToMonitorIndex(wmove::platform::FromNativeHandle(target), hotkeyId - kMonitorBase + 1);
             }
             break;
     }
