@@ -2590,9 +2590,8 @@ animateParameter(t1, t2, object: obj(N), parameter: object.shape.blend,
   就把 blend 写在 createShape 上，或让 Duration 与动画对齐。
 - #3 ARAP 仍未做：只有需要「转动 / 关节」的动作才值得加，前提是先有 #1 的
   对应（已经有了，BuildAlign 就是）。
-- 截图：grab4.ps1 这次抓到的三张是同一位图（md5 一样），说明 stage 的首帧
-  被 PrintWindow 缓存了，窗口被挡时不会再收到 WM_PAINT。要抓中间帧得先把
-  stage 窗口提到前台再抓，或者给播放器加一个 --seek=<ms> 之类的开关。
+- 截图：grab4.ps1 这次抓到的三张是同一位图（md5 一样）。当时以为是
+  PrintWindow 缓存，其实是播放器压根没重绘（见下一节）。
 
 【第二轮测试补记（2026-12-05，同一天）】
 - 造了一张 stress.wmc：四个 morph 并排（star→ngon、cross→arrow 带
@@ -2606,3 +2605,52 @@ animateParameter(t1, t2, object: obj(N), parameter: object.shape.blend,
 - 顺手把两条报错写得更有用：type 的提示带上别名（align（linear）），
   from / to 没有轮廓时点名是哪一侧、并说明 rect / round 不行。
 - SYNTAX.pdf 仍是 add* 时代的旧版，没跟着改。
+
+【第三轮：shape-blend 播不动，是播放器的判断漏了轮廓（2026-12-05）】
+
+起因：用户回报 shape-blend 确实失败了。--check / --diff / --selftest 全绿，
+但 stage 上从头到尾是同一张图（rest 状态：星、十字、菱形环）。
+
+根因：player.cpp 的 SameObjects 逐字段比 DrawnObject，唯独没有比
+shapePath。morph 的形状 kind 一直是 Path、半径 / 宽高 / 颜色都不变，只有
+轮廓点在动，于是播放器认为「这一帧没变化」，直接 continue，不 Repaint。
+任何「轮廓变但字段不变」的动画都栽在这一条上：morph 是第一个。
+
+修法（e2035b9）：加 SamePath（比 cmd 与 3 个控制点），拼进 SameObjects。
+
+复现与验收：grab7.ps1（改成 CopyFromScreen：先把 stage 提到前台、贴到
+左上角，再截屏幕，PrintWindow 拿的一直是旧位图）。修前 g7-0..4 五张 md5
+完全相同（1FEDF31E…），修后 g8-0 立刻不同。
+
+修好之后能看，但只算「能看」——把 blend 从 0 到 1 排成八格截了一张
+diag-frames.wmc（三行：star5→ngon7、cross→arrow、带洞方块→ngon6）：
+
+- star5→ngon7：可接受。五个尖角逐步收回成七边形，中间几格外轮廓有点
+  哆嗦（96 点里尖端对不齐整）。
+- cross→arrow：难看。十字 12 个角、箭头 7 个角，刚性平移对不齐，两只竖臂
+  往右折、中间鼓出一个包，0.5 附近像条鱼。
+- 带洞方块→ngon6（field）：孔在 blend 0.3 左右就闭合了，之后一直是实心。
+  这不是 bug，是 SDF 线性混合的算术结果（孔中心处 (1-t)(-0.22)+t(0.5)=0
+  解出 t≈0.3）。
+
+结论：语义怎么改都不会让 cross→arrow 变好看，缺的是「角对角」的对应。
+下一步要么把 BestShift 换成角点单调 DP 匹配，要么按用户新提的
+animateParameter 广义参数语义重做入口（见下）。
+
+【待定：animateParameter 的广义参数语义（用户 2026-12-05 提）】
+
+用户原话大意：把 animateParameter 的语义扩成「动画化广义参数」，允许把
+参数组作为整体纳入；要取这个 object 当前的参数状态就加一个 identity，
+像 value: (identity, cross)、value: (shape[1], identity)，后一种是指先
+突变到 shape[1] 再变回原样。
+
+我理解成：parameter 可以指向一个参数组（object.shape 这种整体），每端的
+value 是一个「形状状态」——字面量 / 别的形状的编号 / identity（对象自己
+在谱面里声明的样子）；两端的差用 morph 补，value 写成不同类时则直接切。
+
+还没拍板的三点：
+1. 组内数值参数（points、inner、arm…）是整体跟着变，还是允许只写其中
+   一两个？（影响轨道里存「状态」还是「覆盖表」）
+2. 现有的 createShape(type: morph, from:, to:, blend:) 要不要保留？
+   保留 = 两套入口都能走；不保留 = 老谱面全部改写成 shape 组动画。
+3. identity 只用于 shape，还是 position / size 也能用？
