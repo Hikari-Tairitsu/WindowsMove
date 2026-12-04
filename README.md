@@ -7,9 +7,9 @@
 ```bat
 build.bat                                     :: 生成 bin\WindowsMove.exe（VS 2026 / v145 / x64）
 bin\WindowsMove.exe                           :: 打开面板，加载谱面后播放
-bin\WindowsMove.exe --check charts\basic\demo.txt   :: 只解析 + 采样，不动窗口
-bin\WindowsMove.exe --compile charts\basic\demo.txt :: 编译成 charts\basic\demo.wmb（给播放器读的轨迹表）
-bin\WindowsMove.exe --play charts\basic\demo.wmb    :: 直接播放编译文件
+bin\WindowsMove.exe --check charts\basic\hello.txt   :: 只解析 + 采样，不动窗口
+bin\WindowsMove.exe --compile charts\basic\hello.txt :: 编译成 charts\basic\hello.wmb（给播放器读的轨迹表）
+bin\WindowsMove.exe --play charts\basic\hello.wmb    :: 直接播放编译文件
 bin\WindowsMove.exe --selftest                :: 自测
 ```
 
@@ -38,13 +38,13 @@ controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
 - **谱面逻辑**：Arcaea —— 用一份带时间轴的谱面（`.aff` 那种思路）驱动动画，配合操作组、缓动切线来做「手感」。
 - **程序功能**：Rhythm Doctor —— 用「节奏事件」去操控画面上的东西做演出，这里是拿真窗口代替贴图。
 
-`charts\animate\parabola-demo.txt` 是这两点最小的结合：窗口从左上角平抛出去（二次贝塞尔正好是精确抛物线），落到右下角后砸扁。（记得先把里面的 `Target:` 改成你要折腾的窗口标题。）
+`charts\basic\hello.txt` 是这两点最小的结合：窗口从左上角平抛出去（二次贝塞尔正好是精确抛物线），落到右下角后砸扁。（记得先把里面的 `Target:` 改成你要折腾的窗口标题。）
 
 ## 文档
 
-- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位（全局 `Units` / `CoordUnits` + 单个值的 `ms` / `s` / `m` / `bt` / `px` / `pt`）、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、坐标系（`<reference=N>` 含 `screen` / `-1`、`<transform:(起点,终点)>` 里的 `window(-1)`、窗口可选 `anchor` 锚点）、两条轨迹的过渡 `<… transform=(A,B) …>{…}~>{…}`、窗口绑定 `bindWindow`（绑定真实窗口 / `target: self` 自行生成 / 留空）、显示对象 `addObject` / `showObject`（对象默认屏幕绝对坐标、窗口作取景框，也能用 `space: view` 挂回窗口客户区；`scale` 统一缩放；`addColor` / `addShape` 提供可复用的颜色、圆 / 圆角矩形、透明度与旋转；`animateParameter` 支持 `object[1].scale`、`object[1].shape.radius`、`window[0].x` 这类点路径）、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
-- **两套对象写法** —— 旧写法（扁平参数，默认）和六组写法（`size` / `position` / `fill` / `border` / `text` / `shape`）并行维护，靠文件头 `Syntax: grouped` 或命令行 `--syntax=grouped`、面板「对象写法」下拉切换，同一份谱面里不混用。六组写法补上了渐变（`colorGroup` + `colorTemplate`）、图片填充、边框线型、字体、`anchor` / `center` 分离和 `position.layer`，详见 SYNTAX 5.4.2，示例 `charts\window\object-grouped.txt`。
-- `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单和每个文件的用途见 `charts\README.md`；想一次看全语法就从 `charts\showcase-15s.txt` 开始
+- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位（全局 `Units` / `CoordUnits` + 单个值的 `ms` / `s` / `m` / `bt` / `px` / `pt`）、贝塞尔、尺寸动画、计时器（`addClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、坐标系（`<reference=N>` 含 `screen` / `-1`、`<transform:(起点,终点)>` 里的 `window(-1)`、窗口可选 `anchor` 锚点）、两条轨迹的过渡 `<… transform=(A,B) …>{…}~>{…}`、窗口绑定 `bindWindow`（绑定真实窗口 / `target: self` 自行生成 / 留空）、显示对象 `addObject` / `showObject`（对象只有 `size` / `position` / `fill` / `border` / `text` / `shape` 六组参数：`addColor` 提供纯色与 `linear` / `radial` / `surround` 渐变、`fill.type:img` 图片填充、边框线型、字体、`anchor` / `center` 分离、`position.layer`；`animateParameter` 支持 `object[1].scale`、`object[1].shape.radius`、`window[0].x` 这类点路径）、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
+- **六组对象写法** —— `addObject` 只有 `size` / `position` / `fill` / `border` / `text` / `shape` 六组参数，没有别的写法可切；模板用 `template:` 加扁平模板参数，要写六组就放进 `override`。示例 `charts\window\object-grouped.txt`（六组 + 三种渐变 + 图片填充 + 虚线边框 + 旋转），详见 SYNTAX 5.4。
+- `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单见 `charts\README.md`；旧写法的示例与旧源码整体收在 `archive\2026-12-04-pre-grouped\`
 - 操作面板 —— 载入 / 重载 / 播放（暂停、继续）/ 编译；进度和倍速都是「滑条 + 输入框」，填数字回车就能精确跳转或改倍速（详见 SYNTAX 第 10.4 节）
 - `HANDOFF.txt` —— 交接文档：源码结构、构建陷阱、常见坑、待办。
 

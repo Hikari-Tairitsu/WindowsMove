@@ -1,8 +1,7 @@
 # 六组写法：size / position / fill / border / text / shape
-# 文件头的 Syntax: grouped 决定用新解析器；同一份谱面里不能再混写旧扁平参数。
+# 对象只认这六组参数，模板的扁平参数也可以直接写在 addObject 上。
 # 颜色是独立资源：type:pure 是纯色，type:gradient 走 colorGroup 色标。
 # 这里用 space:view，所以坐标按窗口客户区比例算。
-Syntax:grouped
 Target:WindowsMove
 Units:ms
 CoordUnits:percent

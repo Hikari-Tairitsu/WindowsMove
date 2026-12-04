@@ -1,0 +1,10 @@
+# 最小谱面：只有窗口，没有对象
+# 把 Target 改成你要折腾的窗口标题，然后 bin\WindowsMove.exe --play charts\basic\hello.txt
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:4000
+
+# 开场在左上角，2.6 秒滑到右下角并缩小（3 点二次贝塞尔）
+movePosition(0, 1800, 0.2, 0.2, 0.8, 0.2, 0.8, 0.8)
+controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)

@@ -294,11 +294,10 @@ std::wstring WithExtension(const std::wstring& path, const wchar_t* ext) {
 
 // --compile: text score -> compiled table, the step between authoring and
 // playback. The .wmb file is for the player, not for people.
-int RunCompile(const std::wstring& file, const std::wstring& outPath,
-               wmove::ChartSyntax syntax = wmove::ChartSyntax::Legacy) {
+int RunCompile(const std::wstring& file, const std::wstring& outPath) {
     wmove::Chart chart;
     std::wstring error;
-    if (!wmove::LoadChartFile(file, chart, error, syntax)) {
+    if (!wmove::LoadChartFile(file, chart, error)) {
         printf("[FAIL] ");
         PrintW(error);
         printf("\n");
@@ -384,11 +383,10 @@ int RunCheckCompiled(const std::wstring& file) {
 
 // --diff: compile in memory and compare the table against direct sampling, so
 // the compile step can be verified without watching windows move.
-int RunDiff(const std::wstring& file,
-            wmove::ChartSyntax syntax = wmove::ChartSyntax::Legacy) {
+int RunDiff(const std::wstring& file) {
     wmove::Chart chart;
     std::wstring error;
-    if (!wmove::LoadChartFile(file, chart, error, syntax)) {
+    if (!wmove::LoadChartFile(file, chart, error)) {
         printf("[FAIL] ");
         PrintW(error);
         printf("\n");
@@ -449,10 +447,15 @@ int RunDiff(const std::wstring& file,
                         a[k].shapeHeightPercent != b[k].shapeHeightPercent ||
                         std::fabs(a[k].shapeWidth - b[k].shapeWidth) > 1e-9 ||
                         std::fabs(a[k].shapeHeight - b[k].shapeHeight) > 1e-9 ||
-                        a[k].colorR != b[k].colorR || a[k].colorG != b[k].colorG ||
-                        a[k].colorB != b[k].colorB || std::fabs(a[k].colorA - b[k].colorA) > 1e-9 ||
-                        a[k].textR != b[k].textR || a[k].textG != b[k].textG ||
-                        a[k].textB != b[k].textB || std::fabs(a[k].textA - b[k].textA) > 1e-9) {
+                        a[k].fillKind != b[k].fillKind || a[k].imagePath != b[k].imagePath ||
+                        std::fabs(a[k].fillPaint.a - b[k].fillPaint.a) > 1e-9 ||
+                        a[k].fillPaint.r != b[k].fillPaint.r ||
+                        a[k].fillPaint.g != b[k].fillPaint.g ||
+                        a[k].fillPaint.b != b[k].fillPaint.b ||
+                        std::fabs(a[k].textPaint.a - b[k].textPaint.a) > 1e-9 ||
+                        a[k].textPaint.r != b[k].textPaint.r ||
+                        a[k].textPaint.g != b[k].textPaint.g ||
+                        a[k].textPaint.b != b[k].textPaint.b) {
                         d = 1000000.0;
                         break;
                     }
@@ -481,14 +484,13 @@ int RunDiff(const std::wstring& file,
     return (worstPos <= 1.0 && worstSize <= 1.0 && worstObj <= 1e-3) ? 0 : 2;
 }
 
-int RunCheck(const std::wstring& file,
-             wmove::ChartSyntax syntax = wmove::ChartSyntax::Legacy) {
+int RunCheck(const std::wstring& file) {
     if (IsCompiledFile(file)) {
         return RunCheckCompiled(file);
     }
     wmove::Chart chart;
     std::wstring error;
-    if (!wmove::LoadChartFile(file, chart, error, syntax)) {
+    if (!wmove::LoadChartFile(file, chart, error)) {
         printf("[FAIL] ");
         PrintW(error);
         printf("\n");
@@ -992,10 +994,10 @@ int RunSelfTest() {
             const wchar_t* objChart =
                 L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.2, y: 0.2, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addObject(index: 1, window: 0, position: (0.1, 0.1), size: (0.8, 0.2), "
-                L"text: \"hello, world\")\n"
-                L"addObject(index: 2, window: 0, position: (0.1, 0.4), size: (0.8, 0.2), "
-                L"text: \"view\", space: view)\n"
+                L"addObject(index: 1, window: 0, size: (width: 0.8, height: 0.2), "
+                L"position: (x: 0.1, y: 0.1), text: (content: \"hello, world\"))\n"
+                L"addObject(index: 2, window: 0, space: view, size: (width: 0.8, height: 0.2), "
+                L"position: (x: 0.1, y: 0.4), text: (content: \"view\"))\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 2000, 0.5, 0.5, 0.6, 0.5)\n";
             wmove::Chart oc;
@@ -1032,14 +1034,16 @@ int RunSelfTest() {
             const wchar_t* styleChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addColor(index: 0, value: \"#3366CC\")\n"
-                L"addColor(index: 1, rgb: (255, 0, 0), alpha: 0.5)\n"
-                L"addColor(index: 2, r: 10, g: 20, b: 30, alpha: 0.75)\n"
-                L"addShape(index: 0, type: rounded, radius: 0.1)\n"
-                L"addObject(index: 0, position: (0.1, 0.1), size: (0.8, 0.3), "
-                L"shape: 0, color: 0, textColor: 1, transparent: 0.25, degree: 30, radius: 0.2)\n"
-                L"addObject(index: 1, position: (0.1, 0.6), size: (0.8, 0.3), "
-                L"shape: round, color: 1, text: \"ellipse\")\n"
+                L"addColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
+                L"addColor(index: 1, type: pure, rgb: \"#FF0000\", transparent: 0.5)\n"
+                L"addColor(index: 2, type: pure, rgb: \"#0A141E\", transparent: 0.25)\n"
+                L"addObject(index: 0, size: (width: 0.8, height: 0.3, degree: 30), "
+                L"position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), "
+                L"text: (content: \"style\", color: 1), "
+                L"shape: (type: rounded, radius: 0.2))\n"
+                L"addObject(index: 1, size: (width: 0.8, height: 0.3), "
+                L"position: (x: 0.1, y: 0.6), fill: (type: color, color: 1), "
+                L"text: (content: \"ellipse\"), shape: (type: round))\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
             wmove::Chart style;
@@ -1051,13 +1055,11 @@ int RunSelfTest() {
                 ++failures;
             } else {
                 const wmove::CompiledChart cc = wmove::CompileChart(style);
-                const bool tables = cc.colors.size() == 3 && cc.shapes.size() == 1 &&
+                const bool tables = cc.colors.size() == 3 && cc.shapes.empty() &&
                                     cc.colors[0].r == 0x33 && cc.colors[0].g == 0x66 &&
                                     cc.colors[0].b == 0xCC && cc.colors[1].a == 128 &&
                                     cc.colors[2].r == 10 && cc.colors[2].g == 20 &&
-                                    cc.colors[2].b == 30 && cc.colors[2].a == 191 &&
-                                    cc.shapes[0].kind == static_cast<int>(
-                                                            wmove::ObjectShapeKind::Rounded);
+                                    cc.colors[2].b == 30 && cc.colors[2].a == 191;
                 const bool fields = cc.objectTable.size() == 2 &&
                                     cc.objectTable[0].color == 0 &&
                                     cc.objectTable[0].textColor == 1 &&
@@ -1065,16 +1067,15 @@ int RunSelfTest() {
                                                                     wmove::ObjectShapeKind::Rounded) &&
                                     cc.objectTable[0].shapeRadiusPercent &&
                                     std::fabs(cc.objectTable[0].shapeRadius - 0.2) < 1e-9 &&
-                                    std::fabs(cc.objectTable[0].transparent - 0.25) < 1e-9 &&
                                     std::fabs(cc.objectTable[0].degree - 30.0) < 1e-9 &&
                                     cc.objectTable[1].shapeKind == static_cast<int>(
                                                                     wmove::ObjectShapeKind::Round);
                 const wmove::DrawnObject a = wmove::ObjectsForWindow(cc, 0.0, 0)[0];
                 const bool drawn = a.shapeKind == static_cast<int>(
                                                        wmove::ObjectShapeKind::Rounded) &&
-                                   a.colorR == 0x33 && a.colorG == 0x66 && a.colorB == 0xCC &&
-                                   std::fabs(a.colorA - 0.75) < 0.01 &&
-                                   a.textR == 255 && std::fabs(a.textA - 0.375) < 0.01 &&
+                                   a.fillPaint.r == 0x33 && a.fillPaint.g == 0x66 &&
+                                   a.fillPaint.b == 0xCC && a.fillPaint.a == 255 &&
+                                   a.textPaint.r == 0xFF && a.textPaint.a == 128 &&
                                    std::fabs(a.degree - 30.0) < 1e-9;
                 if (!tables || !fields || !drawn) {
                     printf("[FAIL] object style: tables=%d fields=%d drawn=%d\n", tables ? 1 : 0,
@@ -1092,14 +1093,14 @@ int RunSelfTest() {
                     if (wmove::SaveCompiled(cc, path, fileErr)) {
                         wmove::CompiledChart loaded;
                         if (wmove::LoadCompiled(path, loaded, fileErr)) {
-                            roundtrip = loaded.colors.size() == 3 && loaded.shapes.size() == 1 &&
+                            roundtrip = loaded.colors.size() == 3 && loaded.shapes.empty() &&
                                         loaded.colors[2].r == 10 && loaded.colors[2].a == 191 &&
                                         loaded.objectTable.size() == 2 &&
                                         loaded.objectTable[0].color == 0 &&
                                         loaded.objectTable[0].textColor == 1 &&
                                         std::fabs(loaded.objectTable[0].shapeRadius - 0.2) < 1e-9 &&
                                         std::fabs(loaded.objectTable[0].degree - 30.0) < 1e-9 &&
-                                        std::fabs(loaded.objectTable[0].transparent - 0.25) < 1e-9;
+                                        std::fabs(loaded.objectTable[0].transparent) < 1e-9;
                         }
                     }
                     DeleteFileW(path.c_str());
@@ -1115,8 +1116,9 @@ int RunSelfTest() {
             const wchar_t* badRadius =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addObject(index: 0, position: (0.1, 0.1), size: (0.8, 0.3), "
-                L"shape: rectangle, radius: 0.1, text: \"x\")\n"
+                L"addObject(index: 0, size: (width: 0.8, height: 0.3), position: (x: 0.1, y: 0.1), "
+                L"fill: (type: none), shape: (type: rect, radius: 0.1), "
+                L"text: (content: \"x\"))\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
             wmove::Chart bad;
@@ -1133,17 +1135,17 @@ int RunSelfTest() {
             const wchar_t* badColor =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addColor(index: 0, r: 10)\n"
+                L"addColor(index: 0, type: pure, transparent: 0)\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
             const bool colorRejected =
                 !wmove::ParseChartText(badColor, bad, badErr) &&
-                badErr.find(L"r、g、b") != std::wstring::npos;
+                badErr.find(L"rgb") != std::wstring::npos;
             if (!colorRejected) {
-                printf("[FAIL] object style: incomplete addColor components were accepted\n");
+                printf("[FAIL] object style: pure colour without rgb was accepted\n");
                 ++failures;
             } else {
-                printf("[OK] object style: addColor requires r/g/b together\n");
+                printf("[OK] object style: addColor pure requires rgb\n");
             }
         }
 
@@ -1154,14 +1156,16 @@ int RunSelfTest() {
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
                 L"bindWindow(index: 0, target: self)\n"
-                L"addColor(index: 0, value: \"#3366CC\")\n"
-                L"addShape(index: 0, type: round)\n"
-                L"addShape(index: 1, type: rectangle)\n"
-                L"addObject(index: 0, window: 0, space: view, position: (0.1pt, 0.1pt), "
-                L"size: (0.2pt, 0.4pt), shape: 0, radius: 0.05pt, color: 0, text: \"a\")\n"
-                L"addObject(index: 1, window: 0, space: view, position: (0.5pt, 0.1pt), "
-                L"size: (0.3pt, 0.3pt), shape: 1, color: 0, text: \"b\", "
-                L"shapeWidth: 0.3pt, shapeHeight: 0.2pt)\n"
+                L"addColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
+                L"addObject(index: 0, window: 0, space: view, "
+                L"size: (width: 0.2pt, height: 0.4pt), "
+                L"position: (x: 0.1pt, y: 0.1pt), fill: (type: color, color: 0), "
+                L"text: (content: \"a\"), shape: (type: round, radius: 0.05pt))\n"
+                L"addObject(index: 1, window: 0, space: view, "
+                L"size: (width: 0.3pt, height: 0.3pt), "
+                L"position: (x: 0.5pt, y: 0.1pt), fill: (type: color, color: 0), "
+                L"text: (content: \"b\"), "
+                L"shape: (type: rect, width: 0.3pt, height: 0.2pt))\n"
                 L"animateParameter(0, 1000, parameter: window[0].x, value: (0.1, 0.2))\n"
                 L"animateParameter(0, 1000, object: object[0], parameter: object.scale, "
                 L"value: (1, 2))\n"
@@ -1244,7 +1248,8 @@ int RunSelfTest() {
                 L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
                 L"addWindow(index: 1, x: 0.5, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
-                L"addObject(index: 1, position: (0.1, 0.1), size: (0.8, 0.2), text: \"hi\")\n"
+                L"addObject(index: 1, size: (width: 0.8, height: 0.2), position: (x: 0.1, y: 0.1), "
+                L"text: (content: \"hi\"))\n"
                 L"showObject(0, 1000, object: 1, window: 0)\n"
                 L"showObject(1000, 2000, object: 1, window: (1))\n"
                 L"animateParameter(0, 1000, object: obj(1), parameter: x, value: (0.1, 0.3))\n"
@@ -1288,11 +1293,10 @@ int RunSelfTest() {
             }
         }
 
-        // 13d2) grouped syntax: six parameter groups, colour resource, template
-        // + override, layer, anchor/center, border, font. Legacy stays untouched.
+        // 13d2) six-group syntax: colour resource, template + override, layer,
+        // anchor/center, border, font.
         {
             const wchar_t* groupedChart =
-                L"Syntax: grouped\n"
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
                 L"bindWindow(index: 0, target: self)\n"
@@ -1316,16 +1320,14 @@ int RunSelfTest() {
                 L"height: 0.12)))\n";
             wmove::Chart gc;
             std::wstring err;
-            if (!wmove::ParseChartText(groupedChart, gc, err,
-                                       wmove::ChartSyntax::Grouped)) {
-                printf("[FAIL] grouped syntax: ");
+            if (!wmove::ParseChartText(groupedChart, gc, err)) {
+                printf("[FAIL] six-group syntax: ");
                 PrintW(err);
                 printf("\n");
                 ++failures;
             } else {
                 int stage = 0;
-                bool ok = gc.syntax == wmove::ChartSyntax::Grouped &&
-                          gc.objects.size() == 3 && gc.colors.size() == 3;
+                bool ok = gc.objects.size() == 3 && gc.colors.size() == 3;
                 if (ok) {
                     stage = 1;
                     const wmove::ChartColor& lin = gc.colors[2];
@@ -1370,7 +1372,7 @@ int RunSelfTest() {
                          drawn[0].fontFamily == L"Segoe UI";
                 }
                 if (!ok) {
-                    printf("[FAIL] grouped syntax: stage %d (drawn=%zu x=%.4f layer=%.2f "
+                    printf("[FAIL] six-group object: stage %d (drawn=%zu x=%.4f layer=%.2f "
                            "center=%.2f fill=%d line=%d)\n",
                            stage, drawn.size(), drawn.empty() ? -1.0 : drawn[0].x,
                            drawn.empty() ? 0.0 : drawn[0].layer,
@@ -1379,7 +1381,7 @@ int RunSelfTest() {
                            drawn.empty() ? -9 : drawn[0].borderLine);
                     ++failures;
                 } else {
-                    printf("[OK] grouped syntax: six groups, colour gradient, template + override, "
+                    printf("[OK] six-group object: groups, colour gradient, template + override, "
                            "layer/anchor sampled\n");
                 }
             }
@@ -1481,8 +1483,9 @@ int RunSelfTest() {
             const wchar_t* unitChart =
                 L"Units:beat\nBPM:120\nCoordUnits:percent\nDuration:2s\nAudioOffset:500\n"
                 L"addWindow(index: 0, x: 100px, y: 0.1, width: 640px, height: 0.2, layer: 0)\n"
-                L"addObject(index: 0, window: 0, space: view, position: (32px, 0.1pt), "
-                L"size: (480px, 0.12pt), text: \"u\")\n"
+                L"addObject(index: 0, window: 0, space: view, "
+                L"size: (width: 480px, height: 0.12pt), "
+                L"position: (x: 32px, y: 0.1pt), text: (content: \"u\"))\n"
                 L"movePosition(0ms, 500ms, 0.1, 0.2, 100px, 300px)=[group:1, 0ms, 2s]\n"
                 L"controlSize(1s, 2s, 0.2pt, 0.3pt, 480px, 240px)=[group:2]\n"
                 L"animateParameter(0s, 1s, object: obj(0), parameter: x, value: (32px, 96px))\n"
@@ -1568,13 +1571,14 @@ int RunSelfTest() {
         }
 
         // 13i) an object without window belongs to the screen and shows in every
-        // stage window; a legacy window argument still limits the default view.
+        // stage window.
         {
             const wchar_t* freeChart =
                 L"Units:ms\nDuration:1000\n"
                 L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
                 L"addWindow(index: 1, x: 500px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
-                L"addObject(index: 0, position: (50px, 50px), size: (100px, 50px), text: \"x\")\n";
+                L"addObject(index: 0, size: (width: 100px, height: 50px), "
+                L"position: (x: 50px, y: 50px), text: (content: \"x\"))\n";
             wmove::Chart fc;
             std::wstring err;
             if (!wmove::ParseChartText(freeChart, fc, err)) {
@@ -2150,7 +2154,8 @@ int RunSelfTest() {
               L"value: (120, 240))\n",
               L"指向窗口时不支持 bpm", "animateParameter bpm on window" },
             { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
-              L"layer: 0)\naddObject(index: 0, x: 0, y: 0, width: 10, height: 10, text: \"x\")\n"
+              L"layer: 0)\naddObject(index: 0, size: (width: 10, height: 10), "
+              L"position: (x: 0, y: 0), text: (content: \"x\"))\n"
               L"animateParameter(0, 500, object: object[0], parameter: wobble, "
               L"value: (0, 90))\n",
               L"不认识", "animateParameter unknown parameter" },
@@ -2744,8 +2749,7 @@ int main(int argc, char** argv) {
     int argcw = 0;
     LPWSTR* argw = CommandLineToArgvW(GetCommandLineW(), &argcw);
 
-    wmove::ChartSyntax cliSyntax = wmove::ChartSyntax::Legacy;
-    if (argw) {
+        if (argw) {
         for (int i = 1; i < argcw; ++i) {
             const std::wstring a = argw[i];
             if (a == L"--play" && i + 1 < argcw) {
@@ -2765,16 +2769,6 @@ int main(int argc, char** argv) {
                 compileFile = a.substr(10);
             } else if (a == L"--diff" && i + 1 < argcw) {
                 diffFile = argw[++i];
-            } else if (a == L"--syntax" && i + 1 < argcw) {
-                const std::wstring s = argw[++i];
-                if (s == L"grouped" || s == L"new" || s == L"six") {
-                    cliSyntax = wmove::ChartSyntax::Grouped;
-                }
-            } else if (a.rfind(L"--syntax=", 0) == 0) {
-                const std::wstring s = a.substr(9);
-                if (s == L"grouped" || s == L"new" || s == L"six") {
-                    cliSyntax = wmove::ChartSyntax::Grouped;
-                }
             } else if (a == L"--info") {
                 wantInfo = true;
             } else if (a == L"--selftest") {
@@ -2801,21 +2795,21 @@ int main(int argc, char** argv) {
         anyConsoleTask = true;
     }
     if (!compileFile.empty()) {
-        const int rc = RunCompile(compileFile, compileOut, cliSyntax);
+        const int rc = RunCompile(compileFile, compileOut);
         if (rc != 0) {
             result = rc;
         }
         anyConsoleTask = true;
     }
     if (!diffFile.empty()) {
-        const int rc = RunDiff(diffFile, cliSyntax);
+        const int rc = RunDiff(diffFile);
         if (rc != 0) {
             result = rc;
         }
         anyConsoleTask = true;
     }
     if (!checkFile.empty()) {
-        const int rc = RunCheck(checkFile, cliSyntax);
+        const int rc = RunCheck(checkFile);
         if (rc != 0) {
             result = rc;
         }
@@ -2827,8 +2821,7 @@ int main(int argc, char** argv) {
     }
 
     if (!anyConsoleTask) {
-        app::SetDefaultSyntax(cliSyntax);
-        result = RunApp(GetModuleHandleW(nullptr), chartFile);
+                result = RunApp(GetModuleHandleW(nullptr), chartFile);
     }
 
     timeEndPeriod(1);

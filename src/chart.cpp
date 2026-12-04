@@ -1975,7 +1975,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
 
     NumberLiteral litX, litY, litW, litH, litSW, litSH;
     bool hasX = false, hasY = false, hasW = false, hasH = false;
-    bool hasSW = false, hasSH = false;
+    bool hasSW = false, hasSH = false, hasRadiusTop = false;
     bool hasDegree = false, hasScale = false, hasAnchor = false, hasCenter = false;
     bool hasLayer = false, hasFixed = false;
     bool hasSpace = false, spaceView = false;
@@ -2553,7 +2553,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             !TopLit(L"y", litY, hasY, L"y 不是数字，或单位不对") ||
             !TopLit(L"width", litW, hasW, L"width 不是数字，或单位不对") ||
             !TopLit(L"height", litH, hasH, L"height 不是数字，或单位不对") ||
-            !TopLit(L"radius", litSW, hasSW, L"radius 不是数字，或单位不对")) {
+            !TopLit(L"radius", litSW, hasRadiusTop, L"radius 不是数字，或单位不对")) {
             return false;
         }
         auto it = top.find(L"degree");
@@ -2582,7 +2582,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 return false;
             }
             hasFillColor = true;
-            if (obj.fillKind == FillKind::Legacy) {
+            if (obj.fillKind == FillKind::None) {
                 obj.fillKind = FillKind::Color;
             }
         }
@@ -2657,8 +2657,8 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
     obj.centerX = hasCenter ? centerX : 0.5;
     obj.centerY = hasCenter ? centerY : 0.5;
     obj.fixed = fixed;
-    obj.fillKind = hasFillType ? obj.fillKind : (obj.fillKind == FillKind::Legacy
-                                                    ? FillKind::None : obj.fillKind);
+    obj.fillKind = hasFillType ? obj.fillKind
+                               : (hasFillColor ? FillKind::Color : FillKind::None);
     obj.borderKind = hasBorderType ? obj.borderKind : BorderKind::None;
     obj.borderLine = hasBorderLine ? obj.borderLine : BorderLine::Solid;
     obj.borderThick = hasBorderThick ? borderThick : 1.0;
@@ -2690,7 +2690,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         error = AtLine(call.line, L"addObject 必须同时指定宽和高（fixed 除外）");
         return false;
     }
-    if (obj.shapeKind != ObjectShapeKind::None && !hasShapeRadius && hasSW) {
+    if (obj.shapeKind != ObjectShapeKind::None && !hasShapeRadius && hasRadiusTop) {
         // A template's `radius` shorthand fills the shape radius.
         if (!ParseShapeRadiusLiteral(litSW, obj.shapeRadiusPercent, obj.shapeRadius,
                                      obj.shapeRadiusPercent)) {
@@ -2698,7 +2698,6 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             return false;
         }
         obj.hasShapeRadius = true;
-        hasSW = false;
     }
     if (obj.fillKind == FillKind::Image && !hasImagePath) {
         error = AtLine(call.line, L"fill.type:img 必须指定 path");
@@ -3014,10 +3013,8 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
     return true;
 }
 
-bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
-                    ChartSyntax syntax) {
+bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error) {
     chart = Chart{};
-    chart.syntax = syntax;
     error.clear();
 
     if (text.empty()) {
@@ -3055,7 +3052,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
         size_t       line = 0;
         std::wstring value;
     };
-    Header hTarget, hOffset, hUnits, hCoords, hBpm, hLoop, hDuration, hSyntax;
+    Header hTarget, hOffset, hUnits, hCoords, hBpm, hLoop, hDuration;
 
     enum class ItemKind { Statement, Marker, OpenGroup, TransformMid, CloseGroup };
     struct Item {
@@ -3452,8 +3449,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
                 dest = &hLoop;
             } else if (key == L"duration" || key == L"length") {
                 dest = &hDuration;
-            } else if (key == L"syntax" || key == L"objectssyntax" || key == L"objectsyntax") {
-                dest = &hSyntax;
             } else {
                 error = AtLine(firstLine, L"不认识的指令 “" + key + L"”");
                 return false;
@@ -3746,18 +3741,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
         chart.audioOffsetMs = v;
     }
 
-    if (hSyntax.seen) {
-        const std::wstring mode = Lower(hSyntax.value);
-        if (mode == L"legacy" || mode == L"old" || mode == L"flat") {
-            chart.syntax = ChartSyntax::Legacy;
-        } else if (mode == L"grouped" || mode == L"new" || mode == L"six") {
-            chart.syntax = ChartSyntax::Grouped;
-        } else {
-            error = AtLine(hSyntax.line, L"Syntax 要写成 legacy（旧写法）或 grouped（六组写法）");
-            return false;
-        }
-    }
-
     // Duration is written in the chart's own unit, so beat charts scale it too.
     double declaredDuration = -1.0;
     if (hDuration.seen) {
@@ -4005,283 +3988,41 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
         chart.windows.push_back(win);
     }
 
-    // addColor / addShape: reusable style resources, declared before the objects
-    // that refer to them. Keeping them as tables (instead of inline values) is
-    // what lets one colour or corner style be shared, and leaves room for
-    // gradients / extra shape parameters later.
+    // addColor: the one style resource that survived. A colour is either solid
+    // or a gradient, and it may be declared after its first use — references are
+    // resolved once the whole file has been read.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
         if (fn != L"addcolor" && fn != L"add_color" && fn != L"color") {
-            if (fn != L"addshape" && fn != L"add_shape" && fn != L"shape") {
-                continue;
-            }
-        }
-        if (fn == L"addcolor" || fn == L"add_color" || fn == L"color") {
-            if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
-                error = AtLine(call.line, L"addColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
-                return false;
-            }
-            if (call.reference >= 0 || call.hasTransform) {
-                error = AtLine(call.line, L"addColor 是声明，不接受 <reference> / <transform>");
-                return false;
-            }
-            ChartColor color;
-            color.line = call.line;
-            if (chart.syntax == ChartSyntax::Grouped) {
-                bool hasIndex = false;
-                std::wstring why;
-                if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
-                    error = AtLine(call.line, L"addColor：" + why);
-                    return false;
-                }
-                if (const ChartColor* existing = chart.FindColor(color.index)) {
-                    error = AtLine(call.line, L"addColor 的 index " +
-                                                  std::to_wstring(color.index) +
-                                                  L" 和第 " + std::to_wstring(existing->line) +
-                                                  L" 行重复了");
-                    return false;
-                }
-                chart.colors.push_back(std::move(color));
-                continue;
-            }
-            bool hasIndex = false;
-            bool hasValue = false;
-            bool hasRgb = false;
-            bool hasComponents = false;
-            int componentMask = 0;
-            bool hasAlpha = false;
-            int rr = 255;
-            int gg = 255;
-            int bb = 255;
-            double alpha = 255.0;
-
-            auto Byte = [&](const std::wstring& text, int& out) -> bool {
-                int v = 0;
-                if (!ParseInteger(text, v) || v < 0 || v > 255) {
-                    return false;
-                }
-                out = v;
-                return true;
-            };
-            auto Triple = [&](const std::wstring& text, int& r, int& g, int& b,
-                              double* a) -> bool {
-                std::wstring t = text;
-                Trim(t);
-                if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
-                    return false;
-                }
-                std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
-                if (parts.size() != 3 && parts.size() != 4) {
-                    return false;
-                }
-                if (!Byte(parts[0], r) || !Byte(parts[1], g) || !Byte(parts[2], b)) {
-                    return false;
-                }
-                if (a != nullptr && parts.size() == 4) {
-                    if (!ParseNumber(parts[3], *a)) {
-                        return false;
-                    }
-                    *a = (*a <= 1.0) ? (*a * 255.0) : *a;
-                    if (*a < 0.0 || *a > 255.0) {
-                        return false;
-                    }
-                }
-                return true;
-            };
-
-            for (const std::wstring& arg : SplitArgs(call.args)) {
-                if (arg.empty()) {
-                    continue;
-                }
-                std::wstring name;
-                std::wstring value;
-                if (!SplitNamed(arg, name, value)) {
-                    error = AtLine(call.line, L"addColor 的参数要写成 name: value，例如 "
-                                                  L"addColor(index: 0, value: \"#1E90FF\")");
-                    return false;
-                }
-                if (name == L"index" || name == L"id" || name == L"n") {
-                    if (!ParseInteger(value, color.index) || color.index < 0 || color.index > 65535) {
-                        error = AtLine(call.line, L"addColor 的 index 要是 0 到 65535 的整数");
-                        return false;
-                    }
-                    hasIndex = true;
-                } else if (name == L"value" || name == L"hex" || name == L"color" ||
-                           name == L"fill") {
-                    if (hasValue) {
-                        error = AtLine(call.line, L"addColor 的 value / hex 只能写一个");
-                        return false;
-                    }
-                    if (!ParseColorText(value, color.r, color.g, color.b, color.a)) {
-                        error = AtLine(call.line,
-                                       L"addColor 的颜色要写成 \"#RRGGBB\" / \"#AARRGGBB\"、"
-                                       L"rgb(r,g,b)、rgba(r,g,b,a) 或常见颜色名");
-                        return false;
-                    }
-                    hasValue = true;
-                } else if (name == L"rgb" || name == L"rgba") {
-                    if (hasRgb) {
-                        error = AtLine(call.line, L"addColor 的 rgb / rgba 只能写一个");
-                        return false;
-                    }
-                    double a = 255.0;
-                    if (!Triple(value, rr, gg, bb, &a)) {
-                        error = AtLine(call.line, L"addColor 的 rgb 要写成 (r, g, b)，rgba 要写成 (r, g, b, a)");
-                        return false;
-                    }
-                    if (!hasAlpha && name == L"rgba") {
-                        alpha = a;
-                    }
-                    hasRgb = true;
-                } else if (name == L"r" || name == L"red") {
-                    if (!Byte(value, rr)) {
-                        error = AtLine(call.line, L"addColor 的 r 要是 0 到 255 的整数");
-                        return false;
-                    }
-                    hasComponents = true;
-                    componentMask |= 1;
-                } else if (name == L"g" || name == L"green") {
-                    if (!Byte(value, gg)) {
-                        error = AtLine(call.line, L"addColor 的 g 要是 0 到 255 的整数");
-                        return false;
-                    }
-                    hasComponents = true;
-                    componentMask |= 2;
-                } else if (name == L"b" || name == L"blue") {
-                    if (!Byte(value, bb)) {
-                        error = AtLine(call.line, L"addColor 的 b 要是 0 到 255 的整数");
-                        return false;
-                    }
-                    hasComponents = true;
-                    componentMask |= 4;
-                } else if (name == L"alpha" || name == L"a" || name == L"opacity") {
-                    double v = 0.0;
-                    if (!ParseNumber(value, v) || v < 0.0 || v > 1.0) {
-                        error = AtLine(call.line, L"addColor 的 alpha 要是 0 到 1（0 全透明，1 不透明）");
-                        return false;
-                    }
-                    alpha = (name == L"opacity" || name == L"a") ? v * 255.0 : v * 255.0;
-                    hasAlpha = true;
-                } else {
-                    error = AtLine(call.line, L"addColor 不支持参数 “" + name +
-                                                  L"”（可用 index / value / rgb / rgba / "
-                                                  L"r / g / b / alpha）");
-                    return false;
-                }
-            }
-            if (!hasIndex) {
-                error = AtLine(call.line, L"addColor 必须指定 index");
-                return false;
-            }
-            if (hasValue && hasRgb) {
-                error = AtLine(call.line, L"addColor 的 value 和 rgb 只能二选一");
-                return false;
-            }
-            if (hasValue && hasComponents) {
-                error = AtLine(call.line, L"addColor 的 value 和 r/g/b 只能二选一");
-                return false;
-            }
-            if (hasRgb && hasComponents) {
-                error = AtLine(call.line, L"addColor 的 rgb 和 r/g/b 只能二选一");
-                return false;
-            }
-            if (hasComponents && componentMask != 7) {
-                error = AtLine(call.line, L"addColor 的 r、g、b 要三个一起写");
-                return false;
-            }
-            if (!hasValue && !hasRgb && !hasComponents) {
-                error = AtLine(call.line, L"addColor 必须指定颜色（value / hex、rgb / rgba 或 r/g/b）");
-                return false;
-            }
-            if (hasRgb || hasComponents) {
-                color.r = static_cast<uint8_t>(rr);
-                color.g = static_cast<uint8_t>(gg);
-                color.b = static_cast<uint8_t>(bb);
-                color.a = static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0, 255.0)));
-            } else if (hasAlpha) {
-                color.a = static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0, 255.0)));
-            }
-            if (const ChartColor* existing = chart.FindColor(color.index)) {
-                error = AtLine(call.line, L"addColor 的 index " + std::to_wstring(color.index) +
-                                              L" 和第 " + std::to_wstring(existing->line) +
-                                              L" 行重复了");
-                return false;
-            }
-            chart.colors.push_back(color);
             continue;
         }
-
         if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
-            error = AtLine(call.line, L"addShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            error = AtLine(call.line, L"addColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
             return false;
         }
         if (call.reference >= 0 || call.hasTransform) {
-            error = AtLine(call.line, L"addShape 是声明，不接受 <reference> / <transform>");
+            error = AtLine(call.line, L"addColor 是声明，不接受 <reference> / <transform>");
             return false;
         }
-        ChartShape shape;
-        shape.line = call.line;
+        ChartColor color;
+        color.line = call.line;
         bool hasIndex = false;
-        bool hasType = false;
-        bool hasRadius = false;
-        for (const std::wstring& arg : SplitArgs(call.args)) {
-            if (arg.empty()) {
-                continue;
-            }
-            std::wstring name;
-            std::wstring value;
-            if (!SplitNamed(arg, name, value)) {
-                error = AtLine(call.line, L"addShape 的参数要写成 name: value，例如 "
-                                              L"addShape(index: 0, type: round)");
-                return false;
-            }
-            if (name == L"index" || name == L"id" || name == L"n") {
-                if (!ParseInteger(value, shape.index) || shape.index < 0 || shape.index > 65535) {
-                    error = AtLine(call.line, L"addShape 的 index 要是 0 到 65535 的整数");
-                    return false;
-                }
-                hasIndex = true;
-            } else if (name == L"type" || name == L"kind" || name == L"shape") {
-                if (!ParseShapeKind(value, shape.kind)) {
-                    error = AtLine(call.line, L"addShape 的 type 要写成 rectangle / round / rounded");
-                    return false;
-                }
-                hasType = true;
-            } else if (name == L"radius" || name == L"corner" || name == L"round") {
-                if (!ParseShapeRadius(value, chartPercent, shape.radius, shape.radiusPercent)) {
-                    error = AtLine(call.line, L"addShape 的 radius 不是数字，或单位不对（可用 px / pt）");
-                    return false;
-                }
-                if (shape.radius < 0.0) {
-                    error = AtLine(call.line, L"addShape 的 radius 不能是负数");
-                    return false;
-                }
-                hasRadius = true;
-            } else {
-                error = AtLine(call.line, L"addShape 不支持参数 “" + name +
-                                              L"”（可用 index / type / radius）");
-                return false;
-            }
+        std::wstring why;
+        if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
+            error = AtLine(call.line, L"addColor：" + why);
+            return false;
         }
         if (!hasIndex) {
-            error = AtLine(call.line, L"addShape 必须指定 index");
+            error = AtLine(call.line, L"addColor 必须指定 index");
             return false;
         }
-        if (!hasType) {
-            error = AtLine(call.line, L"addShape 必须指定 type（rectangle / round / rounded）");
-            return false;
-        }
-        if (hasRadius && shape.kind == ObjectShapeKind::Rectangle) {
-            error = AtLine(call.line, L"addShape 的 radius 只对 rounded / round 有效");
-            return false;
-        }
-        if (const ChartShape* existing = chart.FindShape(shape.index)) {
-            error = AtLine(call.line, L"addShape 的 index " + std::to_wstring(shape.index) +
+        if (const ChartColor* existing = chart.FindColor(color.index)) {
+            error = AtLine(call.line, L"addColor 的 index " + std::to_wstring(color.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
             return false;
         }
-        chart.shapes.push_back(shape);
+        chart.colors.push_back(std::move(color));
     }
 
     // addObject: a text / shape object drawn inside one chart window's client area.
@@ -4300,425 +4041,24 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
             return false;
         }
 
-        if (chart.syntax == ChartSyntax::Grouped) {
-            ChartObject obj;
-            std::wstring groupedError;
-            if (!ParseGroupedObject(call, chart, chartPercent, vw, vh, obj, groupedError)) {
-                error = groupedError;
-                return false;
-            }
-            for (const ChartObject& prev : chart.objects) {
-                if (prev.index == obj.index) {
-                    error = AtLine(call.line, L"addObject 的 index " +
-                                                  std::to_wstring(obj.index) +
-                                                  L" 和第 " + std::to_wstring(prev.line) +
-                                                  L" 行重复了（对象编号在全谱唯一）");
-                    return false;
-                }
-            }
-            chart.objects.push_back(std::move(obj));
-            continue;
-        }
-
-        ChartObject obj{};
-        obj.line = call.line;
-        obj.xPercent = chartPercent;
-        obj.yPercent = chartPercent;
-        obj.wPercent = chartPercent;
-        obj.hPercent = chartPercent;
-        NumberLiteral litX;
-        NumberLiteral litY;
-        NumberLiteral litW;
-        NumberLiteral litH;
-        NumberLiteral litShapeW;
-        NumberLiteral litShapeH;
-        bool hasShapeWidthParam = false;
-        bool hasShapeHeightParam = false;
-        bool hasIndex = false;
-        bool hasX = false;
-        bool hasY = false;
-        bool hasWidth = false;
-        bool hasHeight = false;
-        bool hasText = false;
-        bool hasSpace = false;
-        bool spaceView = false;
-        bool hasShapeParam = false;
-        bool hasRadiusParam = false;
-
-        auto PairLiteral = [&](const std::wstring& text, NumberLiteral& a,
-                               NumberLiteral& b) -> bool {
-            std::wstring t = text;
-            Trim(t);
-            if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
-                return false;
-            }
-            std::vector<std::wstring> pair = SplitArgs(t.substr(1, t.size() - 2));
-            return pair.size() == 2 && ParseLiteral(pair[0], a) && ParseLiteral(pair[1], b);
-        };
-
-
-        for (const std::wstring& arg : SplitArgs(call.args)) {
-            if (arg.empty()) {
-                continue;
-            }
-            std::wstring name;
-            std::wstring value;
-            if (!SplitNamed(arg, name, value)) {
-                error = AtLine(call.line, L"addObject 的参数要写成 name: value，例如 "
-                                              L"addObject(index: 0, x: 0.1, y: 0.1, "
-                                              L"width: 0.8, height: 0.2, text: \"标题\")");
-                return false;
-            }
-            if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
-                if (!ParseInteger(value, obj.index) || obj.index < 0 || obj.index > 65535) {
-                    error = AtLine(call.line, L"addObject 的 index 要是 0 到 65535 的整数");
-                    return false;
-                }
-                hasIndex = true;
-            } else if (name == L"window" || name == L"win" || name == L"host" || name == L"w") {
-                if (!ParseInteger(value, obj.window) || obj.window < 0 || obj.window > 255) {
-                    error = AtLine(call.line, L"addObject 的 window 要是 0 到 255 的整数（0 是默认窗口）");
-                    return false;
-                }
-            } else if (name == L"x" || name == L"left") {
-                if (!ParseLiteral(value, litX)) {
-                    error = AtLine(call.line, L"addObject 的 x 不是数字，或单位不对（可用 px / pt）");
-                    return false;
-                }
-                hasX = true;
-            } else if (name == L"y" || name == L"top") {
-                if (!ParseLiteral(value, litY)) {
-                    error = AtLine(call.line, L"addObject 的 y 不是数字，或单位不对（可用 px / pt）");
-                    return false;
-                }
-                hasY = true;
-            } else if (name == L"position" || name == L"pos" || name == L"at" || name == L"xy") {
-                if (!PairLiteral(value, litX, litY)) {
-                    error = AtLine(call.line, L"addObject 的 position 要写成 (x, y)，可带 px / pt");
-                    return false;
-                }
-                hasX = true;
-                hasY = true;
-            } else if (name == L"width" || name == L"size_w") {
-                if (!ParseLiteral(value, litW)) {
-                    error = AtLine(call.line, L"addObject 的 width 不是数字，或单位不对（可用 px / pt）");
-                    return false;
-                }
-                hasWidth = true;
-            } else if (name == L"height" || name == L"h" || name == L"size_h") {
-                if (!ParseLiteral(value, litH)) {
-                    error = AtLine(call.line, L"addObject 的 height 不是数字，或单位不对（可用 px / pt）");
-                    return false;
-                }
-                hasHeight = true;
-            } else if (name == L"size" || name == L"wh") {
-                if (!PairLiteral(value, litW, litH)) {
-                    error = AtLine(call.line, L"addObject 的 size 要写成 (width, height)，可带 px / pt");
-                    return false;
-                }
-                hasWidth = true;
-                hasHeight = true;
-            } else if (name == L"text" || name == L"content" || name == L"label" || name == L"string") {
-                obj.text = value;
-                if (obj.text.size() >= 2 &&
-                    ((obj.text.front() == L'"' && obj.text.back() == L'"') ||
-                     (obj.text.front() == L'\'' && obj.text.back() == L'\''))) {
-                    obj.text = obj.text.substr(1, obj.text.size() - 2);
-                }
-                hasText = true;
-            } else if (name == L"shape" || name == L"fill") {
-                if (hasShapeParam) {
-                    error = AtLine(call.line, L"addObject 的 shape 只能写一个");
-                    return false;
-                }
-                int shapeIndex = -1;
-                if (ParseInteger(value, shapeIndex)) {
-                    if (shapeIndex < 0 || shapeIndex > 65535) {
-                        error = AtLine(call.line, L"addObject 的 shape 索引要是 0 到 65535 的整数");
-                        return false;
-                    }
-                    obj.shapeIndex = shapeIndex;
-                } else if (!ParseShapeKind(value, obj.shapeKind)) {
-                    error = AtLine(call.line, L"addObject 的 shape 要写成 addShape 的编号，"
-                                                  L"或 rectangle / round / rounded");
-                    return false;
-                }
-                hasShapeParam = true;
-            } else if (name == L"radius" || name == L"corner") {
-                if (!ParseShapeRadius(value, chartPercent, obj.shapeRadius,
-                                      obj.shapeRadiusPercent)) {
-                    error = AtLine(call.line, L"addObject 的 radius 不是数字，或单位不对（可用 px / pt）");
-                    return false;
-                }
-                if (obj.shapeRadius < 0.0) {
-                    error = AtLine(call.line, L"addObject 的 radius 不能是负数");
-                    return false;
-                }
-                obj.hasShapeRadius = true;
-                hasRadiusParam = true;
-            } else if (name == L"color" || name == L"colour") {
-                if (!ParseInteger(value, obj.colorIndex) || obj.colorIndex < 0 ||
-                    obj.colorIndex > 65535) {
-                    error = AtLine(call.line, L"addObject 的 color 要是 addColor 的编号（0 到 65535）");
-                    return false;
-                }
-            } else if (name == L"textcolor" || name == L"text_color" || name == L"labelcolor" ||
-                       name == L"label_color" || name == L"fontcolor") {
-                if (!ParseInteger(value, obj.textColorIndex) || obj.textColorIndex < 0 ||
-                    obj.textColorIndex > 65535) {
-                    error = AtLine(call.line, L"addObject 的 textColor 要是 addColor 的编号（0 到 65535）");
-                    return false;
-                }
-            } else if (name == L"transparent" || name == L"transparency" || name == L"opacity") {
-                double v = 0.0;
-                if (!ParseNumber(value, v) || v < 0.0 || v > 1.0) {
-                    error = AtLine(call.line, L"addObject 的 transparent 要是 0 到 1（0 不透明，1 全透明）");
-                    return false;
-                }
-                obj.transparent = (name == L"opacity") ? (1.0 - v) : v;
-            } else if (name == L"degree" || name == L"angle" || name == L"rotate" ||
-                       name == L"rotation") {
-                if (!ParseNumber(value, obj.degree)) {
-                    error = AtLine(call.line, L"addObject 的 degree 不是数字（单位是度，顺时针为正）");
-                    return false;
-                }
-                if (std::fabs(obj.degree) > 100000.0) {
-                    error = AtLine(call.line, L"addObject 的 degree 超出允许范围");
-                    return false;
-                }
-            } else if (name == L"scale" || name == L"zoom") {
-                if (!ParseNumber(value, obj.scale) || obj.scale < 0.0 || obj.scale > 1000.0) {
-                    error = AtLine(call.line, L"addObject 的 scale 要是 0 到 1000 的数");
-                    return false;
-                }
-            } else if (name == L"shapewidth" || name == L"shape_width" ||
-                       name == L"shapew" || name == L"shape_w") {
-                if (!ParseLiteral(value, litShapeW)) {
-                    error = AtLine(call.line, L"addObject 的 shapeWidth 不是数字，或单位不对");
-                    return false;
-                }
-                hasShapeWidthParam = true;
-            } else if (name == L"shapeheight" || name == L"shape_height" ||
-                       name == L"shapeh" || name == L"shape_h") {
-                if (!ParseLiteral(value, litShapeH)) {
-                    error = AtLine(call.line, L"addObject 的 shapeHeight 不是数字，或单位不对");
-                    return false;
-                }
-                hasShapeHeightParam = true;
-            } else if (name == L"space" || name == L"frame" || name == L"coord") {
-                const std::wstring mode = Lower(value);
-                if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
-                    mode == L"world") {
-                    hasSpace = true;
-                    spaceView = false;
-                } else if (mode == L"view" || mode == L"client" || mode == L"showing") {
-                    hasSpace = true;
-                    spaceView = true;
-                } else {
-                    error = AtLine(call.line,
-                                   L"addObject 的 space 要写成 screen（屏幕绝对坐标）或 view（显示窗口客户区）");
-                    return false;
-                }
-            } else {
-                error = AtLine(call.line, L"addObject 不支持参数 “" + name +
-                                              L"”（可用 index / window / x / y / position / "
-                                              L"width / height / size / text / space / shape / "
-                                              L"color / textColor / transparent / degree / radius）");
-                return false;
-            }
-        }
-
-        if (!hasIndex) {
-            error = AtLine(call.line, L"addObject 必须指定 index");
+        ChartObject obj;
+        std::wstring objectError;
+        if (!ParseGroupedObject(call, chart, chartPercent, vw, vh, obj, objectError)) {
+            error = objectError;
             return false;
-        }
-        if (!hasX || !hasY) {
-            error = AtLine(call.line, L"addObject 必须指定位置（x / y 或 position: (x, y)）");
-            return false;
-        }
-        if (!hasWidth || !hasHeight) {
-            error = AtLine(call.line, L"addObject 必须指定尺寸（width / height 或 size: (w, h)）");
-            return false;
-        }
-        if (!hasText && !hasShapeParam) {
-            error = AtLine(call.line, L"addObject 至少要有一个 text 或 shape");
-            return false;
-        }
-        if (hasRadiusParam && !hasShapeParam) {
-            error = AtLine(call.line, L"addObject 的 radius 只对 shape 有效");
-            return false;
-        }
-        if (spaceView && obj.window < 0) {
-            error = AtLine(call.line, L"addObject 的 space:view 需要 window；默认的屏幕对象不需要");
-            return false;
-        }
-        if (obj.window >= 0 && !chart.FindWindow(obj.window)) {
-            error = AtLine(call.line, L"addObject 的 window " + std::to_wstring(obj.window) +
-                                          L" 号窗口还没有用 addWindow 声明");
-            return false;
-        }
-
-        // Coordinate system of the object itself: screen absolute by default,
-        // `space: view` (client area of the showing window), <reference=N>
-        // (window N's centre), or <transform:(S,S)> (screen / (window,N) /
-        // (object,N)).
-        if (call.hasTransform && hasSpace) {
-            error = AtLine(call.line, L"addObject 的 space 和 <transform:(…)> 只能二选一");
-            return false;
-        }
-        if (hasSpace && spaceView && call.reference >= 0) {
-            error = AtLine(call.line, L"addObject 的 space:view 和 <reference=N> 只能二选一");
-            return false;
-        }
-        if (call.hasTransform) {
-            if (call.fromCoord.kind != call.toCoord.kind ||
-                call.fromCoord.index != call.toCoord.index) {
-                error = AtLine(call.line, L"addObject 没有轨迹；transform 的起点和终点要写同一个坐标系");
-                return false;
-            }
-            obj.freeSpace = true;
-            obj.space = call.fromCoord;
-        } else if (call.reference >= 0) {
-            obj.freeSpace = true;
-            if (call.reference == kScreenRef) {
-                obj.space = CoordSystem{};   // reference=screen / -1
-            } else {
-                obj.space.kind = CoordKind::Window;
-                obj.space.index = call.reference;
-            }
-        } else if (hasSpace && spaceView) {
-            obj.freeSpace = false;
-        } else {
-            obj.freeSpace = true;   // screen absolute is the default
-            obj.space = CoordSystem{};
-        }
-
-        // Now that space is known, resolve each field's inline unit. Screen
-        // objects normalize to the chart's coordinate unit (so the rest of the
-        // pipeline is unchanged); view objects keep each field's own pt/px unit.
-        auto ScreenValue = [&](const NumberLiteral& lit, bool xAxis, double& out,
-                               bool& percent) -> bool {
-            const wchar_t* why = nullptr;
-            if (lit.unit == InlineUnit::Chart) {
-                out = lit.value;
-            } else if (!LiteralToChartCoord(lit, xAxis, chartPercent, vw, vh, out, why)) {
-                return false;
-            }
-            percent = chartPercent;
-            return true;
-        };
-        auto ViewValue = [&](const NumberLiteral& lit, double& out, bool& percent) -> bool {
-            if (lit.unit == InlineUnit::Chart) {
-                percent = chartPercent;
-                out = lit.value;
-                return true;
-            }
-            if (lit.unit == InlineUnit::Pixels) {
-                percent = false;
-                out = lit.value;
-                return true;
-            }
-            if (lit.unit == InlineUnit::Percent) {
-                percent = true;
-                out = lit.value;
-                return true;
-            }
-            return false;
-        };
-        bool unitOk = true;
-        if (obj.freeSpace) {
-            unitOk = ScreenValue(litX, true, obj.x, obj.xPercent) &&
-                     ScreenValue(litY, false, obj.y, obj.yPercent) &&
-                     ScreenValue(litW, true, obj.width, obj.wPercent) &&
-                     ScreenValue(litH, false, obj.height, obj.hPercent);
-        } else {
-            unitOk = ViewValue(litX, obj.x, obj.xPercent) &&
-                     ViewValue(litY, obj.y, obj.yPercent) &&
-                     ViewValue(litW, obj.width, obj.wPercent) &&
-                     ViewValue(litH, obj.height, obj.hPercent);
-        }
-        if (!unitOk) {
-            error = AtLine(call.line, L"addObject 的坐标单位不对（可用 px / pt；时间单位不能当坐标）");
-            return false;
-        }
-        if (hasShapeWidthParam) {
-            bool ok = true;
-            bool percent = false;
-            if (obj.freeSpace) {
-                ok = ScreenValue(litShapeW, true, obj.shapeWidth, percent);
-            } else {
-                ok = ViewValue(litShapeW, obj.shapeWidth, percent);
-            }
-            obj.shapeWidthPercent = percent;
-            if (!ok) {
-                error = AtLine(call.line, L"addObject 的 shapeWidth 单位不对（可用 px / pt）");
-                return false;
-            }
-            obj.hasShapeWidth = true;
-        }
-        if (hasShapeHeightParam) {
-            bool ok = true;
-            bool percent = false;
-            if (obj.freeSpace) {
-                ok = ScreenValue(litShapeH, false, obj.shapeHeight, percent);
-            } else {
-                ok = ViewValue(litShapeH, obj.shapeHeight, percent);
-            }
-            obj.shapeHeightPercent = percent;
-            if (!ok) {
-                error = AtLine(call.line, L"addObject 的 shapeHeight 单位不对（可用 px / pt）");
-                return false;
-            }
-            obj.hasShapeHeight = true;
-        }
-        if (obj.hasShapeWidth && obj.shapeWidth <= 0.0) {
-            error = AtLine(call.line, L"addObject 的 shapeWidth 要大于 0");
-            return false;
-        }
-        if (obj.hasShapeHeight && obj.shapeHeight <= 0.0) {
-            error = AtLine(call.line, L"addObject 的 shapeHeight 要大于 0");
-            return false;
-        }
-        if (obj.width <= 0.0 || obj.height <= 0.0 ||
-            std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
-            error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
-            return false;
-        }
-        if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
-            error = AtLine(call.line, L"addObject 的坐标超出允许范围");
-            return false;
-        }
-
-        if (obj.freeSpace) {
-            if (obj.space.kind == CoordKind::Window && obj.space.index != 0 &&
-                !chart.FindWindow(obj.space.index)) {
-                error = AtLine(call.line, L"addObject 的参考窗口 " +
-                                              std::to_wstring(obj.space.index) +
-                                              L" 号窗口还没有用 addWindow 声明");
-                return false;
-            }
-            if (obj.space.kind == CoordKind::Object) {
-                if (obj.space.index == obj.index) {
-                    error = AtLine(call.line, L"addObject 不能以自己为坐标原点");
-                    return false;
-                }
-                if (!chart.FindObject(obj.space.index)) {
-                    error = AtLine(call.line, L"addObject 的参考对象 " +
-                                                  std::to_wstring(obj.space.index) +
-                                              L" 行重复了（对象编号在全谱唯一）");
-                    return false;
-                }
-            }
         }
         for (const ChartObject& prev : chart.objects) {
             if (prev.index == obj.index) {
-                error = AtLine(call.line, L"addObject 的 index " + std::to_wstring(obj.index) +
+                error = AtLine(call.line, L"addObject 的 index " +
+                                              std::to_wstring(obj.index) +
                                               L" 和第 " + std::to_wstring(prev.line) +
                                               L" 行重复了（对象编号在全谱唯一）");
                 return false;
             }
         }
         chart.objects.push_back(std::move(obj));
+        continue;
+
     }
 
     // Colours and shapes may be declared after their first use, so resolve the
@@ -4744,24 +4084,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
                                         std::to_wstring(obj.textColorIndex) +
                                         L" 还没有用 addColor 声明");
             return false;
-        }
-        if (obj.shapeIndex >= 0) {
-            const ChartShape* shape = chart.FindShape(obj.shapeIndex);
-            if (shape == nullptr) {
-                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
-                                            L" 的 shape " +
-                                            std::to_wstring(obj.shapeIndex) +
-                                            L" 还没有用 addShape 声明");
-                return false;
-            }
-            obj.shapeKind = shape->kind;
-            if (!obj.hasShapeRadius) {
-                obj.shapeRadius = shape->radius;
-                obj.shapeRadiusPercent = shape->radiusPercent;
-                if (shape->kind == ObjectShapeKind::Round && shape->radius > 0.0) {
-                    obj.hasShapeRadius = true;
-                }
-            }
         }
         if (obj.shapeKind == ObjectShapeKind::None) {
             obj.shapeRadius = 0.0;
@@ -6620,8 +5942,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
                 }
             }
             target->params.push_back(seg);
-        } else if (fn == L"addcolor" || fn == L"add_color" || fn == L"color" ||
-                   fn == L"addshape" || fn == L"add_shape" || fn == L"shape") {
+        } else if (fn == L"addcolor" || fn == L"add_color" || fn == L"color") {
             // Declarations were parsed in their own pass; nothing timed here.
             continue;
         } else {
@@ -6905,8 +6226,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
     return true;
 }
 
-bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error,
-                   ChartSyntax syntax) {
+bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) {
     std::vector<char> bytes;
     if (!ReadAllBytes(path, bytes, error)) {
         WriteErrorFile(path, error);
@@ -6918,7 +6238,7 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error,
         WriteErrorFile(path, error);
         return false;
     }
-    if (!ParseChartText(text, chart, error, syntax)) {
+    if (!ParseChartText(text, chart, error)) {
         WriteErrorFile(path, error);
         return false;
     }
@@ -7976,30 +7296,58 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
                                 : g.shapeHeight;
             d.shapeHeightPercent = o.freeSpace ? false : g.shapeHeightPercent;
         }
-        double alpha = 1.0;
-        if (const ChartColor* c = chart.FindColor(o.colorIndex)) {
-            d.colorR = c->r;
-            d.colorG = c->g;
-            d.colorB = c->b;
-            alpha = static_cast<double>(c->a) / 255.0;
-        }
-        d.colorA = alpha * (1.0 - std::clamp(g.transparent, 0.0, 1.0));
-
-        double textAlpha = 1.0;
-        if (const ChartColor* tc = chart.FindColor(o.textColorIndex)) {
-            d.textR = tc->r;
-            d.textG = tc->g;
-            d.textB = tc->b;
-            textAlpha = static_cast<double>(tc->a) / 255.0;
-        } else if (o.shapeKind == ObjectShapeKind::None && o.colorIndex >= 0) {
-            if (const ChartColor* base = chart.FindColor(o.colorIndex)) {
-                d.textR = base->r;
-                d.textG = base->g;
-                d.textB = base->b;
-                textAlpha = static_cast<double>(base->a) / 255.0;
+        const double transparent = std::clamp(g.transparent, 0.0, 1.0);
+        auto makePaint = [&](int colorIndex, ColorPaint& paint) -> bool {
+            const ChartColor* c = chart.FindColor(colorIndex);
+            if (!c) {
+                return false;
             }
+            paint.kind = c->kind;
+            paint.r = c->r;
+            paint.g = c->g;
+            paint.b = c->b;
+            paint.a = static_cast<uint8_t>(std::lround(static_cast<double>(c->a) *
+                                                      (1.0 - transparent)));
+            paint.direction = c->direction;
+            paint.controlX = c->controlX;
+            paint.controlY = c->controlY;
+            paint.stops = c->stops;
+            for (ColorStop& s : paint.stops) {
+                s.a = static_cast<uint8_t>(
+                    std::lround(static_cast<double>(s.a) * (1.0 - transparent)));
+            }
+            return true;
+        };
+        d.fillKind = static_cast<int>(o.fillKind);
+        d.imagePath = o.imagePath;
+        if (o.fillKind == FillKind::Color && o.colorIndex >= 0) {
+            makePaint(o.colorIndex, d.fillPaint);
         }
-        d.textA = textAlpha * (1.0 - std::clamp(g.transparent, 0.0, 1.0));
+        d.borderKind = static_cast<int>(o.borderKind);
+        d.borderLine = static_cast<int>(o.borderLine);
+        d.borderThick = o.borderThick;
+        d.borderThickPercent = o.borderThickPercent;
+        if (o.borderKind == BorderKind::Line && o.borderColorIndex >= 0) {
+            makePaint(o.borderColorIndex, d.borderPaint);
+        }
+        d.fontFamily = o.fontFamily;
+        d.fontSize = o.fontSize;
+        d.fontSizePercent = o.fontSizePercent;
+        d.hasFontSize = o.hasFontSize;
+        d.fontWeight = o.fontWeight;
+        d.italic = o.italic;
+        d.textAlign = static_cast<int>(o.textAlign);
+        d.textDirection = static_cast<int>(o.textDirection);
+        d.marginTop = o.marginTop;
+        d.marginRight = o.marginRight;
+        d.marginBottom = o.marginBottom;
+        d.marginLeft = o.marginLeft;
+        d.marginPercent = o.marginPercent;
+        if (o.textColorIndex >= 0) {
+            makePaint(o.textColorIndex, d.textPaint);
+        } else if (o.fillKind == FillKind::Color && o.colorIndex >= 0) {
+            d.textPaint = d.fillPaint;
+        }
         out.push_back(std::move(d));
     }
     std::stable_sort(out.begin(), out.end(),

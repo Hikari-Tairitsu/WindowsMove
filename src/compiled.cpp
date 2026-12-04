@@ -1171,41 +1171,10 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
         d.shapeWidthPercent = o.shapeWidthPercent;
         d.shapeHeightPercent = o.shapeHeightPercent;
         d.degree = degree;
-        double alpha = 1.0;
-        if (const CompiledColor* c = findColor(o.color)) {
-            d.colorR = c->r;
-            d.colorG = c->g;
-            d.colorB = c->b;
-            alpha = static_cast<double>(c->a) / 255.0;
-        }
-        d.colorA = alpha * (1.0 - std::clamp(transparent, 0.0, 1.0));
-
-        // Text: an explicit textColor wins. Otherwise a filled object keeps the
-        // default near-white label so it stays readable on its own fill; a
-        // text-only object uses `color` exactly as the old colour would.
-        double textAlpha = 1.0;
-        if (const CompiledColor* tc = findColor(o.textColor)) {
-            d.textR = tc->r;
-            d.textG = tc->g;
-            d.textB = tc->b;
-            textAlpha = static_cast<double>(tc->a) / 255.0;
-        } else if (o.shapeKind == 0 && o.color >= 0) {
-            if (const CompiledColor* base = findColor(o.color)) {
-                d.textR = base->r;
-                d.textG = base->g;
-                d.textB = base->b;
-                textAlpha = static_cast<double>(base->a) / 255.0;
-            }
-        }
-        d.textA = textAlpha * (1.0 - std::clamp(transparent, 0.0, 1.0));
-
         d.fillKind = o.fillKind;
         d.imagePath = o.imagePath;
-        if (o.fillKind >= 0) {
-            const int fillIndex = (o.color >= 0) ? o.color : o.textColor;
-            if (o.fillKind == static_cast<int>(FillKind::Color) && fillIndex >= 0) {
-                makePaint(fillIndex, transparent, d.fillPaint);
-            }
+        if (o.fillKind == static_cast<int>(FillKind::Color) && o.color >= 0) {
+            makePaint(o.color, transparent, d.fillPaint);
         }
         d.borderKind = o.borderKind;
         d.borderLine = o.borderLine;

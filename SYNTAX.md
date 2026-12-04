@@ -37,7 +37,6 @@ movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
 | `AudioOffset:` | 毫秒 | `0` | 整体时间偏移，正数=推迟播放 |
 | `Loop:` | `0` / `1` | `0` | 播完是否从头再来 |
 | `Duration:` | 毫秒或拍（跟随 `Units`，也可直接写 `8s` / `4000ms` / `16bt`） | 谱面最后一条语句的终点 | 总时长 |
-| `Syntax:` | `legacy` / `grouped` | `legacy` | 对象写法：旧扁平参数，或六组参数（见 5.4.2）。`new` / `six` 是 `grouped` 的别名 |
 
 `Units` 与 `CoordUnits` 是**互相独立**的两件事：时间用拍不代表坐标也用比例。比例坐标说的是"虚拟桌面上的百分比"：`x=0.5, y=0.5` 就是屏幕正中，`w=0.25` 是四分之一屏宽。
 
@@ -410,99 +409,7 @@ bindWindow(index: 1, target: self)
 
 对象像 PowerPoint 里的一个物件：它属于屏幕，不属于任何窗口。`addObject` 只声明它长什么样、放在哪，**什么时候、在哪个窗口露面由 `showObject` 决定**（5.5）；不写 `window` 就不会和某个窗口绑定。
 
-```
-addObject(index: 0, x: 0.06, y: 0.07, width: 0.88, height: 0.26, text: "WindowsMove")
-addObject(index: 1, position: (0.06, 0.38), size: (0.88, 0.16), text: "副标题")
-```
-
-| 参数 | 必填 | 说明 |
-| --- | --- | --- |
-| `index` | 是 | 对象编号，**全谱唯一**（0~65535）；画的时候按编号升序，大的盖在上面 |
-| `window` | 否 | 可选的老式“默认取景窗”。省略时对象不绑窗口，默认在每个舞台窗里都出现；写了就必须先 `addWindow` 声明 |
-| `x` / `y` 或 `position: (x, y)` | 是 | 对象的左上角；默认屏幕坐标，`space: view` 时是显示窗口客户区坐标 |
-| `width` / `height` 或 `size: (w, h)` | 是 | 对象框大小，必须大于 0 |
-| `scale` | 否 | 统一缩放，默认 `1`，范围 `0~1000`；围绕对象框中心缩放，宽高、x/y 和文字一起变。`zoom` 是别名 |
-| `shapeWidth` / `shapeHeight` | 否 | 只覆盖填充形状的宽高，形状在对象框里居中；不写时等于对象框。文字框不受影响。别名 `shape_width` / `shapew`、`shape_height` / `shapeh` |
-| `text` | 否 | 要画的文字，建议加双引号；引号里的 `#`、`//`、逗号不会被当成注释或分隔。没有 `shape` 时必填 |
-| `shape` | 否 | 填充对象框：`addShape` 的编号，或直接写 `rectangle` / `round` / `rounded`；纯形状对象可以不带 `text` |
-| `color` | 否 | `addColor` 的编号，填充色；没有 `shape` 时它同时是文字颜色 |
-| `textColor` | 否 | `addColor` 的编号，单独指定文字颜色；有填充时默认近白色，避免和底色糊在一起 |
-| `transparent` | 否 | 0~1，`0` 不透明、`1` 全透明；会再乘上颜色自身的 alpha。`opacity` 是它的反义别名 |
-| `degree` | 否 | 旋转角度（度），正值为顺时针，绕对象框中心旋转填充和文字 |
-| `radius` | 否 | 覆盖 `shape` 的半径；裸数字按 CoordUnits（px 谱是像素，percent 谱是比例），`px` 绝对像素，`pt` 是短边比例。`round` / `rounded` 可用；`rectangle` 不接受 |
-| `space` | 否 | `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版，需要 `window`）；和 `<transform:(…)>` 二选一 |
-
-几个约定：
-
-* 默认是**屏幕绝对坐标**：`percent` 按虚拟屏幕宽高算（`0.5` 就是半屏），`px` 从屏幕左上角起。对象只有一份几何，本身不依赖任何窗口。
-* `space: view` 回到旧的「挂在窗口上」行为：按正在显示它的窗口客户区排版，`percent` 按客户区宽高算；窗口移动、缩放会带着文字走，同一个对象在大窗和小窗里各按自己的比例摆。`object-demo.txt` / `object-show.txt` 用这个模式。
-* `space: view` 下四个几何字段可以各自带单位，例如 `position: (32px, 0.1pt), size: (480px, 0.12pt)`：`px` 是客户区像素，`pt` 是客户区比例。它的参数动画必须沿用该字段的单位，不能从 `pt` 插值到 `px`；屏幕坐标对象则允许 `px/pt` 混写，解析时统一折成屏幕坐标。
-* 跨窗口渲染：默认屏幕坐标下，`showObject` 列出的每个窗口只是**取景框**，各自裁出屏幕几何里落在自己客户区的那一块。对象比窗口大时，不同窗口会看到同一长句的不同片段；窗口移动不会带着对象走，只有对象自己动才会动。示例 `charts\window\object-cross-window.txt`。
-* 文字在对象框里居中、单行；太长会先缩字号、再省略。有 `shape` 时形状先铺底、文字后画。
-* `scale` 是**统一缩放**：宽高按比例乘，左上角按“围绕中心”反推；文字字号跟着对象框一起缩放。动画可以把它当 `object[1].scale` 驱动。
-* `shapeWidth` / `shapeHeight` 只改填充形状的尺寸，形状在对象框内居中，文字仍按对象框排版；`round` 只接受 `radius`，`rectangle` 不接受 `radius`。
-* **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，落在它身上的对象会被安静忽略（和空窗口一个待遇）。
-* **不写 `showObject` 的对象默认出现在每个舞台窗里**；如果 `addObject` 里写了 `window`，就只待在那个默认取景窗。`window` 只影响默认可见性，不改变屏幕坐标。
-
-### 5.4.1 样式资源：`addColor(...)` 与 `addShape(...)`
-
-颜色和形状都先声明成资源，`addObject` 只写编号；这样多个对象能共用一套样式，后面加渐变色、圆角之外的形状参数也不用改对象语法。完整示例 `charts\window\object-style.txt`。
-
-```
-addColor(index: 0, value: "#38BDF8")
-addColor(index: 1, rgb: (255, 150, 60), alpha: 0.75)
-addShape(index: 0, type: rounded, radius: 36px)
-addShape(index: 1, type: round)
-
-addObject(index: 0, position: (0.04pt, 0.08pt), size: (0.46pt, 0.30pt),
-          window: 0, space: view, shape: 0, color: 0, text: "圆角矩形")
-addObject(index: 1, position: (0.52pt, 0.08pt), size: (0.43pt, 0.30pt),
-          window: 0, space: view, shape: 1, color: 1,
-          transparent: 0.35, degree: 20, text: "椭圆")
-```
-
-`addColor` 的参数：
-
-| 参数 | 说明 |
-| --- | --- |
-| `index` | 颜色编号，全谱唯一（0~65535） |
-| `value` / `hex` | `"#RRGGBB"`、`"#AARRGGBB"`（alpha 在前）、`rgb(r,g,b)`、`rgba(r,g,b,a)` 或常见颜色名（red / white / black / blue / …） |
-| `rgb` / `rgba` | `(r, g, b)` 或 `(r, g, b, a)`，分量 0~255；第 4 个分量 `0~1` 按比例、`2~255` 按字节 |
-| `r` / `g` / `b` | 分开写 0~255 的分量，三个必须一起给 |
-| `alpha` | 0~1，覆盖颜色自带的 alpha；`opacity` 是别名（语义相同） |
-
-`addShape` 的参数：
-
-| 参数 | 说明 |
-| --- | --- |
-| `index` | 形状编号，全谱唯一（0~65535） |
-| `type` | `rectangle`（矩形）、`round`（圆 / 椭圆）、`rounded`（圆角矩形） |
-| `radius` | 半径；裸数字按 CoordUnits（px 谱为像素，percent 谱为短边比例），`px` 为绝对像素，`pt` 为短边比例。`round` 与 `rounded` 可用 |
-
-说明：
-
-* `shape` 也可以不建资源，直接写关键字 `shape: round`；需要精确圆角时再建 `addShape`。
-* `transparent` 是“透明度”，`0` 不透明、`1` 完全看不见；和颜色的 alpha 相乘。例如颜色 alpha 0.8、对象 `transparent: 0.25`，最终 alpha 是 0.6。
-* `degree` 正值为顺时针；形状和文字一起转，旋转中心是对象框中心。旋转后的内容仍受显示窗口裁剪。
-* 形状只有填充，没有描边。
-* `round` 的行为分两种：`radius > 0` 时按半径画**正圆**（半径按短边比例或像素，最大到短边一半）；没有半径时保持旧行为——填满整个对象框的内接椭圆。
-* `rounded` 的 `radius` 是圆角半径，clamp 到短边一半；`rectangle` 不接受 `radius`，写了会报错。
-* 样式资源里的颜色编号 / 文字颜色 / 形状类型是静态的；能参数动画的是 5.6 列出的数值属性。
-
-
-窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
-
-### 5.4.2 六组写法：`Syntax: grouped`
-
-上面 5.4 / 5.4.1 是**旧写法（legacy）**，永远保留。想用六组参数就在文件头写一行 `Syntax: grouped`，整份谱面按新写法解析：
-
-```
-Syntax: grouped
-```
-
-切换方式：文件头 `Syntax: grouped`（也接受 `new` / `six`）、命令行 `--syntax=grouped`、面板右上「对象写法」下拉。三种都能用，**文件头优先级最高**。新旧两套解析器完全分开，同一份文件里不会混用，所以 `text`、`shape`、`color` 这些名字不会撞。
-
-一个对象写成六组：
+对象的全部参数只有六组，外加 `index` / `window` / `space` 三个顶层键：
 
 ```
 addObject(index: 1,
@@ -514,6 +421,8 @@ addObject(index: 1,
                  font: (family: "Microsoft YaHei UI", size: 24px, weight: bold), color: 1),
           shape: (type: rounded, radius: 0.1))
 ```
+
+`index` 必填，全谱唯一（0~65535）。`window` 是可选的老式“默认取景窗”：省略时对象不绑窗口，默认在每个舞台窗里都出现；写了就必须先 `addWindow` 声明。`space` 取 `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版，需要 `window`）；和 `<transform:(…)>` 二选一。
 
 | 组 | 字段 | 说明 |
 | --- | --- | --- |
@@ -532,8 +441,25 @@ addObject(index: 1,
 * `border` 的线型：`solid`（实线）、`dashed`（虚线）、`dotted`（点线）、`dash_dot`（点划线）、`dash_dot_dot`（双点划线）。边框沿 `shape` 的轮廓描边，和填充可以同时存在。
 * `text.font` 可以简写成字符串 `font: "Microsoft YaHei UI"`，也可以写对象 `font: (family: …, size: …, weight: normal|bold, italic: false)`。`size` 不写就自动适配；`px` 是绝对像素，`pt` 按对象框高度取比例。
 * `text.color` 引用 `addColor`；不写时若对象有填充就继承填充色，纯文字默认近白色。`align: left|center|right` 默认 `center`；`margin` 可写 `0`、`(上下, 左右)`、`(上, 右, 下, 左)`；`direction: horizontal|vertical` 默认横排。
+* **形状规则**：`rect`（矩形）不接受 `radius`；`round`（圆 / 椭圆）只接受 `radius`，`radius > 0` 时按半径画正圆，没写半径时填满对象框的内接椭圆；`rounded` 的 `radius` 是圆角半径，clamp 到短边一半。`shape.width` / `shape.height` 只对 `rect` 与 `rounded` 有效。形状只有填充，没有描边（要描边用 `border`）。
+* `transparent` 已经并进颜色资源（`addColor` 的 `transparent`）与 `border` / `text` 的 `color`，对象上不再单独出现。
 
-**对象模板**：`template` 只允许模板参数，想要六组就别写模板：
+几个空间约定：
+
+* 默认是**屏幕绝对坐标**：`percent` 按虚拟屏幕宽高算（`0.5` 就是半屏），`px` 从屏幕左上角起。对象只有一份几何，本身不依赖任何窗口。
+* `space: view` 回到「挂在窗口上」的行为：按正在显示它的窗口客户区排版，`percent` 按客户区宽高算；窗口移动、缩放会带着文字走，同一个对象在大窗和小窗里各按自己的比例摆。
+* `space: view` 下四个几何字段可以各自带单位，例如 `position: (x: 32px, y: 0.1pt), size: (width: 480px, height: 0.12pt)`：`px` 是客户区像素，`pt` 是客户区比例。它的参数动画必须沿用该字段的单位，不能从 `pt` 插值到 `px`；屏幕坐标对象则允许 `px/pt` 混写，解析时统一折成屏幕坐标。
+* 跨窗口渲染：默认屏幕坐标下，`showObject` 列出的每个窗口只是**取景框**，各自裁出屏幕几何里落在自己客户区的那一块。对象比窗口大时，不同窗口会看到同一长句的不同片段；窗口移动不会带着对象走，只有对象自己动才会动。
+* 文字在对象框里居中、单行；太长会先缩字号、再省略。有 `shape` 时形状先铺底、文字后画。
+* `scale` 是**统一缩放**：宽高按比例乘，锚点与支点按上面的规则补偿；文字字号跟着对象框一起缩放。动画可以把它当 `object[1].scale` 驱动。
+* **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，落在它身上的对象会被安静忽略（和空窗口一个待遇）。
+* **不写 `showObject` 的对象默认出现在每个舞台窗里**；如果 `addObject` 里写了 `window`，就只待在那个默认取景窗。`window` 只影响默认可见性，不改变屏幕坐标。
+
+窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
+
+### 5.4.1 对象模板
+
+`template` 只允许写模板的扁平参数（`x` / `y` / `width` / `height` / `degree` / `scale` / `content` / `radius` / `color`）；要写六组就放进 `override`：
 
 ```
 addObject(index: 0, template: rect, x: 0.15, y: 0.15, width: 0.35, height: 0.3, color: 0)
@@ -541,11 +467,11 @@ addObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, height: 0.1, co
           override: (position: (x: 0.7, y: 0.3), size: (width: 0.12, height: 0.12)))
 ```
 
-内置模板：`rect`（矩形）、`round`（圆 / 椭圆）、`rounded`（圆角矩形，半径 0.1）、`text`（纯文字）。`override` 里用六组写法覆盖模板字段，浅层合并，**override 优先于模板参数**；模板和六组直接并列写会报错。
+内置模板：`rect`（矩形）、`round`（圆 / 椭圆）、`rounded`（圆角矩形，半径 0.1）、`text`（纯文字）。`override` 里用六组写法覆盖模板字段，浅层合并，**override 优先于模板参数**；同一个键既写在模板参数里又写在 `override` 的同一组里，以 `override` 为准。
 
-#### 颜色资源：纯色、渐变与 `colorTemplate`
+### 5.4.2 颜色资源：纯色、渐变与 `colorTemplate`
 
-`addColor` 在 grouped 模式下有两种类型：
+颜色是独立资源，`addColor` 声明，`fill` / `border` / `text` 用编号引用。这样多个对象能共用一套样式。完整示例 `charts\window\object-grouped.txt`。
 
 ```
 addColor(index: 0, type: pure, rgb: "#1F6FEB", transparent: 0)
@@ -555,13 +481,14 @@ addColor(index: 2, type: gradient, gradientType: radial, controlPoint: (0.35, 0.
          colorGroup((0.0, "#FFFFFF", 0), (1.0, "#1F6FEB", 0.2)))
 ```
 
+* `index`：颜色编号，全谱唯一（0~65535）。
 * `type`：`pure`（纯色）或 `gradient`（渐变）。
 * `pure`：`rgb` 写传统十六进制 `"#RRGGBB"`，`transparent` 是十进制 0~1（`0` 不透明、`1` 全透明）。
 * `gradient`：`gradientType` 取 `linear` / `radial` / `surround`。
   * `linear` 需要 `direction`（度）：`0` 是从左到右，顺时针为正。
   * `radial` 与 `surround` 用 `controlPoint: (x, y)`，默认 `(0.5, 0.5)`；它相对**被填充形状自己的包围盒**，和对象的 `position.center` 没有关系。`radial` 从中心点向外到最远边界；`surround` 是绕中心一圈的环绕（锥形）渐变。
   * `colorGroup((比例, "#RRGGBB", transparent), …)`：至少两个节点，顺序固定、比例 0~1 严格递增；相邻节点之间按 sRGB 三个通道和 alpha 线性插值。`surround` 首尾建议同色，否则接缝会有一道硬边。
-* `transparent` 沿用项目语义：`0` 不透明、`1` 全透明；内部 alpha 是 `round(255 × (1 - transparent))`。
+* `transparent` 沿用项目语义：`0` 不透明、`1` 全透明；内部 alpha 是 `round(255 × (1 - transparent))`。它和对象里引用它的 `fill` / `border` / `text` 共用同一个颜色，改一处三处都变。
 
 **`colorTemplate`** 是一组预制颜色，写法和对象模板一样，只允许模板参数，改默认用 `override`：
 
@@ -578,8 +505,6 @@ addColor(index: 4, colorTemplate: pure_red, override: (transparent: 0.2))
 | `ocean` | linear 90°，`#031E49` → `#0B6E99` → `#4CC9F0` → `#D6F7FF` |
 | `mono` | linear 90°，`#111111` → `#777777` → `#FFFFFF` |
 | `rainbow` | surround，红橙黄绿蓝紫各 1/6，首尾都是 `#FF3B30` |
-
-示例谱面：`charts\window\object-grouped.txt`（六组 + 三种渐变 + 图片填充 + 虚线边框 + 旋转）。
 
 ## 5.5 出场时间与窗口：`showObject(...)`
 
@@ -631,7 +556,7 @@ animateParameter(0, 2000, parameter: object[5].shape.width, value: (0.2, 0.08))
 * `object.scale`、`object.shape.radius`、`shape.width` 这类不带 `object[编号]` 的路径，要先用 `object: object[N]` / `obj(N)` 指定对象；带了 `[N]` 就不用再写 `object:`。
 * 值默认**按对象该字段的单位**解释；也能写 `px` / `pt` 覆盖。屏幕坐标对象会把混写单位折成屏幕坐标；`space: view` 对象只允许沿用该字段的单位（`pt` 与 `px` 不能互相插值）。
 * 和窗口参数一样只在区间内生效、可以打组（`=[group:N]`）、同一对象的同一参数不能有重叠区间；`bpm` 不适用。
-* `color` / `textColor` / `shape.kind` / `text` 不能插值；写了会报错说明原因。
+* 颜色引用（`fill.color` / `border.color` / `text.color`）、`shape.type`、`text.content` 不能插值；写了会报错说明原因。
 * 对象动画和 `showObject` 互不干扰：动画改几何/样式，出场段决定这一帧画不画、画在哪些窗口。所以可以让对象「一边走一边换窗、一边缩放」。完整示例 `charts\window\object-path.txt`。
 
 ## 5.7 两条轨迹的过渡：`<… transform=(A, B) …>{ … }~>{ … }`
@@ -930,11 +855,14 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `addWindow` 的 `anchor` 写了不认识的名字 / 比例对越界 | 报错，列出可用锚点 |
 | `addWindow` 带 `=[group:N]` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
 | `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
-| `addObject` 写了 `window` 但没声明 / 既没有 `text` 也没有 `shape` / 宽高越界 | 报错 |
-| `addObject` 的 `shape` / `color` / `textColor` 指向没声明的资源 | 报错 |
-| `addObject` 的 `scale` 不在 0~1000 / `shapeWidth` / `shapeHeight` 不是正数 | 报错 |
-| `addColor` / `addShape` 的 `index` 重复、颜色格式不认识、`radius` 给错形状 | 报错 |
-| `addColor` / `addShape` 挂计时器 / 窗口 / 组标记 | 报错 |
+| `addObject` 写了 `window` 但没声明 / 既没有 `text.content` 也没有 `shape` / 宽高越界 | 报错 |
+| `addObject` 的 `fill.color` / `border.color` / `text.color` 指向没声明的颜色 | 报错 |
+| `addObject` 的 `size.scale` 不在 0~1000 / `shape.width`、`shape.height` 不是正数 | 报错 |
+| 六组里出现不认识的组名或组内键名 | 报错，指出是哪个组的哪个键 |
+| `rect` 写了 `radius`、`round` 写了 `shape.width` / `shape.height` | 报错 |
+| `border.type: line` 没给 `color`、`fill.type: img` 没给 `path` | 报错 |
+| `addColor` 的 `index` 重复、`pure` 缺 `rgb`、`gradient` 缺 `gradientType` / `colorGroup` 节点少于 2 或比例不递增 | 报错 |
+| `addColor` / `addWindow` 挂计时器 / 窗口 / 组标记 | 报错 |
 | `addObject` 的 `space` 不是 `screen` / `view`，或 `space: view` 和 `<transform:(…)>` / `<reference=N>` 同时写 | 报错 |
 | `showObject` 指向没声明的对象 | 报错，带行号 |
 | `showObject` 的 `window` 列表为空 / 编号没声明 | 报错 |
@@ -1022,7 +950,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题 / 匹配方式 / 是否自行生成，再跟它的采样行表；v7 的采样行是浮点，v3~v6 的整数行仍可读；
 * v8 在窗口表之后增加了颜色表（编号 + RGBA）和形状表（编号 + 类型 + 半径），对象行再增加颜色编号 / 文字颜色编号 / 形状类型 / 半径 / 透明度 / 角度；旧 v3~v7 文件按缺省样式读入，仍可播放；
 * v9 在对象行上再增加 `scale`、形状宽高与标志位；每行采样在原有 4 个几何浮点数后增加 `hasStyle` 和 `degree` / `transparent` / `shapeWidth` / `shapeHeight` / `shapeRadius`，样式参数动画因此也能查表播放。v3~v8 仍按旧布局读入；
-* v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。旧写法编译出来的表字段是缺省值，读入后和以前一样；v3~v9 仍按旧布局读入；
+* v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。v10 起形状表恒为空（`addShape` 已取消，形状写在对象的 `shape` 组里），读入时照旧跳过；v3~v9 的表仍按旧布局读入；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
 体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 35 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 211 KB（3 个窗口 × 2000 行，浮点采样行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。
@@ -1035,12 +963,10 @@ WindowsMove.exe --compile charts\orbit-demo.txt out\x.wmb  # 指定输出路径
 WindowsMove.exe --check   charts\orbit-demo.wmb            # 只读编译文件并打印结构（--check 认后缀）
 WindowsMove.exe --diff    charts\orbit-demo.txt            # 编译一遍，再逐 4 ms 对比“直接采样 vs 查表”
 WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译文件
-WindowsMove.exe --syntax=grouped --check charts\window\object-grouped.txt   # 临时按六组写法解析
+WindowsMove.exe --check   charts\window\object-grouped.txt  # 六组对象谱面
 ```
 
-`--syntax legacy|grouped`（也接受 `new` / `six`）给 `--play` / `--check` / `--compile` / `--diff` 都有效，用来在没有 `Syntax:` 头的文件上试六组写法；文件里写了 `Syntax:` 就以文件为准。不加这个参数时默认 `legacy`。
-
-`--diff` 是这轮新增的验收手段：不打开任何窗口，直接报两个采样源的最大偏差（位置、尺寸各一条）。当前所有示例谱面都是 **0.00 px**，`animate-demo.txt` 最差 0.50 px（参数动画段的插值），都在 1 px 判定线以内。
+`--diff` 是验收手段：不打开任何窗口，直接报两个采样源的最大偏差（位置、尺寸各一条）。`object-grouped.txt` 是 0.00 px，`animate-demo.txt` 最差 0.50 px（参数动画段的插值），都在 1 px 判定线以内。
 
 `--compile` 输出会打印窗口数、行数、步长、时长、循环、以及“编译文件多大 / 原文本多大”。
 
@@ -1055,7 +981,7 @@ WindowsMove.exe --syntax=grouped --check charts\window\object-grouped.txt   # �
 * 载入 `.wmb` 时，面板显示编译文件信息（窗口数、步长、时长、是否循环），播放直接读表，不再碰解析器；
 * 两种情况下窗口绑定、层级、倍速、暂停/继续行为完全一致；
 * 面板的「编译为 .wmb」与命令行 `--compile` 走同一个编译函数，产物完全一样；
-* 面板右上多了一个 **「对象写法」** 下拉（旧写法 legacy / 六组写法 grouped），它设的是**默认语法**：载入没有 `Syntax:` 头的 `.txt` 时会按它解析，改了下拉框会立刻重新载入当前 `.txt`。文件里写了 `Syntax:` 就以文件为准（下拉框只是显示这份文件用的是哪种写法）；载入 `.wmb` 时下拉框只记偏好，下次编译 `.txt` 时生效。
+* 面板上没有语法开关：对象只认六组写法，载入旧写法谱面会直接报错并指出第几行的哪个参数不认识。
 
 「播放」按钮有三种状态，别把它当成「暂停/停止」两件事混着用：
 

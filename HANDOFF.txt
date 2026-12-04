@@ -1590,3 +1590,110 @@ WindowsMove 交接文档  (HANDOFF)
 * 本轮改动：chart.h/chart.cpp、compiled.h/compiled.cpp、player.cpp、
   ui.h/ui.cpp、main.cpp、SYNTAX.md/pdf、README.md、charts/README.md、
   charts/window/object-grouped.txt、charts/window/images/bg.png。
+
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-12-04（六组成为唯一写法，旧代码全部归档）
+========================================================
+
+【本轮：删掉 legacy，六组是唯一写法】
+
+上一轮是「两套解析器并存 + 文件头切换」。本轮的要求是彻底切过去，且**不要**
+留新的关键字或开关：没有 `Syntax:` 头、没有 `--syntax`、没有面板下拉。
+
+1) 归档（先做，保证随时能回退）
+   - 仓库外：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove-archive\
+     WindowsMove-ca032ee-2026-12-04.zip（1,635,163 B，git archive HEAD）。
+   - 本地 tag：archive-pre-grouped → ca032ee（未推远端）。
+   - 仓库内：archive\2026-12-04-pre-grouped\{ README.md, src\, charts\,
+     SYNTAX.md }，60 个文件 / 2.30 MB，不参与构建。
+   - charts\ 下 27 份旧写法示例全部搬进 archive；charts\ 现在只剩
+     basic\hello.txt、window\object-grouped.txt、window\images\bg.png、
+     README.md。
+   - 回旧代码：git worktree add ..\WindowsMove-pre-grouped archive-pre-grouped
+
+2) 解析器（src/chart.cpp / chart.h）
+   - 删 enum class ChartSyntax、Chart.syntax、ParseChartText/LoadChartFile 的
+     syntax 形参、`Syntax:` 头解析。
+   - 删 legacy 三条分支：addColor 的 value / rgb / r,g,b / alpha 写法、
+     addShape 整块、addObject 的扁平参数本体（约 400 行）。
+   - addColor 只剩 ParseGroupedColorArgs；addObject 直接调 ParseGroupedObject。
+   - addshape 不再是「已解析声明」，写了会走「不认识的函数」。
+   - FillKind::Legacy 删除，ChartObject::fillKind 默认 None；ChartObject::
+     shapeIndex 删除。ChartShape / Chart.shapes / FindShape / CompiledShape /
+     v10 shape 表**保留但恒为空**（少动编译格式），注释已说明。
+   - 修掉一个被 shape 组 width 暴露的老 bug：模板扁平参数的 hasSW 原本同时
+     代表「shape 宽度」和「radius 快捷值」，导致 shape:(type:rect,width:…)
+     被误当成写了 radius 而报「radius 只对 rounded / round 有效」。现在
+     radius 有自己的 hasRadiusTop 标志。
+   - 模板里 `color: N` 的兜底恢复：fillKind = hasFillType ? … : (hasFillColor
+     ? Color : None)，否则纯模板 + color 会丢填充。
+
+3) 渲染（src/player.cpp / src/chart.cpp）
+   - DrawnObject 删 legacy 颜色字段（colorR/G/B/A、textR/G/B/A），只留
+     fillPaint / textPaint（默认白 255,255,255,255），alpha 已含 transparent。
+   - player.cpp：删 grouped/legacy 双分支与 legacyBrush/legacyTextBrush；
+     填充按 fillKind == Image（SetClip + DrawImage）或 Color（Surround 走
+     FillSurround，其余 MakePaintBrush）；文字统一 textPaint。
+   - SameObjects 改为 SamePaint 比较（kind / rgba / 方向 / 控制点 / stops），
+     --diff 因此仍能抓到样式偏差。
+   - chart.cpp 的 ObjectsForWindow(Chart&,…) 也改成同一套 makePaint 组装，
+     顺手补上 border / font / 方向 / 内边距（原来只有编译路径设这些字段）。
+
+4) 编译层（src/compiled.cpp）
+   - ObjectsForWindow 去掉 legacy 颜色与 `fillKind >= 0` 条件，改为
+     fillKind == Color && color >= 0 时 makePaint；textPaint 仍是
+     「textColor 优先 → 继承填充 → 默认白」。
+   - 表布局没动，仍是 v10；v3~v9 的读取路径保留（旧 .wmb 已随示例归档）。
+
+5) 面板（src/ui.cpp / ui.h）
+   - 删 kIdSyntax、g_syntax、g_defaultSyntax、CurrentSyntax()、
+     SetDefaultSyntax、WM_COMMAND 分支、「对象写法」标签与下拉。
+   - 下方控件整体上移 34px；窗口 client 520x462 → 520x424。
+   - 载入走 LoadChartFile(path, parsed, error)。
+
+6) 命令行 / 自测（src/main.cpp）
+   - 删 cliSyntax、`--syntax` / `--syntax=` 分支、app::SetDefaultSyntax；
+     RunCompile/RunCheck/RunDiff 去 syntax 形参。
+   - selftest 全部改成六组写法：13c、13c2、badRadius、badColor（改成
+     `type: pure` 缺 rgb 的断言）、13c3 点路径、13d、13e 单位用例、
+     13i 无 window 对象、animateParameter 错误表；13d2 删 `Syntax: grouped`
+     与 `gc.syntax ==` 断言。断言口径改成 fillPaint/textPaint/shapes.empty()。
+
+【验证】
+* build.bat：成功。
+* --selftest：PASS (0 failure(s))。
+* --check charts\window\object-grouped.txt：OK，objects 8 / colors 6 /
+  shapes 0。
+* --diff 同文件：position / size / objects 全 0.00。
+* 旧写法反例：--check archive\...\charts\window\object-style.txt →
+  `[FAIL] 第 13 行：addColor：addColor 不支持参数 “value”`（符合预期）。
+* archive 里 27 份谱面在新解析器下：20 份通过、9 份报错（object-*、units、
+  sweep-reveal），已在 charts\README.md 写明。
+* 截图验收 1728x907：sunset 卡、radial 白心、rainbow 环绕、图片卡、旋转 16°
+  卡、竖排双点划线、模板+override 卡，与上一轮 grp4 结果一致。
+* 面板截图验收：520x424 下所有控件不重叠、不越界（最右 504、最下 418）。
+
+【文档】
+* SYNTAX.md 整篇改成六组唯一写法：删头部 `Syntax:` 行、重写 5.4（六组字段表
+  + 约定 + 空间约定）、5.4.1 对象模板、5.4.2 颜色资源；10.2 注明 shape 表恒空；
+  10.3 删 `--syntax`；10.4 删面板下拉；第 9 节报错表按六组重写。
+* SYNTAX.pdf 重出，30 页（32 → 30）。
+* README.md：删「两套对象写法」，改成「六组对象写法」；示例路径指向
+  charts\basic\hello.txt（原 demo.txt 已归档）。
+* charts\README.md 重写（曾被误删）：现役谱面表 + 旧示例说明 + 回旧代码的方法。
+* 新增 charts\basic\hello.txt（只有 movePosition/controlSize 的最小谱面）。
+
+【已知边界 / 待定】
+* ChartShape / Chart.shapes / FindShape / CompiledShape 与 v10 的 shape 表
+  恒为空，留着是为了少动编译格式；要不要彻底删等下一轮定。
+* 编译表仍叫 v10、仍保留 v3~v9 读取路径，但不再产生 legacy 缺省对象。
+* transparent 已经是颜色属性，对象级 `transparent` 字段仍在结构体里（供
+  动画和采样用），文档不再把它当对象参数写。
+* surround 首尾不同色仍不校验；border.color 允许渐变但文档按纯色说明。
+* animateParameter 还没扩到 fontSize / border.thick 之类的新样式字段。
+
+【提交】
+* 待提交：src/*（chart.h/cpp、compiled.cpp、player.cpp、ui.h/cpp、main.cpp）、
+  archive/2026-12-04-pre-grouped/、charts/（新 hello.txt + 重写 README +
+  object-grouped.txt 删 Syntax 行）、SYNTAX.md/pdf、README.md、HANDOFF.txt。

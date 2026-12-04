@@ -1,0 +1,8020 @@
+﻿#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+
+#include "chart.h"
+
+#include "move_window.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cwchar>
+#include <iostream>
+#include <cwctype>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace wmove {
+namespace {
+
+constexpr double kMsPerMinute = 60000.0;
+
+struct RawLine {
+    size_t       number = 0;
+    std::wstring text;
+};
+
+// ---- text helpers ---------------------------------------------------------
+
+bool ReadAllBytes(const std::wstring& path, std::vector<char>& out, std::wstring& error) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        error = L"打不开文件（错误码 " + std::to_wstring(GetLastError()) + L"）";
+        return false;
+    }
+
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 ||
+        size.QuadPart > 8 * 1024 * 1024) {
+        error = L"文件为空或超过 8 MB";
+        CloseHandle(f);
+        return false;
+    }
+
+    out.resize(static_cast<size_t>(size.QuadPart));
+    size_t got = 0;
+    while (got < out.size()) {
+        DWORD chunk = 0;
+        DWORD want = static_cast<DWORD>(out.size() - got);
+        if (!ReadFile(f, out.data() + got, want, &chunk, nullptr) || chunk == 0) {
+            break;
+        }
+        got += chunk;
+    }
+    out.resize(got);
+    CloseHandle(f);
+    return got > 0;
+}
+
+std::wstring DecodeText(const std::vector<char>& bytes) {
+    if (bytes.size() >= 2 &&
+        static_cast<unsigned char>(bytes[0]) == 0xFF &&
+        static_cast<unsigned char>(bytes[1]) == 0xFE) {
+        return std::wstring(reinterpret_cast<const wchar_t*>(bytes.data() + 2),
+                            (bytes.size() - 2) / sizeof(wchar_t));
+    }
+
+    size_t skip = 0;
+    if (bytes.size() >= 3 &&
+        static_cast<unsigned char>(bytes[0]) == 0xEF &&
+        static_cast<unsigned char>(bytes[1]) == 0xBB &&
+        static_cast<unsigned char>(bytes[2]) == 0xBF) {
+        skip = 3;
+    }
+
+    const int count = static_cast<int>(bytes.size() - skip);
+    int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                   bytes.data() + skip, count, nullptr, 0);
+    if (need <= 0) {
+        need = MultiByteToWideChar(CP_ACP, 0, bytes.data() + skip, count, nullptr, 0);
+        if (need <= 0) {
+            return std::wstring();
+        }
+        std::wstring s(static_cast<size_t>(need), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, bytes.data() + skip, count, s.data(), need);
+        return s;
+    }
+
+    std::wstring s(static_cast<size_t>(need), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip, count, s.data(), need);
+    return s;
+}
+
+void Trim(std::wstring& s) {
+    size_t b = 0;
+    while (b < s.size() && std::iswspace(s[b]) != 0) {
+        ++b;
+    }
+    size_t e = s.size();
+    while (e > b && std::iswspace(s[e - 1]) != 0) {
+        --e;
+    }
+    s = s.substr(b, e - b);
+}
+
+std::wstring Lower(const std::wstring& s) {
+    std::wstring r = s;
+    for (wchar_t& c : r) {
+        c = static_cast<wchar_t>(std::towlower(c));
+    }
+    return r;
+}
+
+// Cuts a trailing "# ..." or "// ..." comment. Text inside "..." is left alone,
+// so an addObject label may contain # or //.
+void StripComment(std::wstring& s) {
+    bool inQuote = false;
+    size_t cut = std::wstring::npos;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const wchar_t ch = s[i];
+        if (ch == L'"') {
+            inQuote = !inQuote;
+        } else if (!inQuote && ch == L'#') {
+            cut = i;
+            break;
+        } else if (!inQuote && ch == L'/' && i + 1 < s.size() && s[i + 1] == L'/') {
+            cut = i;
+            break;
+        }
+    }
+    if (cut != std::wstring::npos) {
+        s = s.substr(0, cut);
+    }
+}
+
+// Splits on commas that are neither nested inside parentheses nor inside "...".
+std::vector<std::wstring> SplitArgs(const std::wstring& s) {
+    std::vector<std::wstring> parts;
+    std::wstring cur;
+    int depth = 0;
+    bool inQuote = false;
+    for (wchar_t ch : s) {
+        if (ch == L'"') {
+            inQuote = !inQuote;
+        }
+        if (!inQuote && ch == L'(') {
+            ++depth;
+        } else if (!inQuote && ch == L')') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if (!inQuote && ch == L',' && depth == 0) {
+            Trim(cur);
+            parts.push_back(cur);
+            cur.clear();
+            continue;
+        }
+        cur.push_back(ch);
+    }
+    Trim(cur);
+    parts.push_back(cur);
+    return parts;
+}
+
+// "number: 1" -> name "number", value "1". False when the argument is positional.
+bool SplitNamed(const std::wstring& arg, std::wstring& name, std::wstring& value) {
+    int depth = 0;
+    for (size_t i = 0; i < arg.size(); ++i) {
+        const wchar_t ch = arg[i];
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if (ch == L':' && depth == 0) {
+            name = Lower(arg.substr(0, i));
+            Trim(name);
+            value = arg.substr(i + 1);
+            Trim(value);
+            return !name.empty();
+        }
+    }
+    return false;
+}
+
+bool ParseNumber(const std::wstring& text, double& value) {
+    if (text.empty() || std::iswspace(text[0]) != 0) {
+        return false;
+    }
+    wchar_t* end = nullptr;
+    value = std::wcstod(text.c_str(), &end);
+    if (end == text.c_str()) {
+        return false;
+    }
+    while (end && *end && std::iswspace(*end) != 0) {
+        ++end;
+    }
+    if (!end || *end != L'\0') {
+        return false;
+    }
+    return std::isfinite(value);
+}
+
+// A number plus an optional inline unit suffix. `InlineUnit::Chart` means the
+// suffix was omitted and the chart-wide Units / CoordUnits still applies.
+struct NumberLiteral {
+    double     value = 0.0;
+    InlineUnit unit = InlineUnit::Chart;
+};
+
+bool ParseLiteral(const std::wstring& text, NumberLiteral& out) {
+    if (text.empty() || std::iswspace(text[0]) != 0) {
+        return false;
+    }
+    wchar_t* end = nullptr;
+    out.value = std::wcstod(text.c_str(), &end);
+    if (end == text.c_str() || !std::isfinite(out.value)) {
+        return false;
+    }
+    std::wstring suffix = text.substr(end - text.c_str());
+    Trim(suffix);
+    suffix = Lower(suffix);
+    if (suffix.empty()) {
+        out.unit = InlineUnit::Chart;
+        return true;
+    }
+    if (suffix == L"ms" || suffix == L"millisecond" || suffix == L"milliseconds") {
+        out.unit = InlineUnit::Milliseconds;
+    } else if (suffix == L"s" || suffix == L"sec" || suffix == L"secs" ||
+               suffix == L"second" || suffix == L"seconds") {
+        out.unit = InlineUnit::Seconds;
+    } else if (suffix == L"m" || suffix == L"min" || suffix == L"mins" ||
+               suffix == L"minute" || suffix == L"minutes") {
+        out.unit = InlineUnit::Minutes;
+    } else if (suffix == L"bt" || suffix == L"beat" || suffix == L"beats" ||
+               suffix == L"b") {
+        out.unit = InlineUnit::Beats;
+    } else if (suffix == L"px" || suffix == L"pixel" || suffix == L"pixels") {
+        out.unit = InlineUnit::Pixels;
+    } else if (suffix == L"pt" || suffix == L"pct" || suffix == L"percent" ||
+               suffix == L"%") {
+        out.unit = InlineUnit::Percent;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// Colour literals: "#RRGGBB" / "#AARRGGBB", "rgb(r,g,b)" / "rgba(r,g,b,a)", or
+// one of a few common names. A quoted value is accepted because the score lexer
+// treats an unquoted '#' as a comment start.
+bool HexDigit(wchar_t c, int& value) {
+    if (c >= L'0' && c <= L'9') {
+        value = static_cast<int>(c - L'0');
+        return true;
+    }
+    if (c >= L'a' && c <= L'f') {
+        value = static_cast<int>(c - L'a') + 10;
+        return true;
+    }
+    if (c >= L'A' && c <= L'F') {
+        value = static_cast<int>(c - L'A') + 10;
+        return true;
+    }
+    return false;
+}
+
+bool ParseColorText(const std::wstring& text, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
+    std::wstring t = text;
+    Trim(t);
+    if (t.size() >= 2 && t.front() == L'"' && t.back() == L'"') {
+        t = t.substr(1, t.size() - 2);
+    }
+    Trim(t);
+    const std::wstring low = Lower(t);
+
+    struct Named { const wchar_t* name; int r; int g; int b; int a; };
+    static const Named kNamed[] = {
+        { L"black", 0, 0, 0, 255 },       { L"white", 255, 255, 255, 255 },
+        { L"red", 255, 64, 64, 255 },     { L"green", 64, 200, 120, 255 },
+        { L"blue", 64, 128, 255, 255 },   { L"cyan", 80, 220, 230, 255 },
+        { L"magenta", 230, 90, 210, 255 },{ L"yellow", 245, 220, 90, 255 },
+        { L"orange", 255, 150, 60, 255 }, { L"purple", 160, 110, 235, 255 },
+        { L"pink", 255, 130, 170, 255 },  { L"gray", 140, 145, 155, 255 },
+        { L"grey", 140, 145, 155, 255 },  { L"transparent", 0, 0, 0, 0 },
+    };
+    for (const Named& n : kNamed) {
+        if (low == n.name) {
+            r = static_cast<uint8_t>(n.r);
+            g = static_cast<uint8_t>(n.g);
+            b = static_cast<uint8_t>(n.b);
+            a = static_cast<uint8_t>(n.a);
+            return true;
+        }
+    }
+
+    if (low.compare(0, 3, L"rgb") == 0 && low.find(L'(') != std::wstring::npos &&
+        low.back() == L')') {
+        const size_t open = low.find(L'(');
+        const std::wstring inner = low.substr(open + 1, low.size() - open - 2);
+        std::vector<std::wstring> parts = SplitArgs(inner);
+        if (parts.size() == 3 || parts.size() == 4) {
+            double v[4] = {0.0, 0.0, 0.0, 255.0};
+            for (size_t i = 0; i < parts.size(); ++i) {
+                if (!ParseNumber(parts[i], v[i])) {
+                    return false;
+                }
+            }
+            for (int i = 0; i < 3; ++i) {
+                if (v[i] < -0.0 || v[i] > 255.0) {
+                    return false;
+                }
+            }
+            if (parts.size() == 4 && v[3] < 0.0) {
+                return false;
+            }
+            if (parts.size() == 4 && v[3] > 1.0 && v[3] <= 255.0) {
+                v[3] = v[3];   // already 0..255
+            } else if (parts.size() == 4) {
+                v[3] = v[3] * 255.0;
+            }
+            r = static_cast<uint8_t>(std::lround(v[0]));
+            g = static_cast<uint8_t>(std::lround(v[1]));
+            b = static_cast<uint8_t>(std::lround(v[2]));
+            a = static_cast<uint8_t>(std::lround(std::clamp(v[3], 0.0, 255.0)));
+            return true;
+        }
+        return false;
+    }
+
+    if (low.size() >= 2 && low[0] == L'0' && low[1] == L'x') {
+        t = t.substr(2);
+    } else if (!t.empty() && t[0] == L'#') {
+        t = t.substr(1);
+    } else {
+        return false;
+    }
+    if (t.size() != 6 && t.size() != 8) {
+        return false;
+    }
+    int digits[8] = {0};
+    for (size_t i = 0; i < t.size(); ++i) {
+        if (!HexDigit(t[i], digits[i])) {
+            return false;
+        }
+    }
+    if (t.size() == 8) {
+        // #AARRGGBB, matching Windows' COLORREF-style ordering of alpha first.
+        a = static_cast<uint8_t>((digits[0] << 4) | digits[1]);
+        r = static_cast<uint8_t>((digits[2] << 4) | digits[3]);
+        g = static_cast<uint8_t>((digits[4] << 4) | digits[5]);
+        b = static_cast<uint8_t>((digits[6] << 4) | digits[7]);
+    } else {
+        a = 255;
+        r = static_cast<uint8_t>((digits[0] << 4) | digits[1]);
+        g = static_cast<uint8_t>((digits[2] << 4) | digits[3]);
+        b = static_cast<uint8_t>((digits[4] << 4) | digits[5]);
+    }
+    return true;
+}
+
+bool ParseShapeKind(const std::wstring& text, ObjectShapeKind& kind) {
+    const std::wstring v = Lower(text);
+    if (v == L"rectangle" || v == L"rect" || v == L"square" || v == L"box") {
+        kind = ObjectShapeKind::Rectangle;
+        return true;
+    }
+    if (v == L"round" || v == L"circle" || v == L"ellipse" || v == L"oval") {
+        kind = ObjectShapeKind::Round;
+        return true;
+    }
+    if (v == L"rounded" || v == L"roundrect" || v == L"round_rectangle" ||
+        v == L"rounded_rectangle" || v == L"round-rect") {
+        kind = ObjectShapeKind::Rounded;
+        return true;
+    }
+    return false;
+}
+
+bool ParseInteger(const std::wstring& text, int& value);
+
+// animateParameter path support: `window[0].x`, `object[1].scale`,
+// `object.shape.radius`, `object[1].shape.width`. Numbering is written as an
+// array index. A path without an index still records which namespace it wants,
+// so `object.shape.radius` can rely on the `object: obj(N)` target.
+enum class ParamTargetKind { None, Window, Object, Clock };
+
+struct ParamPath {
+    bool             valid = false;
+    bool             hasTarget = false;   // an explicit [index] was written
+    ParamTargetKind  kind = ParamTargetKind::None;
+    int              index = -1;
+    std::wstring     prop;                // lower-case, dots kept
+    bool             extended = false;    // not one of the old x/y/w/h/bpm slots
+};
+
+bool ParseIndexedName(const std::wstring& token, ParamTargetKind& kind, int& index,
+                      bool& hasIndex, std::wstring& bare) {
+    std::wstring t = Lower(token);
+    Trim(t);
+    const size_t lb = t.find(L'[');
+    bare = t;
+    hasIndex = false;
+    if (lb == std::wstring::npos) {
+        if (t == L"window" || t == L"windows" || t == L"win" || t == L"w") {
+            kind = ParamTargetKind::Window;
+            return true;
+        }
+        if (t == L"object" || t == L"objects" || t == L"obj") {
+            kind = ParamTargetKind::Object;
+            return true;
+        }
+        if (t == L"clock" || t == L"timers" || t == L"timer" || t == L"c") {
+            kind = ParamTargetKind::Clock;
+            return true;
+        }
+        return false;
+    }
+    if (t.back() != L']') {
+        return false;
+    }
+    bare = t.substr(0, lb);
+    const std::wstring inside = t.substr(lb + 1, t.size() - lb - 2);
+    int value = 0;
+    if (!ParseInteger(inside, value) || value < 0 || value > 65535) {
+        return false;
+    }
+    if (bare == L"window" || bare == L"windows" || bare == L"win" || bare == L"w") {
+        kind = ParamTargetKind::Window;
+    } else if (bare == L"object" || bare == L"objects" || bare == L"obj") {
+        kind = ParamTargetKind::Object;
+    } else if (bare == L"clock" || bare == L"timers" || bare == L"timer" || bare == L"c") {
+        kind = ParamTargetKind::Clock;
+    } else {
+        return false;
+    }
+    hasIndex = true;
+    index = value;
+    return true;
+}
+
+bool ParseParamPath(const std::wstring& raw, ParamPath& out) {
+    std::wstring text = Lower(raw);
+    Trim(text);
+    if (text.empty()) {
+        return false;
+    }
+    std::vector<std::wstring> parts;
+    std::wstring piece;
+    for (wchar_t ch : text) {
+        if (ch == L'.') {
+            if (piece.empty()) {
+                return false;
+            }
+            parts.push_back(piece);
+            piece.clear();
+        } else {
+            piece.push_back(ch);
+        }
+    }
+    if (piece.empty()) {
+        return false;
+    }
+    parts.push_back(piece);
+
+    ParamTargetKind kind = ParamTargetKind::None;
+    int index = -1;
+    bool hasIndex = false;
+    std::wstring bare;
+    if (ParseIndexedName(parts[0], kind, index, hasIndex, bare)) {
+        out.kind = kind;
+        out.hasTarget = hasIndex;
+        out.index = index;
+        parts.erase(parts.begin());
+    }
+    if (parts.empty()) {
+        return false;   // `window[0]` alone has no property
+    }
+    std::wstring prop;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i].find(L'[') != std::wstring::npos) {
+            return false;
+        }
+        if (i != 0) {
+            prop += L".";
+        }
+        prop += parts[i];
+    }
+    out.prop = prop;
+    out.valid = true;
+    out.extended = !(prop == L"x" || prop == L"left" || prop == L"y" || prop == L"top" ||
+                     prop == L"width" || prop == L"w" || prop == L"height" || prop == L"h" ||
+                     prop == L"bpm" || prop == L"speed");
+    return true;
+}
+
+// Shape radius: bare / chart-unit numbers follow CoordUnits (fraction in
+// percent charts, pixels otherwise); `px` is absolute; `pt` and `%` are a
+// fraction of the shorter object side.
+bool ParseShapeRadius(const std::wstring& text, bool chartPercent, double& value,
+                      bool& percent) {
+    NumberLiteral lit;
+    if (!ParseLiteral(text, lit)) {
+        return false;
+    }
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        value = lit.value;
+        percent = chartPercent;
+        return true;
+    case InlineUnit::Pixels:
+        value = lit.value;
+        percent = false;
+        return true;
+    case InlineUnit::Percent:
+        value = lit.value;
+        percent = true;
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ParseShapeRadiusLiteral(const NumberLiteral& lit, bool defaultPercent, double& value,
+                             bool& percent) {
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        value = lit.value;
+        percent = defaultPercent;
+        return true;
+    case InlineUnit::Pixels:
+        value = lit.value;
+        percent = false;
+        return true;
+    case InlineUnit::Percent:
+        value = lit.value;
+        percent = true;
+        return true;
+    default:
+        return false;
+    }
+}
+
+
+// Window reference anchor, as a fraction of the window box. `center` (default)
+// is (0.5, 0.5); `top-left` is (0, 0); a pair `(0.25, 0.75)` is accepted too.
+bool ParseAnchor(const std::wstring& text, double& ax, double& ay) {
+    std::wstring t = text;
+    Trim(t);
+    const std::wstring low = Lower(t);
+    if (low == L"center" || low == L"centre" || low == L"middle") {
+        ax = 0.5;
+        ay = 0.5;
+        return true;
+    }
+    if (low == L"top-left" || low == L"topleft" || low == L"left-top" ||
+        low == L"lefttop") {
+        ax = 0.0;
+        ay = 0.0;
+        return true;
+    }
+    if (low == L"top-right" || low == L"topright" || low == L"right-top" ||
+        low == L"righttop") {
+        ax = 1.0;
+        ay = 0.0;
+        return true;
+    }
+    if (low == L"bottom-left" || low == L"bottomleft" || low == L"left-bottom" ||
+        low == L"leftbottom") {
+        ax = 0.0;
+        ay = 1.0;
+        return true;
+    }
+    if (low == L"bottom-right" || low == L"bottomright" || low == L"right-bottom" ||
+        low == L"rightbottom") {
+        ax = 1.0;
+        ay = 1.0;
+        return true;
+    }
+    if (low == L"top") { ax = 0.5; ay = 0.0; return true; }
+    if (low == L"bottom") { ax = 0.5; ay = 1.0; return true; }
+    if (low == L"left") { ax = 0.0; ay = 0.5; return true; }
+    if (low == L"right") { ax = 1.0; ay = 0.5; return true; }
+
+    if (t.size() >= 2 && t.front() == L'(' && t.back() == L')') {
+        const std::vector<std::wstring> pair = SplitArgs(t.substr(1, t.size() - 2));
+        if (pair.size() != 2) {
+            return false;
+        }
+        NumberLiteral lx;
+        NumberLiteral ly;
+        if (!ParseLiteral(pair[0], lx) || !ParseLiteral(pair[1], ly)) {
+            return false;
+        }
+        // A pair is a fraction, not a coordinate: 0..1 only, no px/pt suffix.
+        if (lx.unit == InlineUnit::Chart && ly.unit == InlineUnit::Chart &&
+            lx.value >= 0.0 && lx.value <= 1.0 &&
+            ly.value >= 0.0 && ly.value <= 1.0) {
+            ax = lx.value;
+            ay = ly.value;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Inline time value -> the chart's own time unit (the caller still multiplies by
+// timeScale). `bt` needs a BPM; ms / s / m convert directly.
+bool LiteralToChartTime(const NumberLiteral& lit, double timeScale, double bpm,
+                        double& out, const wchar_t*& why) {
+    why = nullptr;
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        out = lit.value;
+        return true;
+    case InlineUnit::Milliseconds:
+        out = lit.value / timeScale;
+        return true;
+    case InlineUnit::Seconds:
+        out = lit.value * 1000.0 / timeScale;
+        return true;
+    case InlineUnit::Minutes:
+        out = lit.value * 60000.0 / timeScale;
+        return true;
+    case InlineUnit::Beats:
+        if (bpm <= 0.0) {
+            why = L"bt 需要先给出 BPM";
+            return false;
+        }
+        out = lit.value * (60000.0 / bpm) / timeScale;
+        return true;
+    default:
+        why = L"时间不能用 px / pt";
+        return false;
+    }
+}
+
+// Inline coordinate value -> the chart's own coordinate unit (the caller still
+// applies toX / toY). `pt` is a fraction, `px` is a pixel count; either can be
+// used even when the chart-wide CoordUnits is the other one.
+bool LiteralToChartCoord(const NumberLiteral& lit, bool xAxis, bool chartPercent,
+                         double vw, double vh, double& out, const wchar_t*& why) {
+    why = nullptr;
+    const double span = xAxis ? vw : vh;
+    switch (lit.unit) {
+    case InlineUnit::Chart:
+        out = lit.value;
+        return true;
+    case InlineUnit::Pixels:
+        out = chartPercent ? (lit.value / span) : lit.value;
+        return true;
+    case InlineUnit::Percent:
+        out = chartPercent ? lit.value : (lit.value * span);
+        return true;
+    default:
+        why = L"坐标不能用 ms / s / m / bt";
+        return false;
+    }
+}
+
+
+bool ParseInteger(const std::wstring& text, int& value) {
+    double v = 0.0;
+    if (!ParseNumber(text, v)) {
+        return false;
+    }
+    if (v != std::floor(v) || v < -1000000.0 || v > 1000000.0) {
+        return false;
+    }
+    value = static_cast<int>(v);
+    return true;
+}
+
+// "(200,100)" -> 200 and 100.
+bool ParsePair(const std::wstring& text, double& a, double& b) {
+    std::wstring t = text;
+    Trim(t);
+    if (t.size() < 4 || t.front() != L'(' || t.back() != L')') {
+        return false;
+    }
+    std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+    return parts.size() == 2 && ParseNumber(parts[0], a) && ParseNumber(parts[1], b);
+}
+
+std::wstring AtLine(size_t line, const std::wstring& what) {
+    return L"第 " + std::to_wstring(line) + L" 行：" + what;
+}
+
+bool ParseBool(const std::wstring& value, bool& out) {
+    std::wstring v = Lower(value);
+    if (v == L"1" || v == L"true" || v == L"yes" || v == L"on") {
+        out = true;
+        return true;
+    }
+    if (v == L"0" || v == L"false" || v == L"no" || v == L"off" || v.empty()) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool ParseUnits(const std::wstring& value, ChartUnits& out) {
+    std::wstring v = Lower(value);
+    if (v == L"ms" || v == L"millisecond" || v == L"milliseconds" || v == L"time") {
+        out = ChartUnits::Milliseconds;
+        return true;
+    }
+    if (v == L"beat" || v == L"beats" || v == L"bpm") {
+        out = ChartUnits::Beats;
+        return true;
+    }
+    return false;
+}
+
+bool ParseCoordUnits(const std::wstring& value, CoordUnits& out) {
+    std::wstring v = Lower(value);
+    if (v == L"px" || v == L"pixel" || v == L"pixels" || v == L"absolute") {
+        out = CoordUnits::Pixels;
+        return true;
+    }
+    if (v == L"percent" || v == L"ratio" || v == L"relative" || v == L"normalized") {
+        out = CoordUnits::Percent;
+        return true;
+    }
+    return false;
+}
+
+void SkipSpaces(const std::wstring& s, size_t& p) {
+    while (p < s.size() && std::iswspace(s[p]) != 0) {
+        ++p;
+    }
+}
+
+bool IsClockStart(const std::wstring& text) {
+    std::wstring low = Lower(text);
+    return low.size() >= 5 && low.compare(0, 5, L"clock") == 0;
+}
+
+// "<clock=2>" -> 2
+// "<clock=N>" or "<clock=N, window=(A,B,C)>": scopes the next statement (or the
+// next block) to a clock and to a set of addWindow indices.
+struct ClockMark {
+    int              clock = 0;
+    bool             hasClock = false;
+    std::vector<int> windows;     // as written; empty when the mark has none
+    int              reference = 0;      // <reference=N>: local frame of window N
+    bool             hasReference = false;
+    bool             hasTransform = false;   // <transform:(A,B)>
+    CoordSystem      fromCoord{};
+    CoordSystem      toCoord{};
+    bool             hasOverlay = false;   // transform-pair blend width
+    double           overlay = 0.25;
+    bool             hasOffset = false;    // transform-pair blend position
+    double           offset = 0.5;
+    bool             hasGroup = false;     // transform-pair operation group
+    int              group = 0;
+};
+
+// "(window, 2)" / "(object, 5)" / "window(1)" / "object(3)" / "screen"
+bool ParseCoordSystem(const std::wstring& text, CoordSystem& out) {
+    std::wstring t = text;
+    Trim(t);
+    const std::wstring low = Lower(t);
+    if (low == L"screen" || low == L"abs" || low == L"absolute" || low == L"world") {
+        out = CoordSystem{};
+        return true;
+    }
+
+    std::wstring kind;
+    std::wstring inner;
+    if (!t.empty() && t.front() == L'(') {
+        if (t.back() != L')') {
+            return false;
+        }
+        const std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+        if (parts.size() != 2) {
+            return false;
+        }
+        kind = Lower(parts[0]);
+        Trim(kind);
+        inner = parts[1];
+    } else {
+        const size_t lp = t.find(L'(');
+        if (lp == std::wstring::npos || t.back() != L')') {
+            return false;
+        }
+        kind = Lower(t.substr(0, lp));
+        Trim(kind);
+        inner = t.substr(lp + 1, t.size() - lp - 2);
+    }
+
+    int number = 0;
+    if (!ParseInteger(inner, number)) {
+        return false;
+    }
+    if (kind == L"window" || kind == L"win" || kind == L"w") {
+        if (number == -1) {
+            out = CoordSystem{};   // window(-1) == screen, origin top-left
+            return true;
+        }
+        if (number < 0 || number > 255) {
+            return false;
+        }
+        out.kind = CoordKind::Window;
+        out.index = number;
+        return true;
+    }
+    if (kind == L"object" || kind == L"obj" || kind == L"shape" || kind == L"o") {
+        if (number < 0 || number > 65535) {
+            return false;
+        }
+        out.kind = CoordKind::Object;
+        out.index = number;
+        return true;
+    }
+    return false;
+}
+
+// "transform: (screen, (window,1))" -> two coordinate systems.
+bool ParseTransformPair(const std::wstring& value, CoordSystem& from, CoordSystem& to,
+                        size_t line, std::wstring& error) {
+    std::wstring t = value;
+    Trim(t);
+    if (t.size() < 3 || t.front() != L'(' || t.back() != L')') {
+        error = AtLine(line, L"<transform:(…)> 要写成 <transform:(起点坐标系, 终点坐标系)>");
+        return false;
+    }
+    const std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+    if (parts.size() != 2) {
+        error = AtLine(line, L"<transform:(…)> 里要正好写两个坐标系，例如 (screen, (window,1))");
+
+        return false;
+    }
+    if (!ParseCoordSystem(parts[0], from) || !ParseCoordSystem(parts[1], to)) {
+        error = AtLine(line, L"坐标系要写成 screen / (window,N) / (object,N)");
+        return false;
+    }
+    return true;
+}
+
+// Splits "key=value" (also accepts "key: value"), at the first separator that
+// is not inside parentheses.
+bool SplitMarkPart(const std::wstring& part, std::wstring& name, std::wstring& value) {
+    int depth = 0;
+    for (size_t i = 0; i < part.size(); ++i) {
+        const wchar_t ch = part[i];
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')') {
+            if (depth > 0) {
+                --depth;
+            }
+        } else if ((ch == L'=' || ch == L':') && depth == 0) {
+            name = Lower(part.substr(0, i));
+            Trim(name);
+            value = part.substr(i + 1);
+            Trim(value);
+            return !name.empty();
+        }
+    }
+    return false;
+}
+
+bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::wstring& error) {
+    std::wstring t = inside;
+    Trim(t);
+    if (t.empty()) {
+        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
+                            L"<transform:(…)> / overlay / offset / group");
+        return false;
+    }
+
+    for (const std::wstring& part : SplitArgs(t)) {
+        if (part.empty()) {
+            continue;
+        }
+        std::wstring name;
+        std::wstring value;
+        if (!SplitMarkPart(part, name, value)) {
+            error = AtLine(line, L"尖括号里要写 name=value，例如 <clock=1, window=(2,3)>");
+            return false;
+        }
+        if (name == L"clock" || name == L"c" || name == L"timer" || name == L"t") {
+            int number = 0;
+            if (!ParseInteger(value, number) || number < 0 || number > 64) {
+                error = AtLine(line, L"<clock=N> 的 N 要在 0 到 64 之间");
+                return false;
+            }
+            mark.clock = number;
+            mark.hasClock = true;
+        } else if (name == L"window" || name == L"windows" || name == L"win" || name == L"w") {
+            std::vector<std::wstring> items;
+            std::wstring list = value;
+            if (!list.empty() && list.front() == L'(') {
+                if (list.back() != L')') {
+                    error = AtLine(line, L"window=(…) 的括号没有闭合");
+                    return false;
+                }
+                items = SplitArgs(list.substr(1, list.size() - 2));
+            } else {
+                items.push_back(list);
+            }
+            std::vector<int> numbers;
+            for (const std::wstring& piece : items) {
+                if (piece.empty()) {
+                    continue;
+                }
+                int index = 0;
+                if (!ParseInteger(piece, index) || index < 0 || index > 255) {
+                    error = AtLine(line, L"window=(…) 里的每一项都要是 0 到 255 的整数（0 是默认窗口）");
+                    return false;
+                }
+                numbers.push_back(index);
+            }
+            if (numbers.empty()) {
+                error = AtLine(line, L"window=(…) 里至少要写一个窗口编号");
+                return false;
+            }
+            mark.windows = numbers;
+        } else if (name == L"reference" || name == L"ref") {
+            std::wstring v = value;
+            Trim(v);
+            const std::wstring lv = Lower(v);
+            int number = 0;
+            if (lv == L"screen" || lv == L"world" || lv == L"abs" || lv == L"absolute") {
+                number = kScreenRef;
+            } else if (!ParseInteger(v, number) || number < -1 || number > 255) {
+                error = AtLine(line, L"<reference=N> 的 N 要是 0 到 255 的窗口编号，"
+                                     L"或者 screen / -1 表示屏幕");
+                return false;
+            }
+            if (number == -1) {
+                number = kScreenRef;   // -1 和 screen 同义，锚点都是虚拟屏左上角
+            }
+            mark.reference = number;
+            mark.hasReference = true;
+        } else if (name == L"transform" || name == L"coord" || name == L"coords" ||
+                   name == L"space") {
+            CoordSystem from{};
+            CoordSystem to{};
+            if (!ParseTransformPair(value, from, to, line, error)) {
+                return false;
+            }
+            mark.hasTransform = true;
+            mark.fromCoord = from;
+            mark.toCoord = to;
+        } else if (name == L"overlay" || name == L"blend") {
+            double number = 0.0;
+            if (!ParseNumber(value, number) || number < 0.0 || number > 1.0) {
+                error = AtLine(line, L"overlay 要是 0 到 1 之间的数字");
+                return false;
+            }
+            mark.overlay = number;
+            mark.hasOverlay = true;
+        } else if (name == L"offset" || name == L"at" || name == L"pos") {
+            double number = 0.0;
+            if (!ParseNumber(value, number) || number < 0.0 || number > 1.0) {
+                error = AtLine(line, L"offset 要是 0 到 1 之间的数字");
+                return false;
+            }
+            mark.offset = number;
+            mark.hasOffset = true;
+        } else if (name == L"group" || name == L"g") {
+            int number = 0;
+            if (!ParseInteger(value, number) || number < 1 || number > 64) {
+                error = AtLine(line, L"group 要是 1 到 64 的整数");
+                return false;
+            }
+            mark.group = number;
+            mark.hasGroup = true;
+        } else {
+            error = AtLine(line, L"尖括号里不认识 “" + name +
+                                                  L"”，目前只有 clock / window / reference / transform / "
+                                                  L"overlay / offset / group");
+
+            return false;
+        }
+    }
+
+    if (mark.hasTransform && mark.hasReference) {
+        error = AtLine(line, L"<transform:(…)> 和 <reference=N> 只能二选一");
+        return false;
+    }
+    if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform) {
+        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
+                            L"<transform:(…)> / overlay / offset / group");
+        return false;
+    }
+    return true;
+}
+
+// Trailing "=[group:2]" tags a statement (or the "}" that closes a block), and
+// "=[group:2, 1000, 2000]" additionally declares the group's own timeline.
+struct GroupTag {
+    int    number = 0;
+    bool   hasRange = false;
+    double start = 0.0;   // as written, before the chart unit is known
+    double end = 0.0;
+    InlineUnit startUnit = InlineUnit::Chart;
+    InlineUnit endUnit = InlineUnit::Chart;
+};
+
+// Returns true when a tag was present (and strips it from `text`).
+// The old "=<group:…>" form is still accepted for compatibility.
+bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstring& error) {
+    Trim(text);
+    const bool square = text.size() >= 3 && text.back() == L']';
+    const bool angle = text.size() >= 3 && text.back() == L'>';
+    if (!square && !angle) {
+        return false;
+    }
+    const size_t open = square ? text.rfind(L"=[") : text.rfind(L"=<");
+    if (open == std::wstring::npos) {
+        return false;
+    }
+    std::wstring inner = text.substr(open + 2, text.size() - 1 - (open + 2));
+    Trim(inner);
+
+    std::vector<std::wstring> parts = SplitArgs(inner);
+    if (parts.empty()) {
+        error = AtLine(line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
+        return true;
+    }
+
+    std::wstring name;
+    std::wstring value;
+    if (!SplitNamed(parts[0], name, value)) {
+        error = AtLine(line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
+        return true;
+    }
+    if (name != L"group" && name != L"g") {
+        error = AtLine(line, L"组标记只能写 =[group:N]");
+        return true;
+    }
+    if (!ParseInteger(value, tag.number) || tag.number < 1 || tag.number > 64) {
+        error = AtLine(line, L"=[group:N] 的 N 要在 1 到 64 之间");
+        return true;
+    }
+    if (parts.size() > 1) {
+        if (parts.size() != 3) {
+            error = AtLine(line, L"组的时间区间要么不写，要么写两个时间：=[group:N, t1, t2]");
+            return true;
+        }
+        NumberLiteral a;
+        NumberLiteral b;
+        if (!ParseLiteral(parts[1], a) || !ParseLiteral(parts[2], b)) {
+            error = AtLine(line, L"=[group:N, t1, t2] 里的 t1、t2 要是数字，可带 ms / s / m / bt 单位");
+            return true;
+        }
+        tag.start = a.value;
+        tag.end = b.value;
+        tag.startUnit = a.unit;
+        tag.endUnit = b.unit;
+        tag.hasRange = true;
+    }
+    text = text.substr(0, open);
+    Trim(text);
+    return true;
+}
+
+bool IsCloseBrace(const std::wstring& text) {
+    std::wstring t = text;
+    Trim(t);
+    if (t == L"}") {
+        return true;
+    }
+    if (t.size() == 2 && t[0] == L'}' && t[1] == L';') {
+        return true;
+    }
+    return false;
+}
+
+int ParenDepth(const std::wstring& text) {
+    int depth = 0;
+    for (wchar_t ch : text) {
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')' && depth > 0) {
+            --depth;
+        }
+    }
+    return depth;
+}
+
+std::string ToUtf8(const std::wstring& text) {
+    std::string utf8;
+    const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(),
+                                         static_cast<int>(text.size()), nullptr, 0, nullptr,
+                                         nullptr);
+    if (need > 0) {
+        utf8.resize(static_cast<size_t>(need));
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                            utf8.data(), need, nullptr, nullptr);
+    }
+    return utf8;
+}
+
+// Warnings go to stderr as UTF-8 so redirection to a file stays readable; the
+// console code page is not something the chart loader should depend on.
+void WarnStderr(const std::wstring& text) {
+    const std::string utf8 = ToUtf8(text + L"\n");
+    std::fwrite(utf8.data(), 1, utf8.size(), stderr);
+    std::fflush(stderr);
+}
+
+bool WriteBytes(const std::wstring& path, const std::wstring& text) {
+    const std::string utf8 = ToUtf8(text);
+    const char bom[3] = { '\xEF', '\xBB', '\xBF' };
+
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD wrote = 0;
+    const bool ok = WriteFile(f, bom, 3, &wrote, nullptr) &&
+                    WriteFile(f, utf8.data(), static_cast<DWORD>(utf8.size()), &wrote, nullptr);
+    CloseHandle(f);
+    return ok;
+}
+
+std::wstring ErrorFilePath(const std::wstring& chartPath) {
+    size_t slash = chartPath.find_last_of(L"\\/");
+    size_t dot = chartPath.find_last_of(L'.');
+    if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash)) {
+        return chartPath.substr(0, dot) + L".error.txt";
+    }
+    return chartPath + L".error.txt";
+}
+
+// Writes "<chart>.error.txt" next to the chart: the whole point of that file is
+// that a bad chart leaves a readable report behind instead of vanishing into a
+// status bar.
+void WriteErrorFile(const std::wstring& chartPath, const std::wstring& message) {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+
+    wchar_t stamp[64] = {};
+    swprintf_s(stamp, L"%04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay,
+               st.wHour, st.wMinute, st.wSecond);
+
+    std::wstring body;
+    body += L"WindowsMove 谱面诊断\r\n";
+    body += L"谱面：" + chartPath + L"\r\n";
+    body += L"时间：" + std::wstring(stamp) + L"\r\n";
+    body += L"原因：" + message + L"\r\n";
+    body += L"\r\n";
+    body += L"改好谱面后重新载入，这个文件会在解析成功时自动删掉。\r\n";
+
+    WriteBytes(ErrorFilePath(chartPath), body);
+}
+
+// ---- Bezier ---------------------------------------------------------------
+
+// De Casteljau on the control polygon: works for any number of points, so a
+// movePosition() with 2 points is a straight line and 4 points is a cubic.
+void EvaluateBezier(const std::vector<POINT>& pts, double u, double& x, double& y) {
+    std::vector<double> px;
+    std::vector<double> py;
+    px.reserve(pts.size());
+    py.reserve(pts.size());
+    for (const POINT& p : pts) {
+        px.push_back(static_cast<double>(p.x));
+        py.push_back(static_cast<double>(p.y));
+    }
+
+    const size_t n = px.size();
+    for (size_t k = 1; k < n; ++k) {
+        for (size_t i = 0; i + k < n; ++i) {
+            px[i] = px[i] + (px[i + 1] - px[i]) * u;
+            py[i] = py[i] + (py[i + 1] - py[i]) * u;
+        }
+    }
+    x = px[0];
+    y = py[0];
+}
+
+// ---- clock time ------------------------------------------------------------
+
+// ---- easing ----------------------------------------------------------------
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// inout of a symmetric pair: first half is "in" played twice as fast.
+double EaseInOut(double (*in)(double), double (*out)(double), double t) {
+    if (t < 0.5) {
+        return in(2.0 * t) * 0.5;
+    }
+    return 1.0 - out(2.0 - 2.0 * t) * 0.5;
+}
+
+double SineIn(double t)  { return 1.0 - std::cos(t * kPi * 0.5); }
+double SineOut(double t) { return std::sin(t * kPi * 0.5); }
+
+double QuadIn(double t)  { return t * t; }
+double QuadOut(double t) { const double r = 1.0 - t; return 1.0 - r * r; }
+
+double CubicIn(double t)  { return t * t * t; }
+double CubicOut(double t) { const double r = 1.0 - t; return 1.0 - r * r * r; }
+
+double QuartIn(double t)  { const double s = t * t; return s * s; }
+double QuartOut(double t) { const double r = 1.0 - t; const double s = r * r; return 1.0 - s * s; }
+
+double QuintIn(double t)  { return t * t * t * t * t; }
+double QuintOut(double t) { const double r = 1.0 - t; return 1.0 - r * r * r * r * r; }
+
+double ExpoIn(double t)  { return (t <= 0.0) ? 0.0 : std::pow(2.0, 10.0 * t - 10.0); }
+double ExpoOut(double t) { return (t >= 1.0) ? 1.0 : 1.0 - std::pow(2.0, -10.0 * t); }
+
+double CircIn(double t)  { return 1.0 - std::sqrt(std::max(0.0, 1.0 - t * t)); }
+double CircOut(double t) { const double r = t - 1.0; return std::sqrt(std::max(0.0, 1.0 - r * r)); }
+
+// back: pulls slightly backwards first, then overshoots the end.
+constexpr double kBackC1 = 1.70158;
+constexpr double kBackC3 = kBackC1 + 1.0;
+
+double BackIn(double t) {
+    return kBackC3 * t * t * t - kBackC1 * t * t;
+}
+double BackOut(double t) {
+    const double r = t - 1.0;
+    return 1.0 + kBackC3 * r * r * r + kBackC1 * r * r;
+}
+double BackInOut(double t) {
+    const double c2 = kBackC1 * 1.525;
+    if (t < 0.5) {
+        const double s = 2.0 * t;
+        return (s * s * ((c2 + 1.0) * s - c2)) * 0.5;
+    }
+    const double s = 2.0 * t - 2.0;
+    return (s * s * ((c2 + 1.0) * s + c2) + 2.0) * 0.5;
+}
+
+// elastic: springy overshoot, several wobbles at the end.
+constexpr double kElasticC4 = (2.0 * kPi) / 3.0;
+constexpr double kElasticC5 = (2.0 * kPi) / 4.5;
+
+double ElasticIn(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return -std::pow(2.0, 10.0 * t - 10.0) * std::sin((10.0 * t - 10.75) * kElasticC4);
+}
+double ElasticOut(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return std::pow(2.0, -10.0 * t) * std::sin((10.0 * t - 0.75) * kElasticC4) + 1.0;
+}
+double ElasticInOut(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    if (t < 0.5) {
+        return -(std::pow(2.0, 20.0 * t - 10.0) * std::sin((20.0 * t - 11.125) * kElasticC5)) * 0.5;
+    }
+    return (std::pow(2.0, -20.0 * t + 10.0) * std::sin((20.0 * t - 11.125) * kElasticC5)) * 0.5 + 1.0;
+}
+
+// bounce: hits the floor a few times before staying down.
+double BounceOut(double t) {
+    constexpr double n1 = 7.5625;
+    constexpr double d1 = 2.75;
+    if (t < 1.0 / d1) return n1 * t * t;
+    if (t < 2.0 / d1) {
+        const double s = t - 1.5 / d1;
+        return n1 * s * s + 0.75;
+    }
+    if (t < 2.5 / d1) {
+        const double s = t - 2.25 / d1;
+        return n1 * s * s + 0.9375;
+    }
+    const double s = t - 2.625 / d1;
+    return n1 * s * s + 0.984375;
+}
+double BounceIn(double t) { return 1.0 - BounceOut(1.0 - t); }
+double BounceInOut(double t) {
+    return (t < 0.5) ? (1.0 - BounceOut(1.0 - 2.0 * t)) * 0.5
+                     : (1.0 + BounceOut(2.0 * t - 1.0)) * 0.5;
+}
+
+} // namespace
+
+// Progress curve for a group's easing: input 0..1, output may leave 0..1 on
+// purpose (back / elastic overshoot).
+double EaseProgress(GroupMod mod, double u) {    const double t = std::clamp(u, 0.0, 1.0);
+    switch (mod) {
+    case GroupMod::TransformIn:    return t * t;
+    case GroupMod::TransformOut:   return 1.0 - (1.0 - t) * (1.0 - t);
+    case GroupMod::TransformInOut: return t * t * (3.0 - 2.0 * t);
+    case GroupMod::SineIn:    return SineIn(t);
+    case GroupMod::SineOut:   return SineOut(t);
+    case GroupMod::SineInOut: return EaseInOut(SineIn, SineOut, t);
+    case GroupMod::QuadIn:    return QuadIn(t);
+    case GroupMod::QuadOut:   return QuadOut(t);
+    case GroupMod::QuadInOut: return EaseInOut(QuadIn, QuadOut, t);
+    case GroupMod::CubicIn:    return CubicIn(t);
+    case GroupMod::CubicOut:   return CubicOut(t);
+    case GroupMod::CubicInOut: return EaseInOut(CubicIn, CubicOut, t);
+    case GroupMod::QuartIn:    return QuartIn(t);
+    case GroupMod::QuartOut:   return QuartOut(t);
+    case GroupMod::QuartInOut: return EaseInOut(QuartIn, QuartOut, t);
+    case GroupMod::QuintIn:    return QuintIn(t);
+    case GroupMod::QuintOut:   return QuintOut(t);
+    case GroupMod::QuintInOut: return EaseInOut(QuintIn, QuintOut, t);
+    case GroupMod::ExpoIn:    return ExpoIn(t);
+    case GroupMod::ExpoOut:   return ExpoOut(t);
+    case GroupMod::ExpoInOut: return EaseInOut(ExpoIn, ExpoOut, t);
+    case GroupMod::CircIn:    return CircIn(t);
+    case GroupMod::CircOut:   return CircOut(t);
+    case GroupMod::CircInOut: return EaseInOut(CircIn, CircOut, t);
+    case GroupMod::BackIn:    return BackIn(t);
+    case GroupMod::BackOut:   return BackOut(t);
+    case GroupMod::BackInOut: return BackInOut(t);
+    case GroupMod::ElasticIn:    return ElasticIn(t);
+    case GroupMod::ElasticOut:   return ElasticOut(t);
+    case GroupMod::ElasticInOut: return ElasticInOut(t);
+    case GroupMod::BounceIn:    return BounceIn(t);
+    case GroupMod::BounceOut:   return BounceOut(t);
+    case GroupMod::BounceInOut: return BounceInOut(t);
+    case GroupMod::None:
+    default:
+        return t;
+    }
+}
+
+const char* GroupModNameText(GroupMod mod) {
+    switch (mod) {
+    case GroupMod::TransformIn:    return "transform-in";
+    case GroupMod::TransformOut:   return "transform-out";
+    case GroupMod::TransformInOut: return "transform";
+    case GroupMod::SineIn:    return "sine-in";
+    case GroupMod::SineOut:   return "sine-out";
+    case GroupMod::SineInOut: return "sine";
+    case GroupMod::QuadIn:    return "quad-in";
+    case GroupMod::QuadOut:   return "quad-out";
+    case GroupMod::QuadInOut: return "quad";
+    case GroupMod::CubicIn:    return "cubic-in";
+    case GroupMod::CubicOut:   return "cubic-out";
+    case GroupMod::CubicInOut: return "cubic";
+    case GroupMod::QuartIn:    return "quart-in";
+    case GroupMod::QuartOut:   return "quart-out";
+    case GroupMod::QuartInOut: return "quart";
+    case GroupMod::QuintIn:    return "quint-in";
+    case GroupMod::QuintOut:   return "quint-out";
+    case GroupMod::QuintInOut: return "quint";
+    case GroupMod::ExpoIn:    return "expo-in";
+    case GroupMod::ExpoOut:   return "expo-out";
+    case GroupMod::ExpoInOut: return "expo";
+    case GroupMod::CircIn:    return "circ-in";
+    case GroupMod::CircOut:   return "circ-out";
+    case GroupMod::CircInOut: return "circ";
+    case GroupMod::BackIn:    return "back-in";
+    case GroupMod::BackOut:   return "back-out";
+    case GroupMod::BackInOut: return "back";
+    case GroupMod::ElasticIn:    return "elastic-in";
+    case GroupMod::ElasticOut:   return "elastic-out";
+    case GroupMod::ElasticInOut: return "elastic";
+    case GroupMod::BounceIn:    return "bounce-in";
+    case GroupMod::BounceOut:   return "bounce-out";
+    case GroupMod::BounceInOut: return "bounce";
+    case GroupMod::None:
+    default:
+        return "";
+    }
+}
+
+namespace {
+
+
+// "cubic-out", "CubicOut", "cubic out" all land on the same curve.
+GroupMod ParseGroupMod(const std::wstring& raw, bool* ok) {
+    std::string key;
+    for (wchar_t ch : Lower(raw)) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9')) {
+            key.push_back(static_cast<char>(ch));
+        }
+    }
+
+    struct Entry { const char* key; GroupMod mod; };
+    static const Entry table[] = {
+        { "none",          GroupMod::None },
+        { "linear",        GroupMod::None },
+        { "ease",          GroupMod::SineInOut },
+        { "easein",        GroupMod::SineIn },
+        { "easeout",       GroupMod::SineOut },
+        { "easeinout",     GroupMod::SineInOut },
+        { "sin",           GroupMod::SineInOut },
+        { "sine",          GroupMod::SineInOut },
+        { "sinein",        GroupMod::SineIn },
+        { "sineout",       GroupMod::SineOut },
+        { "sineinout",     GroupMod::SineInOut },
+        { "quad",          GroupMod::QuadInOut },
+        { "quadratic",     GroupMod::QuadInOut },
+        { "quadin",        GroupMod::QuadIn },
+        { "quadout",       GroupMod::QuadOut },
+        { "quadinout",     GroupMod::QuadInOut },
+        { "cubic",         GroupMod::CubicInOut },
+        { "cubicin",       GroupMod::CubicIn },
+        { "cubicout",      GroupMod::CubicOut },
+        { "cubicinout",    GroupMod::CubicInOut },
+        { "quart",         GroupMod::QuartInOut },
+        { "quartic",       GroupMod::QuartInOut },
+        { "quartin",       GroupMod::QuartIn },
+        { "quartout",      GroupMod::QuartOut },
+        { "quartinout",    GroupMod::QuartInOut },
+        { "quint",         GroupMod::QuintInOut },
+        { "quintic",       GroupMod::QuintInOut },
+        { "quintin",       GroupMod::QuintIn },
+        { "quintout",      GroupMod::QuintOut },
+        { "quintinout",    GroupMod::QuintInOut },
+        { "expo",          GroupMod::ExpoInOut },
+        { "exponential",   GroupMod::ExpoInOut },
+        { "expoin",        GroupMod::ExpoIn },
+        { "expoout",       GroupMod::ExpoOut },
+        { "expoinout",     GroupMod::ExpoInOut },
+        { "circ",          GroupMod::CircInOut },
+        { "circle",        GroupMod::CircInOut },
+        { "circin",        GroupMod::CircIn },
+        { "circout",       GroupMod::CircOut },
+        { "circinout",     GroupMod::CircInOut },
+        { "back",          GroupMod::BackInOut },
+        { "backin",        GroupMod::BackIn },
+        { "backout",       GroupMod::BackOut },
+        { "backinout",     GroupMod::BackInOut },
+        { "elastic",       GroupMod::ElasticInOut },
+        { "elasticin",     GroupMod::ElasticIn },
+        { "elasticout",    GroupMod::ElasticOut },
+        { "elasticinout",  GroupMod::ElasticInOut },
+        { "bounce",        GroupMod::BounceInOut },
+        { "bouncein",      GroupMod::BounceIn },
+        { "bounceout",     GroupMod::BounceOut },
+        { "bounceinout",   GroupMod::BounceInOut },
+        { "transform",     GroupMod::TransformInOut },
+        { "transformin",   GroupMod::TransformIn },
+        { "transformout",  GroupMod::TransformOut },
+        { "transforminout", GroupMod::TransformInOut },
+        { "cross",         GroupMod::TransformInOut },
+        { "crossfade",     GroupMod::TransformInOut },
+    };
+
+    for (const Entry& e : table) {
+        if (key == e.key) {
+            *ok = true;
+            return e.mod;
+        }
+    }
+    *ok = false;
+    return GroupMod::None;
+}
+
+} // namespace
+
+// bpm of a clock at master time t, following its bpm ramps.
+double ClockBpmAt(const Clock& c, double t) {
+    double bpm = c.bpm;
+    for (const ParamSegment& p : c.params) {
+        if (t <= p.startMs) {
+            break;
+        }
+        if (t >= p.endMs) {
+            bpm = p.to;
+            continue;
+        }
+        const double u = (t - p.startMs) / (p.endMs - p.startMs);
+        bpm = p.from + (p.to - p.from) * u;
+    }
+    return bpm;
+}
+
+// Local time of a clock at master time t: the clock runs at bpm / reference bpm,
+// so a clock with a higher bpm plays its statements faster. On beat charts the
+// reference is the master bpm; on ms charts (where the master has no bpm) the
+// reference is the clock's own declared bpm, so bpm ramps still mean something.
+double ClockLocalMs(const Clock& c, double t, double masterBpm) {    if (t <= c.startMs) {
+        return 0.0;
+    }
+    const double reference = (masterBpm > 0.0) ? masterBpm : c.bpm;
+    if (reference <= 0.0) {
+        return t - c.startMs;
+    }
+
+    std::vector<double> breakpoints;
+    breakpoints.push_back(c.startMs);
+    breakpoints.push_back(t);
+    for (const ParamSegment& p : c.params) {
+        if (p.startMs > c.startMs && p.startMs < t) {
+            breakpoints.push_back(p.startMs);
+        }
+        if (p.endMs > c.startMs && p.endMs < t) {
+            breakpoints.push_back(p.endMs);
+        }
+    }
+    std::sort(breakpoints.begin(), breakpoints.end());
+
+    double local = 0.0;
+    for (size_t i = 1; i < breakpoints.size(); ++i) {
+        const double a = breakpoints[i - 1];
+        const double b = breakpoints[i];
+        if (b <= a) {
+            continue;
+        }
+        // bpm varies linearly, so the rate integral over the piece is a trapezoid.
+        local += 0.5 * (ClockBpmAt(c, a) + ClockBpmAt(c, b)) * (b - a);
+    }
+    return local / reference;
+}
+
+// Inverse of ClockLocalMs: the master time at which this clock reports `localMs`.
+// A clock's local time only grows (bpm > 0), so bisection is enough.
+double ClockMasterAt(const Clock& c, double localMs, double masterBpm) {
+    if (localMs <= 0.0) {
+        return c.startMs;
+    }
+    if (ClockLocalMs(c, c.endMs, masterBpm) <= localMs) {
+        return c.endMs;
+    }
+    double lo = c.startMs;
+    double hi = c.endMs;
+    for (int i = 0; i < 40; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        if (ClockLocalMs(c, mid, masterBpm) < localMs) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0.5 * (lo + hi);
+}
+
+} // namespace
+
+const char* GroupModName(GroupMod mod) {
+    return GroupModNameText(mod);
+}
+
+const wchar_t* UnitsName(ChartUnits units) {
+    return units == ChartUnits::Beats ? L"beat" : L"ms";
+}
+
+const wchar_t* CoordUnitsName(CoordUnits units) {
+    return units == CoordUnits::Percent ? L"percent" : L"px";
+}
+
+std::wstring CoordSystemText(const CoordSystem& system) {
+    switch (system.kind) {
+    case CoordKind::Window:
+        return L"(window," + std::to_wstring(system.index) + L")";
+    case CoordKind::Object:
+        return L"(object," + std::to_wstring(system.index) + L")";
+    default:
+        return L"screen";
+    }
+}
+
+bool Chart::Empty() const {
+    if (!objects.empty()) {
+        return false;
+    }
+    for (const Clock& c : clocks) {
+        if (!c.moves.empty() || !c.sizes.empty() || !c.winParams.empty() ||
+            !c.objParams.empty() || !c.shows.empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+size_t Chart::ObjectCount() const {
+    return objects.size();
+}
+
+size_t Chart::ShowCount() const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        n += c.shows.size();
+    }
+    return n;
+}
+
+const ChartObject* Chart::FindObject(int index) const {
+    for (const ChartObject& o : objects) {
+        if (o.index == index) {
+            return &o;
+        }
+    }
+    return nullptr;
+}
+
+const ChartColor* Chart::FindColor(int index) const {
+    for (const ChartColor& c : colors) {
+        if (c.index == index) {
+            return &c;
+        }
+    }
+    return nullptr;
+}
+
+const ChartShape* Chart::FindShape(int index) const {
+    for (const ChartShape& s : shapes) {
+        if (s.index == index) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+size_t Chart::MoveCount() const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        n += c.moves.size();
+    }
+    return n;
+}
+
+size_t Chart::SizeCount() const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        n += c.sizes.size();
+    }
+    return n;
+}
+
+size_t Chart::GroupMemberCount(int group) const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        for (const MoveSegment& m : c.moves) {
+            if (m.group == group) {
+                ++n;
+            }
+        }
+        for (const SizeSegment& s : c.sizes) {
+            if (s.group == group) {
+                ++n;
+            }
+        }
+        for (const WindowParamSegment& p : c.winParams) {
+            if (p.group == group) {
+                ++n;
+            }
+        }
+        for (const ObjectParamSegment& p : c.objParams) {
+            if (p.group == group) {
+                ++n;
+            }
+        }
+    }
+    return n;
+}
+
+size_t Chart::ParamAnimCount() const {
+    size_t n = 0;
+    for (const Clock& c : clocks) {
+        n += c.winParams.size() + c.objParams.size();
+    }
+    return n;
+}
+
+const Group* Chart::FindGroup(int number) const {
+    for (const Group& g : groups) {
+        if (g.number == number) {
+            return &g;
+        }
+    }
+    return nullptr;
+}
+
+size_t Chart::WindowCount() const {
+    return windows.size();
+}
+
+const ChartWindow* Chart::FindWindow(int index) const {
+    for (const ChartWindow& w : windows) {
+        if (w.index == index) {
+            return &w;
+        }
+    }
+    return nullptr;
+}
+
+const WindowBinding* Chart::FindBinding(int index) const {
+    for (const WindowBinding& b : bindings) {
+        if (b.index == index) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<int> Chart::NeededWindows() const {
+    std::vector<int> indexes;
+    for (const ChartWindow& w : windows) {
+        indexes.push_back(w.index);
+    }
+    for (const WindowBinding& b : bindings) {
+        indexes.push_back(b.index);
+    }
+    for (const ChartObject& o : objects) {
+        if (o.window >= 0) {
+            indexes.push_back(o.window);
+        }
+    }
+    for (const Clock& c : clocks) {
+        for (const ObjectShowSegment& s : c.shows) {
+            if (s.windows.empty()) {
+                if (const ChartObject* o = FindObject(s.object)) {
+                    if (o->window >= 0) {
+                        indexes.push_back(o->window);
+                    }
+                }
+            } else {
+                indexes.insert(indexes.end(), s.windows.begin(), s.windows.end());
+            }
+        }
+    }
+    for (const Clock& c : clocks) {
+        for (const MoveSegment& m : c.moves) {
+            if (m.windows.empty()) {
+                indexes.push_back(0);
+            } else {
+                indexes.insert(indexes.end(), m.windows.begin(), m.windows.end());
+            }
+        }
+        for (const SizeSegment& s : c.sizes) {
+            if (s.windows.empty()) {
+                indexes.push_back(0);
+            } else {
+                indexes.insert(indexes.end(), s.windows.begin(), s.windows.end());
+            }
+        }
+        for (const WindowParamSegment& p : c.winParams) {
+            indexes.push_back(p.window);
+        }
+    }
+    for (const TransformSegment& tr : transforms) {
+        if (tr.windows.empty()) {
+            indexes.push_back(0);
+        } else {
+            indexes.insert(indexes.end(), tr.windows.begin(), tr.windows.end());
+        }
+    }
+    std::sort(indexes.begin(), indexes.end());
+    indexes.erase(std::unique(indexes.begin(), indexes.end()), indexes.end());
+    return indexes;
+}
+
+namespace {
+
+struct Call {
+    size_t       line = 0;
+    int          clockNumber = 0;
+    int          group = 0;     // =[group:N], 0 = none
+    GroupTag     tag;           // the full tag, including an optional group range
+    std::vector<int> windows;   // <clock=N, window=(…)> targets, may be empty
+    std::wstring name;    // as written
+    std::wstring args;
+    int          reference = -1;   // <reference=N>: coordinates live in window N's frame
+    bool         hasTransform = false;   // <transform:(A,B)>
+    CoordSystem  fromCoord{};
+    CoordSystem  toCoord{};
+    int          transform = -1;   // member of a transform(…) { } { } block
+    int          transformSlot = 0;   // 0 = first block (A), 1 = second block (B)
+};
+
+struct Tangent {
+    size_t   line = 0;
+    int      number = 0;
+    GroupMod mod = GroupMod::None;
+};
+
+bool FindClock(Chart& chart, int number, Clock** out) {
+    for (Clock& c : chart.clocks) {
+        if (c.number == number) {
+            *out = &c;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+// A chart is: `Key:Value` header lines, addClock(...) declarations, adjustClock(...)
+// ramps, and movePosition / controlSize calls. A call is attached to the master
+// clock unless preceded by <clock=N>, which scopes the next statement, or by
+// <clock=N>{ ... }, which scopes a group.
+// ---- grouped colour / template helpers -----------------------------------
+
+std::wstring UnquoteText(std::wstring s) {
+    Trim(s);
+    if (s.size() >= 2 && ((s.front() == L'"' && s.back() == L'"') ||
+                          (s.front() == L'\'' && s.back() == L'\''))) {
+        s = s.substr(1, s.size() - 2);
+    }
+    return s;
+}
+
+bool ParseHexRgb(const std::wstring& text, uint8_t& r, uint8_t& g, uint8_t& b) {
+    std::wstring t = UnquoteText(text);
+    if (t.size() != 7 || t.front() != L'#') {
+        return false;
+    }
+    for (size_t i = 1; i < t.size(); ++i) {
+        if (std::iswxdigit(t[i]) == 0) {
+            return false;
+        }
+    }
+    const auto hex = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') {
+            return c - L'0';
+        }
+        if (c >= L'a' && c <= L'f') {
+            return c - L'a' + 10;
+        }
+        return c - L'A' + 10;
+    };
+    r = static_cast<uint8_t>(hex(t[1]) * 16 + hex(t[2]));
+    g = static_cast<uint8_t>(hex(t[3]) * 16 + hex(t[4]));
+    b = static_cast<uint8_t>(hex(t[5]) * 16 + hex(t[6]));
+    return true;
+}
+
+uint8_t AlphaFromTransparent(double transparent) {
+    return static_cast<uint8_t>(
+        std::lround(255.0 * (1.0 - std::clamp(transparent, 0.0, 1.0))));
+}
+
+// Built-in colour presets. Keeping them here means `colorTemplate:` is only a
+// name lookup, exactly like object templates.
+bool ApplyColorTemplate(const std::wstring& name, ChartColor& c) {
+    const std::wstring key = Lower(name);
+    struct Pure { const wchar_t* name; uint8_t r, g, b; };
+    static const Pure kPure[] = {
+        { L"pure_white", 255, 255, 255 },
+        { L"pure_black", 0, 0, 0 },
+        { L"pure_gray", 128, 128, 128 },
+        { L"pure_blue", 31, 111, 235 },
+        { L"pure_red", 229, 72, 77 },
+    };
+    for (const Pure& p : kPure) {
+        if (key == p.name) {
+            c.kind = ColorKind::Pure;
+            c.r = p.r;
+            c.g = p.g;
+            c.b = p.b;
+            c.a = 255;
+            c.stops.clear();
+            return true;
+        }
+    }
+
+    c.kind = ColorKind::Linear;
+    c.direction = 90.0;
+    c.stops.clear();
+    if (key == L"sunset") {
+        c.stops = {
+            { 0.00, 0x1F, 0x1E, 0x33, 255 },
+            { 0.40, 0xC2, 0x41, 0x0C, 255 },
+            { 0.72, 0xF5, 0x9E, 0x0B, 255 },
+            { 1.00, 0xFF, 0xE8, 0xA3, 255 },
+        };
+        return true;
+    }
+    if (key == L"ocean") {
+        c.stops = {
+            { 0.00, 0x03, 0x1E, 0x49, 255 },
+            { 0.45, 0x0B, 0x6E, 0x99, 255 },
+            { 0.78, 0x4C, 0xC9, 0xF0, 255 },
+            { 1.00, 0xD6, 0xF7, 0xFF, 255 },
+        };
+        return true;
+    }
+    if (key == L"mono") {
+        c.stops = {
+            { 0.00, 0x11, 0x11, 0x11, 255 },
+            { 0.50, 0x77, 0x77, 0x77, 255 },
+            { 1.00, 0xFF, 0xFF, 0xFF, 255 },
+        };
+        return true;
+    }
+    if (key == L"rainbow") {
+        c.kind = ColorKind::Surround;
+        c.stops = {
+            { 0.0000, 0xFF, 0x3B, 0x30, 255 },
+            { 0.1667, 0xFF, 0x95, 0x00, 255 },
+            { 0.3333, 0xFF, 0xCC, 0x00, 255 },
+            { 0.5000, 0x34, 0xC7, 0x59, 255 },
+            { 0.6667, 0x00, 0x7A, 0xFF, 255 },
+            { 0.8333, 0xAF, 0x52, 0xDE, 255 },
+            { 1.0000, 0xFF, 0x3B, 0x30, 255 },
+        };
+        return true;
+    }
+    return false;
+}
+
+bool ParseColorStops(const std::wstring& raw, std::vector<ColorStop>& stops,
+                     std::wstring& why) {
+    std::wstring t = raw;
+    Trim(t);
+    const std::wstring fn = L"colorgroup";
+    if (Lower(t).rfind(fn, 0) != 0) {
+        why = L"渐变颜色要写成 colorGroup((比例, \"#RRGGBB\", 透明度), …)";
+        return false;
+    }
+    size_t open = t.find(L'(');
+    if (open == std::wstring::npos) {
+        why = L"colorGroup 缺少括号";
+        return false;
+    }
+    if (t.back() != L')') {
+        why = L"colorGroup 缺少右括号";
+        return false;
+    }
+    std::vector<std::wstring> nodes = SplitArgs(t.substr(open + 1, t.size() - open - 2));
+    if (nodes.size() < 2) {
+        why = L"colorGroup 至少要有两个色标";
+        return false;
+    }
+    std::vector<ColorStop> out;
+    double last = -1.0;
+    for (const std::wstring& node : nodes) {
+        std::wstring n = node;
+        Trim(n);
+        if (n.size() < 2 || n.front() != L'(' || n.back() != L')') {
+            why = L"colorGroup 的每个色标要写成 (比例, \"#RRGGBB\", 透明度)";
+            return false;
+        }
+        std::vector<std::wstring> parts = SplitArgs(n.substr(1, n.size() - 2));
+        if (parts.size() != 3) {
+            why = L"colorGroup 的每个色标必须正好三个值：比例、色号、透明度";
+            return false;
+        }
+        ColorStop s;
+        if (!ParseNumber(parts[0], s.ratio) || s.ratio < 0.0 || s.ratio > 1.0) {
+            why = L"色标比例要在 0 到 1 之间";
+            return false;
+        }
+        if (s.ratio <= last) {
+            why = L"色标比例必须严格递增";
+            return false;
+        }
+        last = s.ratio;
+        if (!ParseHexRgb(parts[1], s.r, s.g, s.b)) {
+            why = L"色标颜色必须是传统的 #RRGGBB";
+            return false;
+        }
+        double transparent = 0.0;
+        if (!ParseNumber(parts[2], transparent) || transparent < 0.0 || transparent > 1.0) {
+            why = L"色标透明度要在 0 到 1 之间（0 不透明，1 全透明）";
+            return false;
+        }
+        s.a = AlphaFromTransparent(transparent);
+        out.push_back(s);
+    }
+    stops = std::move(out);
+    return true;
+}
+
+bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
+                        double vw, double vh, ChartObject& obj,
+                        std::wstring& error) {
+    struct Group {
+        bool                       has = false;
+        std::map<std::wstring, std::wstring> fields;
+    };
+    Group sizeG, posG, fillG, borderG, textG, shapeG;
+    std::map<std::wstring, std::wstring> top;
+    std::wstring templateName;
+    bool hasTemplate = false;
+
+    NumberLiteral litX, litY, litW, litH, litSW, litSH;
+    bool hasX = false, hasY = false, hasW = false, hasH = false;
+    bool hasSW = false, hasSH = false;
+    bool hasDegree = false, hasScale = false, hasAnchor = false, hasCenter = false;
+    bool hasLayer = false, hasFixed = false;
+    bool hasSpace = false, spaceView = false;
+    double degree = 0.0, scale = 1.0;
+    double anchorX = 0.0, anchorY = 0.0, centerX = 0.5, centerY = 0.5;
+    double layer = -1.0;
+    bool fixed = false;
+    bool hasIndex = false;
+    bool hasFillType = false, hasFillColor = false, hasImagePath = false;
+    bool hasBorderType = false, hasBorderLine = false, hasBorderColor = false,
+         hasBorderThick = false;
+    double borderThick = 1.0;
+    bool borderThickPercent = false;
+    bool hasTextContent = false, hasTextColor = false;
+    bool hasFont = false;
+    bool hasShapeType = false, hasShapeRadius = false;
+    TextAlign align = TextAlign::Center;
+    TextDirection direction = TextDirection::Horizontal;
+    double marginTop = 0.0, marginRight = 0.0, marginBottom = 0.0, marginLeft = 0.0;
+    bool marginPercent = true;
+    std::set<std::wstring> overrideGroups;
+
+    auto ReadGroup = [&](const std::wstring& raw, Group& g, const std::wstring& groupName) -> bool {
+        std::wstring t = raw;
+        Trim(t);
+        if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
+            error = AtLine(call.line, groupName + L" 要写成 (name: value, …)");
+            return false;
+        }
+        for (const std::wstring& part : SplitArgs(t.substr(1, t.size() - 2))) {
+            if (part.empty()) {
+                continue;
+            }
+            std::wstring n, v;
+            if (!SplitNamed(part, n, v)) {
+                error = AtLine(call.line, groupName + L" 的参数要写成 name: value");
+                return false;
+            }
+            g.fields[Lower(n)] = v;
+        }
+        g.has = true;
+        return true;
+    };
+
+    auto MergeGroup = [&](const std::wstring& name, const std::wstring& raw) -> bool {
+        Group* g = nullptr;
+        std::wstring label;
+        if (name == L"size") {
+            g = &sizeG;
+            label = L"size";
+        } else if (name == L"position" || name == L"pos") {
+            g = &posG;
+            label = L"position";
+        } else if (name == L"fill") {
+            g = &fillG;
+            label = L"fill";
+        } else if (name == L"border") {
+            g = &borderG;
+            label = L"border";
+        } else if (name == L"text" || name == L"label") {
+            g = &textG;
+            label = L"text";
+        } else if (name == L"shape") {
+            g = &shapeG;
+            label = L"shape";
+        } else {
+            return false;
+        }
+        Group parsed;
+        if (!ReadGroup(raw, parsed, label)) {
+            return false;
+        }
+        for (const auto& kv : parsed.fields) {
+            g->fields[kv.first] = kv.second;
+        }
+        g->has = true;
+        return true;
+    };
+
+    for (const std::wstring& arg : SplitArgs(call.args)) {
+        std::wstring name, value;
+        if (arg.empty()) {
+            continue;
+        }
+        if (!SplitNamed(arg, name, value)) {
+            error = AtLine(call.line, L"addObject 的参数要写成 name: value，例如 "
+                                          L"addObject(index: 0, template: rect, x: 0.1, "
+                                          L"y: 0.1, width: 0.8, height: 0.2)");
+            return false;
+        }
+        const std::wstring key = Lower(name);
+        if (key == L"index" || key == L"number" || key == L"id" || key == L"n") {
+            if (!ParseInteger(value, obj.index) || obj.index < 0 || obj.index > 65535) {
+                error = AtLine(call.line, L"addObject 的 index 要是 0 到 65535 的整数");
+                return false;
+            }
+            hasIndex = true;
+        } else if (key == L"template" || key == L"preset") {
+            if (hasTemplate) {
+                error = AtLine(call.line, L"addObject 的 template 只能写一个");
+                return false;
+            }
+            templateName = Lower(UnquoteText(value));
+            hasTemplate = true;
+        } else if (key == L"override") {
+            std::wstring inner = value;
+            Trim(inner);
+            if (inner.size() < 2 || inner.front() != L'(' || inner.back() != L')') {
+                error = AtLine(call.line, L"override 要写成 override:(size:(…), …)");
+                return false;
+            }
+            for (const std::wstring& part : SplitArgs(inner.substr(1, inner.size() - 2))) {
+                std::wstring n, v;
+                if (!SplitNamed(part, n, v) || !MergeGroup(Lower(n), v)) {
+                    error = AtLine(call.line, L"override 只能包含六组参数");
+                    return false;
+                }
+                // override wins over the template shorthand below.
+                overrideGroups.insert(Lower(n));
+            }
+        } else if (key == L"size" || key == L"position" || key == L"pos" ||
+                   key == L"fill" || key == L"border" || key == L"text" ||
+                   key == L"label" || key == L"shape") {
+            if (hasTemplate) {
+                error = AtLine(call.line, L"template 对象只能写模板参数，覆盖请用 override");
+                return false;
+            }
+            if (!MergeGroup(key, value)) {
+                return false;
+            }
+        } else if (key == L"x" || key == L"left" || key == L"y" || key == L"top" ||
+                   key == L"width" || key == L"height" || key == L"h" ||
+                   key == L"degree" || key == L"angle" || key == L"scale" ||
+                   key == L"content" || key == L"radius" || key == L"color" ||
+                   key == L"font" || key == L"space" || key == L"window" ||
+                   key == L"win" || key == L"anchor" || key == L"center") {
+            top[key] = value;
+        } else {
+            error = AtLine(call.line, L"addObject 不支持参数 “" + name + L"”");
+            return false;
+        }
+    }
+
+    if (!hasIndex) {
+        error = AtLine(call.line, L"addObject 必须指定 index");
+        return false;
+    }
+
+    // Apply the template first; explicit six-group fields may then be layered
+    // only through override. `rect` / `round` / `rounded` are filled shapes,
+    // `text` is a label with no fill.
+    if (hasTemplate) {
+        obj.fixed = false;
+        if (templateName == L"rect" || templateName == L"rectangle") {
+            obj.shapeKind = ObjectShapeKind::Rectangle;
+            obj.fillKind = FillKind::Color;
+        } else if (templateName == L"round" || templateName == L"circle") {
+            obj.shapeKind = ObjectShapeKind::Round;
+            obj.fillKind = FillKind::Color;
+            obj.shapeRadius = 0.5;
+            obj.shapeRadiusPercent = true;
+            obj.hasShapeRadius = true;
+        } else if (templateName == L"rounded") {
+            obj.shapeKind = ObjectShapeKind::Rounded;
+            obj.fillKind = FillKind::Color;
+            obj.shapeRadius = 0.1;
+            obj.shapeRadiusPercent = true;
+            obj.hasShapeRadius = true;
+        } else if (templateName == L"text" || templateName == L"label") {
+            obj.shapeKind = ObjectShapeKind::None;
+            obj.fillKind = FillKind::None;
+        } else {
+            error = AtLine(call.line, L"不认识的 template “" + templateName + L"”");
+            return false;
+        }
+    }
+
+    auto NeedLit = [&](const std::wstring& v, NumberLiteral& lit, const wchar_t* why) -> bool {
+        if (!ParseLiteral(v, lit)) {
+            error = AtLine(call.line, why);
+            return false;
+        }
+        return true;
+    };
+
+    // size group
+    if (sizeG.has) {
+        for (const auto& kv : sizeG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"width" || k == L"w") {
+                if (!NeedLit(kv.second, litW, L"size.width 不是数字，或单位不对")) return false;
+                hasW = true;
+            } else if (k == L"height" || k == L"h") {
+                if (!NeedLit(kv.second, litH, L"size.height 不是数字，或单位不对")) return false;
+                hasH = true;
+            } else if (k == L"degree" || k == L"angle") {
+                if (!ParseNumber(kv.second, degree)) {
+                    error = AtLine(call.line, L"size.degree 要是数字");
+                    return false;
+                }
+                hasDegree = true;
+            } else if (k == L"scale") {
+                if (!ParseNumber(kv.second, scale) || scale < 0.0 || scale > 1000.0) {
+                    error = AtLine(call.line, L"size.scale 要是 0 到 1000 的数");
+                    return false;
+                }
+                hasScale = true;
+            } else if (k == L"fixed") {
+                fixed = Lower(kv.second) == L"true" || Lower(kv.second) == L"yes" ||
+                        kv.second == L"1";
+                hasFixed = true;
+            } else {
+                error = AtLine(call.line, L"size 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // position group: x/y, anchor, center, layer. Anchor is pinned to position;
+    // centre is only the pivot of scale / degree.
+    if (posG.has) {
+        for (const auto& kv : posG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"x" || k == L"left") {
+                if (!NeedLit(kv.second, litX, L"position.x 不是数字，或单位不对")) return false;
+                hasX = true;
+            } else if (k == L"y" || k == L"top") {
+                if (!NeedLit(kv.second, litY, L"position.y 不是数字，或单位不对")) return false;
+                hasY = true;
+            } else if (k == L"layer" || k == L"z") {
+                if (!ParseNumber(kv.second, layer)) {
+                    error = AtLine(call.line, L"position.layer 要是数字");
+                    return false;
+                }
+                hasLayer = true;
+            } else if (k == L"anchor") {
+                std::wstring p = kv.second;
+                Trim(p);
+                if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
+                    error = AtLine(call.line, L"anchor 要写成 (x, y)，例如 (0, 0)");
+                    return false;
+                }
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() != 2 || !ParseNumber(pair[0], anchorX) ||
+                    !ParseNumber(pair[1], anchorY)) {
+                    error = AtLine(call.line, L"anchor 要写成 (x, y)");
+                    return false;
+                }
+                hasAnchor = true;
+            } else if (k == L"center") {
+                std::wstring p = kv.second;
+                Trim(p);
+                if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
+                    error = AtLine(call.line, L"center 要写成 (x, y)，例如 (0.5, 0.5)");
+                    return false;
+                }
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() != 2 || !ParseNumber(pair[0], centerX) ||
+                    !ParseNumber(pair[1], centerY)) {
+                    error = AtLine(call.line, L"center 要写成 (x, y)");
+                    return false;
+                }
+                hasCenter = true;
+            } else {
+                error = AtLine(call.line, L"position 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+        if (!hasX || !hasY) {
+            error = AtLine(call.line, L"position 必须写 x 和 y");
+            return false;
+        }
+    }
+
+    // fill group
+    if (fillG.has) {
+        for (const auto& kv : fillG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"type") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"none" || mode == L"empty") {
+                    obj.fillKind = FillKind::None;
+                } else if (mode == L"color" || mode == L"colour" || mode == L"pure") {
+                    obj.fillKind = FillKind::Color;
+                } else if (mode == L"img" || mode == L"image" || mode == L"picture") {
+                    obj.fillKind = FillKind::Image;
+                } else {
+                    error = AtLine(call.line, L"fill.type 要写成 none / color / img");
+                    return false;
+                }
+                hasFillType = true;
+            } else if (k == L"color" || k == L"colour") {
+                if (!ParseInteger(kv.second, obj.colorIndex) || obj.colorIndex < 0 ||
+                    obj.colorIndex > 65535) {
+                    error = AtLine(call.line, L"fill.color 要是 addColor 的编号");
+                    return false;
+                }
+                hasFillColor = true;
+            } else if (k == L"path" || k == L"src" || k == L"file") {
+                obj.imagePath = UnquoteText(kv.second);
+                hasImagePath = !obj.imagePath.empty();
+            } else {
+                error = AtLine(call.line, L"fill 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // border group
+    if (borderG.has) {
+        for (const auto& kv : borderG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"type") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"none" || mode == L"empty") {
+                    obj.borderKind = BorderKind::None;
+                } else if (mode == L"line" || mode == L"solid") {
+                    obj.borderKind = BorderKind::Line;
+                } else {
+                    error = AtLine(call.line, L"border.type 要写成 none / line");
+                    return false;
+                }
+                hasBorderType = true;
+            } else if (k == L"linetype" || k == L"line_type" || k == L"style") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"solid") {
+                    obj.borderLine = BorderLine::Solid;
+                } else if (mode == L"dashed" || mode == L"dash") {
+                    obj.borderLine = BorderLine::Dashed;
+                } else if (mode == L"dotted" || mode == L"dot") {
+                    obj.borderLine = BorderLine::Dotted;
+                } else if (mode == L"dash_dot" || mode == L"dashdot" || mode == L"dash-dot") {
+                    obj.borderLine = BorderLine::DashDot;
+                } else if (mode == L"dash_dot_dot" || mode == L"dashdotdot" ||
+                           mode == L"dash-dot-dot") {
+                    obj.borderLine = BorderLine::DashDotDot;
+                } else {
+                    error = AtLine(call.line, L"border.lineType 要写成 solid / dashed / "
+                                                  L"dotted / dash_dot / dash_dot_dot");
+                    return false;
+                }
+                hasBorderLine = true;
+            } else if (k == L"color" || k == L"colour") {
+                if (!ParseInteger(kv.second, obj.borderColorIndex) ||
+                    obj.borderColorIndex < 0 || obj.borderColorIndex > 65535) {
+                    error = AtLine(call.line, L"border.color 要是 addColor 的编号");
+                    return false;
+                }
+                hasBorderColor = true;
+            } else if (k == L"thick" || k == L"width") {
+                NumberLiteral lit;
+                if (!ParseLiteral(kv.second, lit)) {
+                    error = AtLine(call.line, L"border.thick 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                borderThick = lit.value;
+                if (borderThick <= 0.0) {
+                    error = AtLine(call.line, L"border.thick 要大于 0");
+                    return false;
+                }
+                borderThickPercent =
+                    lit.unit == InlineUnit::Percent;
+                hasBorderThick = true;
+            } else {
+                error = AtLine(call.line, L"border 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // text group
+    if (textG.has) {
+        for (const auto& kv : textG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"content" || k == L"string" || k == L"label") {
+                obj.text = UnquoteText(kv.second);
+                hasTextContent = true;
+            } else if (k == L"align") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"left") {
+                    align = TextAlign::Left;
+                } else if (mode == L"center" || mode == L"middle") {
+                    align = TextAlign::Center;
+                } else if (mode == L"right") {
+                    align = TextAlign::Right;
+                } else {
+                    error = AtLine(call.line, L"text.align 要写成 left / center / right");
+                    return false;
+                }
+            } else if (k == L"direction" || k == L"dir") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"h" || mode == L"horizontal") {
+                    direction = TextDirection::Horizontal;
+                } else if (mode == L"v" || mode == L"vertical") {
+                    direction = TextDirection::Vertical;
+                } else {
+                    error = AtLine(call.line, L"text.direction 要写成 horizontal / vertical");
+                    return false;
+                }
+            } else if (k == L"margin") {
+                std::vector<std::wstring> parts;
+                std::wstring p = kv.second;
+                Trim(p);
+                if (p.size() >= 2 && p.front() == L'(' && p.back() == L')') {
+                    parts = SplitArgs(p.substr(1, p.size() - 2));
+                } else {
+                    parts.push_back(p);
+                }
+                if (parts.size() != 1 && parts.size() != 2 && parts.size() != 4) {
+                    error = AtLine(call.line, L"text.margin 要写成 0、(上下, 左右) 或 (上, 右, 下, 左)");
+                    return false;
+                }
+                auto Num = [&](const std::wstring& s, double& out) -> bool {
+                    NumberLiteral lit;
+                    if (!ParseLiteral(s, lit)) {
+                        return false;
+                    }
+                    if (lit.unit == InlineUnit::Pixels) {
+                        marginPercent = false;
+                    } else if (lit.unit == InlineUnit::Percent) {
+                        marginPercent = true;
+                    }
+                    out = lit.value;
+                    return true;
+                };
+                if (parts.size() == 1) {
+                    if (!Num(parts[0], marginTop)) return false;
+                    marginRight = marginBottom = marginLeft = marginTop;
+                } else if (parts.size() == 2) {
+                    if (!Num(parts[0], marginTop) || !Num(parts[1], marginRight)) return false;
+                    marginBottom = marginTop;
+                    marginLeft = marginRight;
+                } else {
+                    if (!Num(parts[0], marginTop) || !Num(parts[1], marginRight) ||
+                        !Num(parts[2], marginBottom) || !Num(parts[3], marginLeft)) {
+                        return false;
+                    }
+                }
+            } else if (k == L"color" || k == L"colour" || k == L"textcolor") {
+                if (!ParseInteger(kv.second, obj.textColorIndex) ||
+                    obj.textColorIndex < 0 || obj.textColorIndex > 65535) {
+                    error = AtLine(call.line, L"text.color 要是 addColor 的编号");
+                    return false;
+                }
+                hasTextColor = true;
+            } else if (k == L"font") {
+                std::wstring f = kv.second;
+                Trim(f);
+                if (f.size() >= 2 && f.front() == L'(' && f.back() == L')') {
+                    for (const std::wstring& part : SplitArgs(f.substr(1, f.size() - 2))) {
+                        std::wstring n, v;
+                        if (!SplitNamed(part, n, v)) {
+                            error = AtLine(call.line, L"font 的参数要写成 name: value");
+                            return false;
+                        }
+                        const std::wstring fn = Lower(n);
+                        if (fn == L"family" || fn == L"name" || fn == L"face") {
+                            obj.fontFamily = UnquoteText(v);
+                        } else if (fn == L"size") {
+                            NumberLiteral lit;
+                            if (!ParseLiteral(v, lit) || lit.value <= 0.0) {
+                                error = AtLine(call.line, L"font.size 要大于 0，可带 px / pt");
+                                return false;
+                            }
+                            obj.fontSize = lit.value;
+                            obj.hasFontSize = true;
+                            obj.fontSizePercent =
+                                lit.unit == InlineUnit::Percent;
+                        } else if (fn == L"weight") {
+                            const std::wstring w = Lower(v);
+                            obj.fontWeight = (w == L"bold" || w == L"700" || w == L"600") ? 1 : 0;
+                        } else if (fn == L"italic") {
+                            obj.italic = Lower(v) == L"true" || Lower(v) == L"yes" || v == L"1";
+                        } else {
+                            error = AtLine(call.line, L"font 不支持参数 “" + n + L"”");
+                            return false;
+                        }
+                    }
+                } else {
+                    obj.fontFamily = UnquoteText(f);
+                }
+                hasFont = true;
+            } else {
+                error = AtLine(call.line, L"text 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // shape group
+    if (shapeG.has) {
+        for (const auto& kv : shapeG.fields) {
+            const std::wstring& k = kv.first;
+            if (k == L"type") {
+                const std::wstring mode = Lower(kv.second);
+                if (mode == L"none" || mode == L"empty" || mode == L"no") {
+                    obj.shapeKind = ObjectShapeKind::None;
+                } else if (!ParseShapeKind(kv.second, obj.shapeKind)) {
+                    error = AtLine(call.line, L"shape.type 要写成 rectangle / round / rounded / none");
+                    return false;
+                }
+                hasShapeType = true;
+            } else if (k == L"radius" || k == L"corner") {
+                if (!ParseShapeRadius(kv.second, chartPercent, obj.shapeRadius,
+                                      obj.shapeRadiusPercent)) {
+                    error = AtLine(call.line, L"shape.radius 不是数字，或单位不对");
+                    return false;
+                }
+                if (obj.shapeRadius < 0.0) {
+                    error = AtLine(call.line, L"shape.radius 不能是负数");
+                    return false;
+                }
+                obj.hasShapeRadius = true;
+                hasShapeRadius = true;
+            } else if (k == L"width" || k == L"w") {
+                if (!NeedLit(kv.second, litSW, L"shape.width 不是数字，或单位不对")) return false;
+                hasSW = true;
+            } else if (k == L"height" || k == L"h") {
+                if (!NeedLit(kv.second, litSH, L"shape.height 不是数字，或单位不对")) return false;
+                hasSH = true;
+            } else {
+                error = AtLine(call.line, L"shape 不支持参数 “" + k + L"”");
+                return false;
+            }
+        }
+    }
+
+    // Template-only shorthand: x/y/width/height/degree/scale/content/radius/color.
+    if (hasTemplate) {
+        // A grouped `override` was parsed before this shorthand, so a key it
+        // already covered must not be overwritten by the flat template form.
+        auto GroupOfTopKey = [](const std::wstring& k) -> const wchar_t* {
+            if (k == L"x" || k == L"y" || k == L"anchor" || k == L"center") {
+                return L"position";
+            }
+            if (k == L"width" || k == L"height" || k == L"degree" || k == L"scale") {
+                return L"size";
+            }
+            if (k == L"content" || k == L"font") {
+                return L"text";
+            }
+            if (k == L"radius") {
+                return L"shape";
+            }
+            if (k == L"color") {
+                return L"fill";
+            }
+            return L"";
+        };
+        auto FindTop = [&](const wchar_t* key) -> const std::wstring* {
+            auto it = top.find(key);
+            if (it == top.end()) {
+                return nullptr;
+            }
+            const wchar_t* g = GroupOfTopKey(it->first);
+            if (g[0] != L'\0' && overrideGroups.count(g) != 0) {
+                return nullptr;
+            }
+            return &it->second;
+        };
+        auto TopLit = [&](const wchar_t* key, NumberLiteral& lit, bool& flag,
+                          const wchar_t* why) -> bool {
+            const std::wstring* v = FindTop(key);
+            if (v == nullptr) {
+                return true;
+            }
+            if (!ParseLiteral(*v, lit)) {
+                error = AtLine(call.line, why);
+                return false;
+            }
+            flag = true;
+            return true;
+        };
+        if (!TopLit(L"x", litX, hasX, L"x 不是数字，或单位不对") ||
+            !TopLit(L"y", litY, hasY, L"y 不是数字，或单位不对") ||
+            !TopLit(L"width", litW, hasW, L"width 不是数字，或单位不对") ||
+            !TopLit(L"height", litH, hasH, L"height 不是数字，或单位不对") ||
+            !TopLit(L"radius", litSW, hasSW, L"radius 不是数字，或单位不对")) {
+            return false;
+        }
+        auto it = top.find(L"degree");
+        if (const std::wstring* dv = FindTop(L"degree")) {
+            if (!ParseNumber(*dv, degree)) {
+                error = AtLine(call.line, L"degree 要是数字");
+                return false;
+            }
+            hasDegree = true;
+        }
+        if (const std::wstring* sv = FindTop(L"scale")) {
+            if (!ParseNumber(*sv, scale) || scale < 0.0 || scale > 1000.0) {
+                error = AtLine(call.line, L"scale 要是 0 到 1000 的数");
+                return false;
+            }
+            hasScale = true;
+        }
+        if (const std::wstring* cv = FindTop(L"content")) {
+            obj.text = UnquoteText(*cv);
+            hasTextContent = true;
+        }
+        if (const std::wstring* colv = FindTop(L"color")) {
+            if (!ParseInteger(*colv, obj.colorIndex) || obj.colorIndex < 0 ||
+                obj.colorIndex > 65535) {
+                error = AtLine(call.line, L"color 要是 addColor 的编号");
+                return false;
+            }
+            hasFillColor = true;
+            if (obj.fillKind == FillKind::Legacy) {
+                obj.fillKind = FillKind::Color;
+            }
+        }
+        if (const std::wstring* av = FindTop(L"anchor")) {
+            std::wstring p = *av;
+            Trim(p);
+            if (p.size() >= 2 && p.front() == L'(' && p.back() == L')') {
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() == 2 && ParseNumber(pair[0], anchorX) &&
+                    ParseNumber(pair[1], anchorY)) {
+                    hasAnchor = true;
+                }
+            }
+        }
+        if (const std::wstring* cenv = FindTop(L"center")) {
+            std::wstring p = *cenv;
+            Trim(p);
+            if (p.size() >= 2 && p.front() == L'(' && p.back() == L')') {
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() == 2 && ParseNumber(pair[0], centerX) &&
+                    ParseNumber(pair[1], centerY)) {
+                    hasCenter = true;
+                }
+            }
+        }
+        it = top.find(L"space");
+        if (it != top.end()) {
+            const std::wstring mode = Lower(it->second);
+            if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
+                mode == L"world") {
+                hasSpace = true;
+                spaceView = false;
+            } else if (mode == L"view" || mode == L"client" || mode == L"showing") {
+                hasSpace = true;
+                spaceView = true;
+            } else {
+                error = AtLine(call.line, L"space 要写成 screen 或 view");
+                return false;
+            }
+        }
+    }
+
+    if (top.find(L"window") != top.end() || top.find(L"win") != top.end()) {
+        const std::wstring& v = (top.find(L"window") != top.end()) ? top[L"window"]
+                                                                  : top[L"win"];
+        if (!ParseInteger(v, obj.window) || obj.window < 0 || obj.window > 255) {
+            error = AtLine(call.line, L"window 要是 0 到 255 的整数");
+            return false;
+        }
+    }
+    if (top.find(L"space") != top.end()) {
+        const std::wstring mode = Lower(top[L"space"]);
+        if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
+            mode == L"world") {
+            hasSpace = true;
+            spaceView = false;
+        } else if (mode == L"view" || mode == L"client" || mode == L"showing") {
+            hasSpace = true;
+            spaceView = true;
+        } else {
+            error = AtLine(call.line, L"space 要写成 screen 或 view");
+            return false;
+        }
+    }
+
+    obj.line = call.line;
+    obj.layer = hasLayer ? layer : -1.0;
+    obj.degree = hasDegree ? degree : 0.0;
+    obj.scale = hasScale ? scale : 1.0;
+    obj.anchorX = hasAnchor ? anchorX : 0.0;
+    obj.anchorY = hasAnchor ? anchorY : 0.0;
+    obj.centerX = hasCenter ? centerX : 0.5;
+    obj.centerY = hasCenter ? centerY : 0.5;
+    obj.fixed = fixed;
+    obj.fillKind = hasFillType ? obj.fillKind : (obj.fillKind == FillKind::Legacy
+                                                    ? FillKind::None : obj.fillKind);
+    obj.borderKind = hasBorderType ? obj.borderKind : BorderKind::None;
+    obj.borderLine = hasBorderLine ? obj.borderLine : BorderLine::Solid;
+    obj.borderThick = hasBorderThick ? borderThick : 1.0;
+    obj.borderThickPercent = borderThickPercent;
+    obj.text = hasTextContent ? obj.text : obj.text;
+    obj.textAlign = align;
+    obj.textDirection = direction;
+    obj.marginTop = marginTop;
+    obj.marginRight = marginRight;
+    obj.marginBottom = marginBottom;
+    obj.marginLeft = marginLeft;
+    obj.marginPercent = marginPercent;
+
+    if (!hasX || !hasY) {
+        error = AtLine(call.line, L"addObject 必须指定位置（position:(x,y) 或 x / y）");
+        return false;
+    }
+    if (!hasW && !hasH) {
+        error = AtLine(call.line, L"addObject 必须指定尺寸（size:(width,height) 或 width / height）");
+        return false;
+    }
+    if (fixed && hasW && !hasH) {
+        litH = litW;
+        hasH = true;
+    } else if (fixed && hasH && !hasW) {
+        litW = litH;
+        hasW = true;
+    } else if (!hasW || !hasH) {
+        error = AtLine(call.line, L"addObject 必须同时指定宽和高（fixed 除外）");
+        return false;
+    }
+    if (obj.shapeKind != ObjectShapeKind::None && !hasShapeRadius && hasSW) {
+        // A template's `radius` shorthand fills the shape radius.
+        if (!ParseShapeRadiusLiteral(litSW, obj.shapeRadiusPercent, obj.shapeRadius,
+                                     obj.shapeRadiusPercent)) {
+            error = AtLine(call.line, L"radius 不是数字，或单位不对");
+            return false;
+        }
+        obj.hasShapeRadius = true;
+        hasSW = false;
+    }
+    if (obj.fillKind == FillKind::Image && !hasImagePath) {
+        error = AtLine(call.line, L"fill.type:img 必须指定 path");
+        return false;
+    }
+    if (obj.borderKind == BorderKind::Line && !hasBorderColor) {
+        error = AtLine(call.line, L"border.type:line 必须指定 color");
+        return false;
+    }
+    if (obj.shapeKind == ObjectShapeKind::None && obj.text.empty()) {
+        error = AtLine(call.line, L"addObject 至少要有一个 text 或 shape");
+        return false;
+    }
+
+    if (obj.window >= 0 && !chart.FindWindow(obj.window)) {
+        error = AtLine(call.line, L"addObject 的 window " +
+                                      std::to_wstring(obj.window) +
+                                      L" 号窗口还没有用 addWindow 声明");
+        return false;
+    }
+    obj.freeSpace = !(hasSpace && spaceView);
+    if (!obj.freeSpace && obj.window < 0) {
+        error = AtLine(call.line, L"space:view 需要 window");
+        return false;
+    }
+
+    auto ScreenValue = [&](const NumberLiteral& lit, bool xAxis, double& out,
+                           bool& percent) -> bool {
+        const wchar_t* why = nullptr;
+        if (lit.unit == InlineUnit::Chart) {
+            out = lit.value;
+        } else if (!LiteralToChartCoord(lit, xAxis, chartPercent, vw, vh, out, why)) {
+            return false;
+        }
+        percent = chartPercent;
+        return true;
+    };
+    auto ViewValue = [&](const NumberLiteral& lit, double& out, bool& percent) -> bool {
+        if (lit.unit == InlineUnit::Chart) {
+            percent = chartPercent;
+            out = lit.value;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Pixels) {
+            percent = false;
+            out = lit.value;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Percent) {
+            percent = true;
+            out = lit.value;
+            return true;
+        }
+        return false;
+    };
+    bool ok = true;
+    if (obj.freeSpace) {
+        ok = ScreenValue(litX, true, obj.x, obj.xPercent) &&
+             ScreenValue(litY, false, obj.y, obj.yPercent) &&
+             ScreenValue(litW, true, obj.width, obj.wPercent) &&
+             ScreenValue(litH, false, obj.height, obj.hPercent);
+    } else {
+        ok = ViewValue(litX, obj.x, obj.xPercent) &&
+             ViewValue(litY, obj.y, obj.yPercent) &&
+             ViewValue(litW, obj.width, obj.wPercent) &&
+             ViewValue(litH, obj.height, obj.hPercent);
+    }
+    if (!ok) {
+        error = AtLine(call.line, L"addObject 的坐标单位不对（可用 px / pt）");
+        return false;
+    }
+    if (obj.width <= 0.0 || obj.height <= 0.0 ||
+        std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
+        error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
+        return false;
+    }
+    if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
+        error = AtLine(call.line, L"addObject 的坐标超出允许范围");
+        return false;
+    }
+    if (hasSW) {
+        bool pct = false;
+        bool got = obj.freeSpace ? ScreenValue(litSW, true, obj.shapeWidth, pct)
+                                 : ViewValue(litSW, obj.shapeWidth, pct);
+        if (!got || obj.shapeWidth <= 0.0) {
+            error = AtLine(call.line, L"shape.width 单位不对或不是正数");
+            return false;
+        }
+        obj.shapeWidthPercent = pct;
+        obj.hasShapeWidth = true;
+    }
+    if (hasSH) {
+        bool pct = false;
+        bool got = obj.freeSpace ? ScreenValue(litSH, false, obj.shapeHeight, pct)
+                                 : ViewValue(litSH, obj.shapeHeight, pct);
+        if (!got || obj.shapeHeight <= 0.0) {
+            error = AtLine(call.line, L"shape.height 单位不对或不是正数");
+            return false;
+        }
+        obj.shapeHeightPercent = pct;
+        obj.hasShapeHeight = true;
+    }
+    if (obj.shapeKind == ObjectShapeKind::None) {
+        obj.shapeWidth = 0.0;
+        obj.shapeHeight = 0.0;
+        obj.hasShapeWidth = false;
+        obj.hasShapeHeight = false;
+            obj.shapeRadius = 0.0;
+            obj.hasShapeRadius = false;
+    }
+    return true;
+}
+
+bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& color,
+                           bool& hasIndex, std::wstring& why) {
+    bool hasType = false;
+    bool hasRgb = false;
+    bool hasTransparent = false;
+    bool hasGradientType = false;
+    bool hasDirection = false;
+    bool hasControl = false;
+    bool hasStops = false;
+    bool hasTemplate = false;
+    double transparent = 0.0;
+    std::wstring templateName;
+
+    std::function<bool(const std::vector<std::wstring>&)> ParseFields;
+    ParseFields = [&](const std::vector<std::wstring>& list) -> bool {
+        for (const std::wstring& arg : list) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring rawArg = arg;
+            Trim(rawArg);
+            if (Lower(rawArg).rfind(L"colorgroup", 0) == 0) {
+                continue;   // handled by the dedicated stop-list pass
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                why = L"addColor 的参数要写成 name: value";
+                return false;
+            }
+            if (name == L"index" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, color.index) || color.index < 0 || color.index > 65535) {
+                    why = L"addColor 的 index 要是 0 到 65535 的整数";
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"colortemplate" || name == L"color_template" ||
+                       name == L"preset") {
+                if (hasTemplate) {
+                    why = L"addColor 的 colorTemplate 只能写一个";
+                    return false;
+                }
+                templateName = UnquoteText(value);
+                if (!ApplyColorTemplate(templateName, color)) {
+                    why = L"不认识的 colorTemplate “" + templateName + L"”";
+                    return false;
+                }
+                hasTemplate = true;
+                hasType = true;
+                if (color.kind == ColorKind::Pure) {
+                    hasRgb = true;
+                    hasTransparent = true;
+                } else {
+                    hasGradientType = true;
+                    hasStops = true;
+                    if (color.kind == ColorKind::Linear) {
+                        hasDirection = true;
+                    } else {
+                        hasControl = true;
+                    }
+                }
+            } else if (name == L"override") {
+                std::wstring inner = value;
+                Trim(inner);
+                if (inner.size() < 2 || inner.front() != L'(' || inner.back() != L')') {
+                    why = L"addColor 的 override 要写成 override:(type: …, rgb: …)";
+                    return false;
+                }
+                if (!ParseFields(SplitArgs(inner.substr(1, inner.size() - 2)))) {
+                    return false;
+                }
+            } else if (name == L"type") {
+                const std::wstring mode = Lower(value);
+                if (mode == L"pure" || mode == L"solid") {
+                    color.kind = ColorKind::Pure;
+                } else if (mode == L"gradient") {
+                    color.kind = ColorKind::Linear;
+                } else {
+                    why = L"addColor 的 type 要写成 pure 或 gradient";
+                    return false;
+                }
+                hasType = true;
+            } else if (name == L"rgb" || name == L"color" || name == L"hex") {
+                if (!ParseHexRgb(value, color.r, color.g, color.b)) {
+                    why = L"纯色 rgb 要写成传统的 \"#RRGGBB\"";
+                    return false;
+                }
+                hasRgb = true;
+            } else if (name == L"transparent" || name == L"transparency") {
+                if (!ParseNumber(value, transparent) || transparent < 0.0 ||
+                    transparent > 1.0) {
+                    why = L"addColor 的 transparent 要在 0 到 1 之间（0 不透明，1 全透明）";
+                    return false;
+                }
+                color.a = AlphaFromTransparent(transparent);
+                hasTransparent = true;
+            } else if (name == L"gradienttype" || name == L"gradient_type") {
+                const std::wstring mode = Lower(value);
+                if (mode == L"linear") {
+                    color.kind = ColorKind::Linear;
+                } else if (mode == L"radial") {
+                    color.kind = ColorKind::Radial;
+                } else if (mode == L"surround" || mode == L"conic") {
+                    color.kind = ColorKind::Surround;
+                } else {
+                    why = L"gradientType 要写成 linear / radial / surround";
+                    return false;
+                }
+                hasGradientType = true;
+            } else if (name == L"direction" || name == L"angle") {
+                if (!ParseNumber(value, color.direction)) {
+                    why = L"渐变 direction 要是数字（度，0° 左→右，顺时针为正）";
+                    return false;
+                }
+                hasDirection = true;
+            } else if (name == L"controlpoint" || name == L"control_point" ||
+                       name == L"centerpoint") {
+                std::wstring p = value;
+                Trim(p);
+                if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
+                    why = L"controlPoint 要写成 (x, y)";
+                    return false;
+                }
+                std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
+                if (pair.size() != 2 || !ParseNumber(pair[0], color.controlX) ||
+                    !ParseNumber(pair[1], color.controlY)) {
+                    why = L"controlPoint 要写成 (x, y)";
+                    return false;
+                }
+                hasControl = true;
+            } else if (name == L"colorgroup" || name == L"color_group") {
+                why = L"colorGroup 要直接写在参数列表里，不写成 name: value";
+                return false;
+            } else {
+                why = L"addColor 不支持参数 “" + name + L"”";
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // `colorGroup(...)` has no `name:` prefix; pull it out before the named pass.
+    for (const std::wstring& arg : args) {
+        std::wstring a = arg;
+        Trim(a);
+        if (Lower(a).rfind(L"colorgroup", 0) == 0) {
+            if (hasStops) {
+                why = L"colorGroup 只能写一个";
+                return false;
+            }
+            if (!ParseColorStops(a, color.stops, why)) {
+                return false;
+            }
+            hasStops = true;
+        }
+    }
+    if (!ParseFields(args)) {
+        return false;
+    }
+
+    if (!hasIndex) {
+        why = L"addColor 必须指定 index";
+        return false;
+    }
+    if (!hasType && !hasTemplate) {
+        why = L"addColor 必须指定 type: pure / gradient，或 colorTemplate";
+        return false;
+    }
+    if (color.kind == ColorKind::Pure) {
+        if (!hasRgb) {
+            why = L"纯色 addColor 必须指定 rgb: \"#RRGGBB\"";
+            return false;
+        }
+        if (hasGradientType || hasDirection || hasControl || hasStops) {
+            why = L"纯色 addColor 不能写渐变字段";
+            return false;
+        }
+        if (!hasTransparent) {
+            color.a = 255;
+        }
+        color.stops.clear();
+    } else {
+        if (!hasGradientType && !hasTemplate) {
+            why = L"渐变 addColor 必须指定 gradientType";
+            return false;
+        }
+        if (color.kind == ColorKind::Linear && !hasDirection && !hasTemplate) {
+            why = L"linear 渐变必须指定 direction";
+            return false;
+        }
+        if (!hasStops) {
+            why = L"渐变 addColor 必须指定 colorGroup";
+            return false;
+        }
+        if (color.kind != ColorKind::Linear && !hasControl) {
+            color.controlX = 0.5;
+            color.controlY = 0.5;
+        }
+    }
+    return true;
+}
+
+bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
+                    ChartSyntax syntax) {
+    chart = Chart{};
+    chart.syntax = syntax;
+    error.clear();
+
+    if (text.empty()) {
+        error = L"谱面是空的";
+        return false;
+    }
+
+    // Pass 1: split into lines, drop comments and blanks.
+    std::vector<RawLine> lines;
+    size_t lineNo = 0;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find(L'\n', pos);
+        std::wstring raw = text.substr(pos, (nl == std::wstring::npos)
+                                                 ? std::wstring::npos
+                                                 : nl - pos);
+        pos = (nl == std::wstring::npos) ? text.size() + 1 : nl + 1;
+        ++lineNo;
+
+        if (!raw.empty() && raw.back() == L'\r') {
+            raw.pop_back();
+        }
+        StripComment(raw);
+        Trim(raw);
+        if (raw.empty()) {
+            continue;
+        }
+        lines.push_back(RawLine{ lineNo, raw });
+    }
+
+    // Pass 2: header directives first, so time units and coordinates are known
+    // before any call is converted.
+    struct Header {
+        bool         seen = false;
+        size_t       line = 0;
+        std::wstring value;
+    };
+    Header hTarget, hOffset, hUnits, hCoords, hBpm, hLoop, hDuration, hSyntax;
+
+    enum class ItemKind { Statement, Marker, OpenGroup, TransformMid, CloseGroup };
+    struct Item {
+        ItemKind         kind = ItemKind::Statement;
+        size_t           line = 0;
+        int              clock = 0;
+        bool             hasClock = false;   // false = inherit from the enclosing block
+        std::vector<int> windows;            // explicit <window=(…)> only, empty = inherit
+        GroupTag         tag;                // =[group:N] written on this item
+        std::wstring     text;
+        int              reference = 0;      // <reference=N>, valid only with hasReference
+        bool             hasReference = false;
+        bool             hasTransform = false;   // <transform:(A,B)>
+        CoordSystem      fromCoord{};
+        CoordSystem      toCoord{};
+        bool             hasOverlay = false;
+        double           overlay = 0.25;
+        bool             hasOffset = false;
+        double           offset = 0.5;
+        bool             hasGroup = false;
+        int              group = 0;
+    };
+
+    std::vector<Item> items;
+    for (const RawLine& line : lines) {
+        std::wstring t = line.text;
+        GroupTag tag;
+        const bool hasTag = TakeGroupSuffix(t, tag, line.number, error);
+        if (hasTag && !error.empty()) {
+            return false;
+        }
+
+        auto MakeItem = [](ItemKind kind, size_t line, ClockMark mark, GroupTag tg,
+                           std::wstring text) {
+            Item it{};
+            it.kind = kind;
+            it.line = line;
+            it.clock = mark.clock;
+            it.hasClock = mark.hasClock;
+            it.windows = mark.windows;
+            it.tag = tg;
+            it.text = std::move(text);
+            it.reference = mark.hasReference ? mark.reference : 0;
+            it.hasReference = mark.hasReference;
+            it.hasTransform = mark.hasTransform;
+            it.fromCoord = mark.fromCoord;
+            it.toCoord = mark.toCoord;
+            it.hasOverlay = mark.hasOverlay;
+            it.overlay = mark.overlay;
+            it.hasOffset = mark.hasOffset;
+            it.offset = mark.offset;
+            it.hasGroup = mark.hasGroup;
+            it.group = mark.group;
+            return it;
+        };
+
+        if (t == L"}~>{") {
+            items.push_back(MakeItem(ItemKind::TransformMid, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            continue;
+        }
+        if (IsCloseBrace(t)) {
+            items.push_back(MakeItem(ItemKind::CloseGroup, line.number, ClockMark{},
+                                     hasTag ? tag : GroupTag{}, L""));
+            continue;
+        }
+        if (t.empty()) {
+            error = AtLine(line.number, L"只有一个组标记，前面没有语句");
+            return false;
+        }
+        // A bare "{" opens a plain block, and "{ statement }" on one line is a
+        // whole block; transform(…) pairs are written either way.
+        if (t == L"{") {
+            items.push_back(MakeItem(ItemKind::OpenGroup, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            continue;
+        }
+        if (t.size() > 2 && t.front() == L'{' && t.back() == L'}') {
+            std::wstring inner = t.substr(1, t.size() - 2);
+            Trim(inner);
+            items.push_back(MakeItem(ItemKind::OpenGroup, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{}, GroupTag{},
+                                     inner));
+            items.push_back(MakeItem(ItemKind::CloseGroup, line.number, ClockMark{},
+                                     GroupTag{}, L""));
+            continue;
+        }
+        if (t.front() == L'<') {
+            size_t gt = t.find(L'>');
+            if (gt == std::wstring::npos) {
+                error = AtLine(line.number, L"“<”没有对应的“>”");
+                return false;
+            }
+            ClockMark mark;
+            if (!ParseMark(t.substr(1, gt - 1), mark, line.number, error)) {
+                return false;
+            }
+            std::wstring rest = t.substr(gt + 1);
+            Trim(rest);
+            if (rest.empty()) {
+                items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
+            } else if (rest == L"{") {
+                if (hasTag) {
+                    error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=[group:2]");
+                    return false;
+                }
+                items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark, GroupTag{}, L""));
+            } else if (IsCloseBrace(rest)) {
+                error = AtLine(line.number, L"<clock=N> 后面不要直接写“}”");
+                return false;
+            } else {
+                items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
+                items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{},
+                                         hasTag ? tag : GroupTag{}, rest));
+            }
+            continue;
+        }
+        items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{},
+                                 hasTag ? tag : GroupTag{}, t));
+    }
+
+    std::vector<Call> calls;
+
+    // Resolved scope of an open block; nested blocks inherit it as their default.
+    struct OpenBlock {
+        int              clock = 0;
+        std::vector<int> windows;
+        size_t           firstCall = 0;
+        int              reference = -1;   // -1 = absolute coordinates
+        bool             hasTransform = false;
+        CoordSystem      fromCoord{};
+        CoordSystem      toCoord{};
+        int              transform = -1;   // transform block this brace belongs to
+        int              transformSlot = 0;
+        size_t           line = 0;
+        bool             hasOverlay = false;
+        double           overlay = 0.25;
+        bool             hasOffset = false;
+        double           offset = 0.5;
+        bool             hasGroup = false;
+        int              group = 0;
+    };
+    std::vector<OpenBlock> blocks;
+    std::vector<TransformSegment> pairs;   // transform(…) { … } { … } blocks
+    int              pairIndex = -1;       // header parsed, waiting for its two braces
+    int              pairBlocks = 0;
+    int              pendingClock = 0;         // clock of the next single statement
+    bool             pendingHasClock = false;
+    std::vector<int> pendingWindows;           // explicit windows of the next statement
+    int              pendingReference = -1;    // <reference=N> of the next statement
+    bool             pendingHasReference = false;
+    bool             pendingHasTransform = false;
+    CoordSystem      pendingFrom{};
+    CoordSystem      pendingTo{};
+
+    for (size_t i = 0; i < items.size(); ++i) {
+        Item& item = items[i];
+        if (item.kind == ItemKind::Marker) {
+            pendingClock = item.clock;
+            pendingHasClock = item.hasClock;
+            pendingWindows = item.windows;
+            pendingReference = item.hasReference ? item.reference : -1;
+            pendingHasReference = item.hasReference;
+            pendingHasTransform = item.hasTransform;
+            pendingFrom = item.fromCoord;
+            pendingTo = item.toCoord;
+            continue;
+        }
+        if (item.kind == ItemKind::OpenGroup) {
+            if (pairIndex >= 0 && pairBlocks >= 2) {
+                error = AtLine(item.line, L"transform 后面只能跟两个“{}”块");
+                return false;
+            }
+            if (pairIndex >= 0 && !blocks.empty() && blocks.back().transform >= 0) {
+                error = AtLine(item.line, L"transform 的“{}”里只能放一条语句，不能再开块");
+                return false;
+            }
+            // The mark may sit on the "{" line itself or on the line before it;
+            // whatever is not written is inherited from the enclosing block.
+            const int blockClock =
+                item.hasClock ? item.clock
+                              : (pendingHasClock ? pendingClock
+                                                 : (blocks.empty() ? 0 : blocks.back().clock));
+            std::vector<int> blockWindows =
+                !item.windows.empty() ? item.windows : pendingWindows;
+            if (blockWindows.empty()) {
+                blockWindows = blocks.empty() ? std::vector<int>{} : blocks.back().windows;
+            }
+            const int blockReference =
+                item.hasReference ? item.reference
+                                  : (pendingHasReference
+                                         ? pendingReference
+                                         : (blocks.empty() ? -1 : blocks.back().reference));
+            const bool blockHasTransform =
+                item.hasTransform ? true
+                                  : (pendingHasTransform ? true
+                                                         : (blocks.empty() ? false
+                                                                          : blocks.back()
+                                                                                .hasTransform));
+            const CoordSystem blockFrom =
+                item.hasTransform ? item.fromCoord
+                                  : (pendingHasTransform ? pendingFrom
+                                                         : (blocks.empty() ? CoordSystem{}
+                                                                          : blocks.back().fromCoord));
+            const CoordSystem blockTo =
+                item.hasTransform ? item.toCoord
+                                  : (pendingHasTransform ? pendingTo
+                                                         : (blocks.empty() ? CoordSystem{}
+                                                                          : blocks.back().toCoord));
+            pendingHasClock = false;
+            pendingWindows.clear();
+            pendingHasReference = false;
+            pendingHasTransform = false;
+            OpenBlock nb{ blockClock, blockWindows, calls.size(), blockReference,
+                          blockHasTransform, blockFrom, blockTo };
+            nb.line = item.line;
+            nb.hasOverlay = item.hasOverlay;
+            nb.overlay = item.overlay;
+            nb.hasOffset = item.hasOffset;
+            nb.offset = item.offset;
+            nb.hasGroup = item.hasGroup;
+            nb.group = item.group;
+            if (pairIndex >= 0 && blocks.empty()) {
+                nb.transform = pairIndex;
+                nb.transformSlot = pairBlocks;
+
+                ++pairBlocks;
+            }
+            blocks.push_back(nb);
+            continue;
+        }
+        if (item.kind == ItemKind::TransformMid) {
+            if (blocks.empty()) {
+                error = AtLine(item.line, L"“}~>{”前面没有打开的 transform 块");
+                return false;
+            }
+            OpenBlock closed = blocks.back();
+            if (!closed.hasTransform || closed.transform >= 0) {
+                error = AtLine(item.line,
+                               L"“}~>{”只能接在以 <… transform=(A,B) …>{ 开头的块后面");
+                return false;
+            }
+            if (calls.size() - closed.firstCall != 1) {
+                error = AtLine(item.line, L"transform 的每个“{}”块里要有且只有一条语句");
+                return false;
+            }
+            Call& first = calls[closed.firstCall];
+            if (first.group != 0) {
+                error = AtLine(first.line,
+                               L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
+                return false;
+            }
+
+            TransformSegment tr{};
+            tr.line = closed.line;
+            tr.clock = closed.clock;
+            tr.windows = closed.windows.empty() ? std::vector<int>{ 0 } : closed.windows;
+            tr.overlay = closed.hasOverlay ? closed.overlay : 0.25;
+            tr.offset = closed.hasOffset ? closed.offset : 0.5;
+            tr.group = closed.hasGroup ? closed.group : 0;
+            tr.coordA = closed.fromCoord;
+            tr.coordB = closed.toCoord;
+            const int index = static_cast<int>(pairs.size());
+            pairs.push_back(tr);
+            first.transform = index;
+            first.transformSlot = 0;
+            first.hasTransform = true;
+            first.fromCoord = tr.coordA;
+            first.toCoord = tr.coordA;
+
+            blocks.pop_back();
+            OpenBlock second{};
+            second.clock = closed.clock;
+            second.windows = closed.windows;
+            second.firstCall = calls.size();
+            second.reference = closed.reference;
+            second.hasTransform = true;
+            second.fromCoord = tr.coordB;
+            second.toCoord = tr.coordB;
+            second.transform = index;
+            second.transformSlot = 1;
+            second.line = item.line;
+            pairIndex = index;
+            pairBlocks = 2;   // A is closed; the block being opened is B
+            blocks.push_back(second);
+            continue;
+        }
+        if (item.kind == ItemKind::CloseGroup) {
+            if (blocks.empty()) {
+                error = AtLine(item.line, L"多了一个“}”，前面没有开块的语句");
+                return false;
+            }
+            if (blocks.back().transform >= 0) {
+                const size_t n = calls.size() - blocks.back().firstCall;
+                if (n != 1) {
+                    error = AtLine(item.line, L"transform 的每个“{}”块里要有且只有一条语句");
+                    return false;
+                }
+                if (calls[blocks.back().firstCall].group != 0) {
+                    error = AtLine(calls[blocks.back().firstCall].line,
+                                   L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
+                    return false;
+                }
+                if (pairBlocks >= 2) {
+                    pairIndex = -1;
+                }
+            }
+            if (item.tag.number != 0) {
+                // Tag the whole block: every statement inside joins that group
+                // unless it was tagged on its own line.
+                for (size_t k = blocks.back().firstCall; k < calls.size(); ++k) {
+                    if (calls[k].tag.number == 0) {
+                        calls[k].tag = item.tag;
+                        calls[k].group = item.tag.number;
+                    }
+                }
+            }
+            blocks.pop_back();
+            continue;
+        }
+
+        int clockNumber =
+            pendingHasClock ? pendingClock : (blocks.empty() ? 0 : blocks.back().clock);
+        std::vector<int> callWindows = pendingWindows;
+        if (callWindows.empty()) {
+            callWindows = blocks.empty() ? std::vector<int>{} : blocks.back().windows;
+        }
+        int callReference =
+            pendingHasReference ? pendingReference
+                                : (blocks.empty() ? -1 : blocks.back().reference);
+        bool callHasTransform =
+            pendingHasTransform ? true
+                                : (blocks.empty() ? false : blocks.back().hasTransform);
+        CoordSystem callFrom =
+            pendingHasTransform ? pendingFrom
+                                : (blocks.empty() ? CoordSystem{} : blocks.back().fromCoord);
+        CoordSystem callTo =
+            pendingHasTransform ? pendingTo
+                                : (blocks.empty() ? CoordSystem{} : blocks.back().toCoord);
+        pendingHasClock = false;
+        pendingWindows.clear();
+        pendingHasReference = false;
+        pendingHasTransform = false;
+
+        std::wstring statement = item.text;
+        const size_t firstLine = item.line;
+
+        // A call may continue on the following lines until its parenthesis closes.
+        while (ParenDepth(statement) > 0) {
+            ++i;
+            if (i >= items.size()) {
+                error = AtLine(firstLine, L"括号没有闭合的“)”");
+                return false;
+            }
+            if (items[i].kind != ItemKind::Statement) {
+                error = AtLine(firstLine, L"括号没有闭合的“)”");
+                return false;
+            }
+            statement += L" ";
+            statement += items[i].text;
+        }
+
+        std::size_t open = statement.find(L'(');
+        if (open == std::wstring::npos) {
+            if (clockNumber != 0 || !callWindows.empty()) {
+                error = AtLine(firstLine, L"指令（Key:Value）只能写在顶层，不能挂在 <clock=N> 上");
+                return false;
+            }
+            size_t colon = statement.find(L':');
+            if (colon == std::wstring::npos) {
+                error = AtLine(firstLine,
+                               L"无法识别，指令要写成 Key:Value，动作要写成 movePosition(...)");
+                return false;
+            }
+            std::wstring key = Lower(statement.substr(0, colon));
+            Trim(key);
+            std::wstring value = statement.substr(colon + 1);
+            Trim(value);
+
+            Header* dest = nullptr;
+            if (key == L"target" || key == L"title" || key == L"window") {
+                dest = &hTarget;
+            } else if (key == L"audiooffset" || key == L"offset" || key == L"delay") {
+                dest = &hOffset;
+            } else if (key == L"units" || key == L"unit") {
+                dest = &hUnits;
+            } else if (key == L"coordunits" || key == L"coords" || key == L"coord" ||
+                       key == L"coordinateunits") {
+                dest = &hCoords;
+            } else if (key == L"bpm") {
+                dest = &hBpm;
+            } else if (key == L"loop") {
+                dest = &hLoop;
+            } else if (key == L"duration" || key == L"length") {
+                dest = &hDuration;
+            } else if (key == L"syntax" || key == L"objectssyntax" || key == L"objectsyntax") {
+                dest = &hSyntax;
+            } else {
+                error = AtLine(firstLine, L"不认识的指令 “" + key + L"”");
+                return false;
+            }
+            dest->seen = true;
+            dest->line = firstLine;
+            dest->value = value;
+            continue;
+        }
+
+        std::wstring rawName = statement.substr(0, open);
+        Trim(rawName);
+        if (rawName.empty()) {
+            error = AtLine(firstLine, L"“(...)” 前面缺少函数名");
+            return false;
+        }
+        // The argument list ends at the parenthesis that closes the call; text
+        // after it is a trailing <…> mark, never part of the last argument.
+        size_t close = open;
+        int depth = 0;
+        bool inQuote = false;
+        for (; close < statement.size(); ++close) {
+            const wchar_t ch = statement[close];
+            if (ch == L'"') {
+                inQuote = !inQuote;
+            } else if (!inQuote && ch == L'(') {
+                ++depth;
+            } else if (!inQuote && ch == L')') {
+                --depth;
+                if (depth == 0) {
+                    break;
+                }
+            }
+        }
+        if (close >= statement.size()) {
+            error = AtLine(firstLine, L"括号没有闭合的“)”");
+            return false;
+        }
+        std::wstring args = statement.substr(open + 1, close - open - 1);
+
+        // Scope may be overridden by a trailing <...> written after the call:
+        //   movePosition(...)<transform:(screen, (window,1))>
+        std::wstring tail = statement.substr(close + 1);
+        Trim(tail);
+        if (!tail.empty()) {
+            if (tail.size() < 3 || tail.front() != L'<' || tail.back() != L'>') {
+                error = AtLine(firstLine, L"语句后面只能再跟一个 <…> 标记，多了“" + tail + L"”");
+                return false;
+            }
+            ClockMark mark;
+            if (!ParseMark(tail.substr(1, tail.size() - 2), mark, firstLine, error)) {
+                return false;
+            }
+            if (mark.hasClock) {
+                clockNumber = mark.clock;
+            }
+            if (!mark.windows.empty()) {
+                callWindows = mark.windows;
+            }
+            if (mark.hasReference) {
+                callReference = mark.reference;
+            }
+            if (mark.hasTransform) {
+                callHasTransform = true;
+                callFrom = mark.fromCoord;
+                callTo = mark.toCoord;
+            }
+        }
+        // transform(overlay: …, offset: …, group: N) is a header for the two
+        // "{}" blocks that follow; it is not a call of its own.
+        if (Lower(rawName) == L"transform" || Lower(rawName) == L"transition") {
+            if (pairIndex >= 0) {
+                error = AtLine(firstLine, L"上一个 transform 还没有写完它的两个“{}”块");
+                return false;
+            }
+
+            TransformSegment tr{};
+            tr.line = firstLine;
+            tr.clock = clockNumber;
+            size_t positional = 0;
+            for (const std::wstring& arg : SplitArgs(args)) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!ParseNumber(arg, n) || positional > 1) {
+                        error = AtLine(firstLine,
+                                       L"transform 的参数要写成 overlay: 0..1, offset: 0..1, group: N");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        tr.overlay = n;
+                    } else {
+                        tr.offset = n;
+                    }
+                    ++positional;
+                    continue;
+                }
+                if (name == L"overlay" || name == L"blend") {
+                    if (!ParseNumber(value, tr.overlay)) {
+                        error = AtLine(firstLine, L"overlay 要是 0 到 1 之间的数字");
+                        return false;
+                    }
+                } else if (name == L"offset" || name == L"at" || name == L"pos") {
+                    if (!ParseNumber(value, tr.offset)) {
+                        error = AtLine(firstLine, L"offset 要是 0 到 1 之间的数字");
+                        return false;
+                    }
+                } else if (name == L"group" || name == L"g") {
+                    if (!ParseInteger(value, tr.group) || tr.group < 1 || tr.group > 64) {
+                        error = AtLine(firstLine, L"transform 的 group 要是 1 到 64 的整数");
+                        return false;
+                    }
+                } else {
+                    error = AtLine(firstLine, L"transform 不支持参数 “" + name + L"”");
+                    return false;
+                }
+            }
+            if (tr.overlay < 0.0 || tr.overlay > 1.0) {
+                error = AtLine(firstLine, L"overlay 要是 0 到 1 之间的数字");
+                return false;
+            }
+            if (tr.offset < 0.0 || tr.offset > 1.0) {
+                error = AtLine(firstLine, L"offset 要是 0 到 1 之间的数字");
+                return false;
+            }
+            if (callWindows.empty()) {
+                tr.windows = blocks.empty() ? std::vector<int>{} : blocks.back().windows;
+            } else {
+                tr.windows = callWindows;
+            }
+            pairs.push_back(std::move(tr));
+            pairIndex = static_cast<int>(pairs.size()) - 1;
+            pairBlocks = 0;
+                        continue;
+        }
+
+        Call nc{ firstLine, clockNumber, item.tag.number, item.tag, callWindows,
+                 rawName, args, callReference, callHasTransform, callFrom, callTo };
+        if (!blocks.empty() && blocks.back().transform >= 0) {
+            nc.transform = blocks.back().transform;
+            nc.transformSlot = blocks.back().transformSlot;
+
+            if (nc.group != 0) {
+                error = AtLine(firstLine,
+                               L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
+                return false;
+            }
+        }
+        calls.push_back(std::move(nc));
+    }
+
+    if (!blocks.empty()) {
+        error = L"<clock=N>{ 的块没有闭合的“}”";
+        return false;
+    }
+    if (pairIndex >= 0) {
+        error = AtLine(pairs[static_cast<size_t>(pairIndex)].line,
+                       L"transform 后面要跟两个“{}”块，每个块里一条轨迹");
+        return false;
+    }
+
+    // Operation groups: every number mentioned, in the order the file mentions it.
+    for (const Call& call : calls) {
+        if (call.group != 0) {
+            Group* existing = nullptr;
+            for (Group& g : chart.groups) {
+                if (g.number == call.group) {
+                    existing = &g;
+                    break;
+                }
+            }
+            if (!existing) {
+                Group g{};
+                g.number = call.group;
+                g.line = call.line;
+                if (call.tag.hasRange) {
+                    g.hasRange = true;
+                    g.startRaw = call.tag.start;
+                    g.endRaw = call.tag.end;
+                    g.startUnit = call.tag.startUnit;
+                    g.endUnit = call.tag.endUnit;
+                }
+                chart.groups.push_back(g);
+            } else if (call.tag.hasRange) {
+                if (existing->hasRange &&
+                    (existing->startRaw != call.tag.start || existing->endRaw != call.tag.end ||
+                     existing->startUnit != call.tag.startUnit ||
+                     existing->endUnit != call.tag.endUnit)) {
+                    error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
+                                               L" 的时间区间和前面写的不一样（前一次在第 " +
+                                               std::to_wstring(existing->line) + L" 行）");
+                    return false;
+                }
+                existing->hasRange = true;
+                existing->startRaw = call.tag.start;
+                existing->endRaw = call.tag.end;
+                existing->startUnit = call.tag.startUnit;
+                existing->endUnit = call.tag.endUnit;
+            }
+        }
+    }
+
+    // transform blocks can name a group of their own, with no range: their
+    // members give it one.
+    for (const TransformSegment& tr : pairs) {
+        if (tr.group == 0) {
+            continue;
+        }
+        bool found = false;
+        for (const Group& g : chart.groups) {
+            if (g.number == tr.group) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            Group g{};
+            g.number = tr.group;
+            g.line = tr.line;
+            chart.groups.push_back(g);
+        }
+    }
+
+    // Headers.
+    if (hTarget.seen) {
+        chart.targetTitle = hTarget.value;
+    }
+    if (hUnits.seen) {
+        if (!ParseUnits(hUnits.value, chart.units)) {
+            error = AtLine(hUnits.line, L"Units 只能是 ms / beat");
+            return false;
+        }
+    }
+    if (hCoords.seen) {
+        if (!ParseCoordUnits(hCoords.value, chart.coords)) {
+            error = AtLine(hCoords.line, L"CoordUnits 只能是 px / percent");
+            return false;
+        }
+    }
+    if (hBpm.seen) {
+        double v = 0.0;
+        if (!ParseNumber(hBpm.value, v) || v <= 0.0 || v > 1000.0) {
+            error = AtLine(hBpm.line, L"BPM 需要 0 到 1000 之间的正数");
+            return false;
+        }
+        chart.bpm = v;
+    }
+    if (hLoop.seen) {
+        if (!ParseBool(hLoop.value, chart.loop)) {
+            error = AtLine(hLoop.line, L"Loop 只能是 0 或 1");
+            return false;
+        }
+    }
+
+    if (chart.units == ChartUnits::Beats && chart.bpm <= 0.0) {
+        error = L"Units 是 beat 时必须同时给出 BPM:xxx";
+        return false;
+    }
+
+    const double timeScale = (chart.units == ChartUnits::Beats)
+                                 ? kMsPerMinute / chart.bpm
+                                 : 1.0;
+
+    auto TimeValue = [&](const std::wstring& text, double& out) -> bool {
+        NumberLiteral lit;
+        if (!ParseLiteral(text, lit)) {
+            return false;
+        }
+        const wchar_t* why = nullptr;
+        return LiteralToChartTime(lit, timeScale, chart.bpm, out, why);
+    };
+    // AudioOffset is historically milliseconds regardless of Units; its inline
+    // suffix is resolved against a 1.0 scale, so a bare `1000` still means 1 s.
+    auto MillisecondsValue = [&](const std::wstring& text, double& out) -> bool {
+        NumberLiteral lit;
+        if (!ParseLiteral(text, lit)) {
+            return false;
+        }
+        const wchar_t* why = nullptr;
+        return LiteralToChartTime(lit, 1.0, chart.bpm, out, why);
+    };
+
+    if (hOffset.seen) {
+        double v = 0.0;
+        if (!MillisecondsValue(hOffset.value, v) || v < 0.0 || v > 600000.0) {
+            error = AtLine(hOffset.line, L"AudioOffset 需要 0 到 600000 之间的毫秒数");
+            return false;
+        }
+        chart.audioOffsetMs = v;
+    }
+
+    if (hSyntax.seen) {
+        const std::wstring mode = Lower(hSyntax.value);
+        if (mode == L"legacy" || mode == L"old" || mode == L"flat") {
+            chart.syntax = ChartSyntax::Legacy;
+        } else if (mode == L"grouped" || mode == L"new" || mode == L"six") {
+            chart.syntax = ChartSyntax::Grouped;
+        } else {
+            error = AtLine(hSyntax.line, L"Syntax 要写成 legacy（旧写法）或 grouped（六组写法）");
+            return false;
+        }
+    }
+
+    // Duration is written in the chart's own unit, so beat charts scale it too.
+    double declaredDuration = -1.0;
+    if (hDuration.seen) {
+        double v = 0.0;
+        if (!TimeValue(hDuration.value, v) || v < 0.0) {
+            error = AtLine(hDuration.line, L"Duration 需要非负数字，可带 ms / s / m / bt 单位");
+            return false;
+        }
+        declaredDuration = v * timeScale;
+    }
+
+    // Group ranges were collected as written; now that the unit is known, put
+    // them on the master timeline.
+    for (Group& g : chart.groups) {
+        if (!g.hasRange) {
+            continue;
+        }
+        double start = 0.0;
+        double end = 0.0;
+        const wchar_t* why = nullptr;
+        NumberLiteral a;
+        NumberLiteral b;
+        a.value = g.startRaw;
+        a.unit = g.startUnit;
+        b.value = g.endRaw;
+        b.unit = g.endUnit;
+        if (!LiteralToChartTime(a, timeScale, chart.bpm, start, why) ||
+            !LiteralToChartTime(b, timeScale, chart.bpm, end, why)) {
+            error = AtLine(g.line, std::wstring(L"操作组的时间区间无效：") +
+                                          (why ? why : L"时间单位不对"));
+            return false;
+        }
+        g.startMs = start * timeScale;
+        g.endMs = end * timeScale;
+        if (g.endMs <= g.startMs) {
+            error = AtLine(g.line, L"组的结束时间必须大于开始时间");
+            return false;
+        }
+    }
+    RECT vs = VirtualScreenBounds();
+    const double vw = static_cast<double>(vs.right - vs.left);
+    const double vh = static_cast<double>(vs.bottom - vs.top);
+    const bool chartPercent = (chart.coords == CoordUnits::Percent);
+
+    auto CoordValue = [&](const std::wstring& text, bool xAxis, double& out) -> bool {
+        NumberLiteral lit;
+        if (!ParseLiteral(text, lit)) {
+            return false;
+        }
+        const wchar_t* why = nullptr;
+        return LiteralToChartCoord(lit, xAxis, chart.coords == CoordUnits::Percent,
+                                   vw, vh, out, why);
+    };
+    auto CoordLiteral = [&](const NumberLiteral& lit, bool xAxis, double& out) -> bool {
+        const wchar_t* why = nullptr;
+        if (lit.unit == InlineUnit::Chart) {
+            out = lit.value;
+            return true;
+        }
+        return LiteralToChartCoord(lit, xAxis, chart.coords == CoordUnits::Percent,
+                                   vw, vh, out, why);
+    };
+    auto ViewLiteral = [&](const NumberLiteral& lit, bool defaultPercent, double& out,
+                           bool& percent) -> bool {
+        if (lit.unit == InlineUnit::Chart) {
+            out = lit.value;
+            percent = defaultPercent;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Pixels) {
+            if (defaultPercent) {
+                return false;   // cannot switch a view object's field from pt to px
+            }
+            out = lit.value;
+            percent = false;
+            return true;
+        }
+        if (lit.unit == InlineUnit::Percent) {
+            if (!defaultPercent) {
+                return false;   // cannot switch a view object's field from px to pt
+            }
+            out = lit.value;
+            percent = true;
+            return true;
+        }
+        return false;
+    };
+
+
+    auto toX = [&](double v) -> double {
+        return (chart.coords == CoordUnits::Percent) ? static_cast<double>(vs.left) + v * vw : v;
+    };
+    auto toY = [&](double v) -> double {
+        return (chart.coords == CoordUnits::Percent) ? static_cast<double>(vs.top) + v * vh : v;
+    };
+    auto toW = [&](double v) -> int {
+        return static_cast<int>(std::llround((chart.coords == CoordUnits::Percent) ? v * vw : v));
+    };
+    auto toH = [&](double v) -> int {
+        return static_cast<int>(std::llround((chart.coords == CoordUnits::Percent) ? v * vh : v));
+    };
+
+    // The master clock always exists; it is clock number 0.
+    Clock master{};
+    master.number = 0;
+    master.startMs = 0.0;
+    master.bpm = chart.bpm;
+    chart.clocks.push_back(master);
+
+    // addWindow: declares the windows the chart may drive later. Only the
+    // declaration is stored for now (index, initial geometry, layer).
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addwindow" && fn != L"add_window" && fn != L"window") {
+            continue;
+        }
+        if (call.clockNumber != 0 || !call.windows.empty()) {
+            error = AtLine(call.line, L"addWindow 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
+            return false;
+        }
+        if (call.group != 0) {
+            error = AtLine(call.line, L"组标记只能加在动作上，addWindow 不能打组");
+            return false;
+        }
+
+        ChartWindow win{};
+        win.line = call.line;
+        bool hasIndex = false;
+        bool hasX = false;
+        bool hasY = false;
+        bool hasWidth = false;
+        bool hasHeight = false;
+        bool hasLayer = false;
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addWindow 的参数要写成 name: value，例如 "
+                                              L"addWindow(index: 1, x: 0, y: 0, width: 400, "
+                                              L"height: 300, layer: 1.0)");
+                return false;
+            }
+            if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, win.index) || win.index < 0 || win.index > 255) {
+                    error = AtLine(call.line,
+                                   L"addWindow 的 index 要是 0 到 255 的整数（0 是默认窗口）");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"x" || name == L"left") {
+                double v = 0.0;
+                if (!CoordValue(value, true, v)) {
+                    error = AtLine(call.line, L"addWindow 的 x 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                win.x = static_cast<LONG>(std::llround(toX(v)));
+                hasX = true;
+            } else if (name == L"y" || name == L"top") {
+                double v = 0.0;
+                if (!CoordValue(value, false, v)) {
+                    error = AtLine(call.line, L"addWindow 的 y 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                win.y = static_cast<LONG>(std::llround(toY(v)));
+                hasY = true;
+            } else if (name == L"width" || name == L"w") {
+                double v = 0.0;
+                if (!CoordValue(value, true, v)) {
+                    error = AtLine(call.line, L"addWindow 的 width 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                win.width = toW(v);
+                hasWidth = true;
+            } else if (name == L"height" || name == L"h") {
+                double v = 0.0;
+                if (!CoordValue(value, false, v)) {
+                    error = AtLine(call.line, L"addWindow 的 height 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                win.height = toH(v);
+                hasHeight = true;
+            } else if (name == L"layer" || name == L"z" || name == L"depth") {
+                if (!ParseNumber(value, win.layer)) {
+                    error = AtLine(call.line, L"addWindow 的 layer 不是数字");
+                    return false;
+                }
+                if (std::fabs(win.layer) > 100000.0) {
+                    error = AtLine(call.line, L"addWindow 的 layer 超出允许范围（-100000 ~ 100000）");
+                    return false;
+                }
+                hasLayer = true;
+            } else if (name == L"anchor" || name == L"origin" || name == L"pivot") {
+                if (!ParseAnchor(value, win.anchorX, win.anchorY)) {
+                    error = AtLine(call.line,
+                                   L"addWindow 的 anchor 要写成 center / top-left / top / "
+                                   L"bottom / left / right，或 (x, y)（0~1 的比例）");
+                    return false;
+                }
+            } else if (name == L"target" || name == L"title" || name == L"handle" || name == L"hwnd") {
+                error = AtLine(call.line,
+                               L"addWindow 目前只接受 index / x / y / width / height / layer / anchor");
+                return false;
+            } else {
+                error = AtLine(call.line, L"addWindow 不支持参数 “" + name + L"”");
+                return false;
+            }
+        }
+
+        if (!hasIndex) {
+            error = AtLine(call.line, L"addWindow 必须指定 index（1 到 255）");
+            return false;
+        }
+        if (!hasX || !hasY) {
+            error = AtLine(call.line, L"addWindow 必须指定初始位置 x 和 y");
+            return false;
+        }
+        if (!hasWidth || !hasHeight) {
+            error = AtLine(call.line, L"addWindow 必须指定初始尺寸 width 和 height");
+            return false;
+        }
+        if (!hasLayer) {
+            error = AtLine(call.line, L"addWindow 必须指定 layer（图层，相当于 z 轴，越大越靠上）");
+            return false;
+        }
+        if (win.width <= 0.0 || win.height <= 0.0 ||
+            win.width > 20000.0 || win.height > 20000.0) {
+            error = AtLine(call.line, L"addWindow 的宽高需要大于 0 且不超过 20000");
+            return false;
+        }
+        if (std::fabs(static_cast<double>(win.x)) > 100000.0 ||
+            std::fabs(static_cast<double>(win.y)) > 100000.0) {
+            error = AtLine(call.line, L"addWindow 的坐标超出允许范围");
+            return false;
+        }
+        if (const ChartWindow* existing = chart.FindWindow(win.index)) {
+            error = AtLine(call.line, L"addWindow 的 index " + std::to_wstring(win.index) +
+                                          L" 和第 " + std::to_wstring(existing->line) +
+                                          L" 行重复了");
+            return false;
+        }
+        chart.windows.push_back(win);
+    }
+
+    // addColor / addShape: reusable style resources, declared before the objects
+    // that refer to them. Keeping them as tables (instead of inline values) is
+    // what lets one colour or corner style be shared, and leaves room for
+    // gradients / extra shape parameters later.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addcolor" && fn != L"add_color" && fn != L"color") {
+            if (fn != L"addshape" && fn != L"add_shape" && fn != L"shape") {
+                continue;
+            }
+        }
+        if (fn == L"addcolor" || fn == L"add_color" || fn == L"color") {
+            if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
+                error = AtLine(call.line, L"addColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+                return false;
+            }
+            if (call.reference >= 0 || call.hasTransform) {
+                error = AtLine(call.line, L"addColor 是声明，不接受 <reference> / <transform>");
+                return false;
+            }
+            ChartColor color;
+            color.line = call.line;
+            if (chart.syntax == ChartSyntax::Grouped) {
+                bool hasIndex = false;
+                std::wstring why;
+                if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
+                    error = AtLine(call.line, L"addColor：" + why);
+                    return false;
+                }
+                if (const ChartColor* existing = chart.FindColor(color.index)) {
+                    error = AtLine(call.line, L"addColor 的 index " +
+                                                  std::to_wstring(color.index) +
+                                                  L" 和第 " + std::to_wstring(existing->line) +
+                                                  L" 行重复了");
+                    return false;
+                }
+                chart.colors.push_back(std::move(color));
+                continue;
+            }
+            bool hasIndex = false;
+            bool hasValue = false;
+            bool hasRgb = false;
+            bool hasComponents = false;
+            int componentMask = 0;
+            bool hasAlpha = false;
+            int rr = 255;
+            int gg = 255;
+            int bb = 255;
+            double alpha = 255.0;
+
+            auto Byte = [&](const std::wstring& text, int& out) -> bool {
+                int v = 0;
+                if (!ParseInteger(text, v) || v < 0 || v > 255) {
+                    return false;
+                }
+                out = v;
+                return true;
+            };
+            auto Triple = [&](const std::wstring& text, int& r, int& g, int& b,
+                              double* a) -> bool {
+                std::wstring t = text;
+                Trim(t);
+                if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
+                    return false;
+                }
+                std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
+                if (parts.size() != 3 && parts.size() != 4) {
+                    return false;
+                }
+                if (!Byte(parts[0], r) || !Byte(parts[1], g) || !Byte(parts[2], b)) {
+                    return false;
+                }
+                if (a != nullptr && parts.size() == 4) {
+                    if (!ParseNumber(parts[3], *a)) {
+                        return false;
+                    }
+                    *a = (*a <= 1.0) ? (*a * 255.0) : *a;
+                    if (*a < 0.0 || *a > 255.0) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            for (const std::wstring& arg : SplitArgs(call.args)) {
+                if (arg.empty()) {
+                    continue;
+                }
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    error = AtLine(call.line, L"addColor 的参数要写成 name: value，例如 "
+                                                  L"addColor(index: 0, value: \"#1E90FF\")");
+                    return false;
+                }
+                if (name == L"index" || name == L"id" || name == L"n") {
+                    if (!ParseInteger(value, color.index) || color.index < 0 || color.index > 65535) {
+                        error = AtLine(call.line, L"addColor 的 index 要是 0 到 65535 的整数");
+                        return false;
+                    }
+                    hasIndex = true;
+                } else if (name == L"value" || name == L"hex" || name == L"color" ||
+                           name == L"fill") {
+                    if (hasValue) {
+                        error = AtLine(call.line, L"addColor 的 value / hex 只能写一个");
+                        return false;
+                    }
+                    if (!ParseColorText(value, color.r, color.g, color.b, color.a)) {
+                        error = AtLine(call.line,
+                                       L"addColor 的颜色要写成 \"#RRGGBB\" / \"#AARRGGBB\"、"
+                                       L"rgb(r,g,b)、rgba(r,g,b,a) 或常见颜色名");
+                        return false;
+                    }
+                    hasValue = true;
+                } else if (name == L"rgb" || name == L"rgba") {
+                    if (hasRgb) {
+                        error = AtLine(call.line, L"addColor 的 rgb / rgba 只能写一个");
+                        return false;
+                    }
+                    double a = 255.0;
+                    if (!Triple(value, rr, gg, bb, &a)) {
+                        error = AtLine(call.line, L"addColor 的 rgb 要写成 (r, g, b)，rgba 要写成 (r, g, b, a)");
+                        return false;
+                    }
+                    if (!hasAlpha && name == L"rgba") {
+                        alpha = a;
+                    }
+                    hasRgb = true;
+                } else if (name == L"r" || name == L"red") {
+                    if (!Byte(value, rr)) {
+                        error = AtLine(call.line, L"addColor 的 r 要是 0 到 255 的整数");
+                        return false;
+                    }
+                    hasComponents = true;
+                    componentMask |= 1;
+                } else if (name == L"g" || name == L"green") {
+                    if (!Byte(value, gg)) {
+                        error = AtLine(call.line, L"addColor 的 g 要是 0 到 255 的整数");
+                        return false;
+                    }
+                    hasComponents = true;
+                    componentMask |= 2;
+                } else if (name == L"b" || name == L"blue") {
+                    if (!Byte(value, bb)) {
+                        error = AtLine(call.line, L"addColor 的 b 要是 0 到 255 的整数");
+                        return false;
+                    }
+                    hasComponents = true;
+                    componentMask |= 4;
+                } else if (name == L"alpha" || name == L"a" || name == L"opacity") {
+                    double v = 0.0;
+                    if (!ParseNumber(value, v) || v < 0.0 || v > 1.0) {
+                        error = AtLine(call.line, L"addColor 的 alpha 要是 0 到 1（0 全透明，1 不透明）");
+                        return false;
+                    }
+                    alpha = (name == L"opacity" || name == L"a") ? v * 255.0 : v * 255.0;
+                    hasAlpha = true;
+                } else {
+                    error = AtLine(call.line, L"addColor 不支持参数 “" + name +
+                                                  L"”（可用 index / value / rgb / rgba / "
+                                                  L"r / g / b / alpha）");
+                    return false;
+                }
+            }
+            if (!hasIndex) {
+                error = AtLine(call.line, L"addColor 必须指定 index");
+                return false;
+            }
+            if (hasValue && hasRgb) {
+                error = AtLine(call.line, L"addColor 的 value 和 rgb 只能二选一");
+                return false;
+            }
+            if (hasValue && hasComponents) {
+                error = AtLine(call.line, L"addColor 的 value 和 r/g/b 只能二选一");
+                return false;
+            }
+            if (hasRgb && hasComponents) {
+                error = AtLine(call.line, L"addColor 的 rgb 和 r/g/b 只能二选一");
+                return false;
+            }
+            if (hasComponents && componentMask != 7) {
+                error = AtLine(call.line, L"addColor 的 r、g、b 要三个一起写");
+                return false;
+            }
+            if (!hasValue && !hasRgb && !hasComponents) {
+                error = AtLine(call.line, L"addColor 必须指定颜色（value / hex、rgb / rgba 或 r/g/b）");
+                return false;
+            }
+            if (hasRgb || hasComponents) {
+                color.r = static_cast<uint8_t>(rr);
+                color.g = static_cast<uint8_t>(gg);
+                color.b = static_cast<uint8_t>(bb);
+                color.a = static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0, 255.0)));
+            } else if (hasAlpha) {
+                color.a = static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0, 255.0)));
+            }
+            if (const ChartColor* existing = chart.FindColor(color.index)) {
+                error = AtLine(call.line, L"addColor 的 index " + std::to_wstring(color.index) +
+                                              L" 和第 " + std::to_wstring(existing->line) +
+                                              L" 行重复了");
+                return false;
+            }
+            chart.colors.push_back(color);
+            continue;
+        }
+
+        if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
+            error = AtLine(call.line, L"addShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            return false;
+        }
+        if (call.reference >= 0 || call.hasTransform) {
+            error = AtLine(call.line, L"addShape 是声明，不接受 <reference> / <transform>");
+            return false;
+        }
+        ChartShape shape;
+        shape.line = call.line;
+        bool hasIndex = false;
+        bool hasType = false;
+        bool hasRadius = false;
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addShape 的参数要写成 name: value，例如 "
+                                              L"addShape(index: 0, type: round)");
+                return false;
+            }
+            if (name == L"index" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, shape.index) || shape.index < 0 || shape.index > 65535) {
+                    error = AtLine(call.line, L"addShape 的 index 要是 0 到 65535 的整数");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"type" || name == L"kind" || name == L"shape") {
+                if (!ParseShapeKind(value, shape.kind)) {
+                    error = AtLine(call.line, L"addShape 的 type 要写成 rectangle / round / rounded");
+                    return false;
+                }
+                hasType = true;
+            } else if (name == L"radius" || name == L"corner" || name == L"round") {
+                if (!ParseShapeRadius(value, chartPercent, shape.radius, shape.radiusPercent)) {
+                    error = AtLine(call.line, L"addShape 的 radius 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                if (shape.radius < 0.0) {
+                    error = AtLine(call.line, L"addShape 的 radius 不能是负数");
+                    return false;
+                }
+                hasRadius = true;
+            } else {
+                error = AtLine(call.line, L"addShape 不支持参数 “" + name +
+                                              L"”（可用 index / type / radius）");
+                return false;
+            }
+        }
+        if (!hasIndex) {
+            error = AtLine(call.line, L"addShape 必须指定 index");
+            return false;
+        }
+        if (!hasType) {
+            error = AtLine(call.line, L"addShape 必须指定 type（rectangle / round / rounded）");
+            return false;
+        }
+        if (hasRadius && shape.kind == ObjectShapeKind::Rectangle) {
+            error = AtLine(call.line, L"addShape 的 radius 只对 rounded / round 有效");
+            return false;
+        }
+        if (const ChartShape* existing = chart.FindShape(shape.index)) {
+            error = AtLine(call.line, L"addShape 的 index " + std::to_wstring(shape.index) +
+                                          L" 和第 " + std::to_wstring(existing->line) +
+                                          L" 行重复了");
+            return false;
+        }
+        chart.shapes.push_back(shape);
+    }
+
+    // addObject: a text / shape object drawn inside one chart window's client area.
+    // Only the declaration is stored for now; the player paints it on the stage.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addobject" && fn != L"add_object" && fn != L"object") {
+            continue;
+        }
+        if (call.clockNumber != 0 || !call.windows.empty()) {
+            error = AtLine(call.line, L"addObject 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
+            return false;
+        }
+        if (call.group != 0) {
+            error = AtLine(call.line, L"组标记只能加在动作上，addObject 不能打组");
+            return false;
+        }
+
+        if (chart.syntax == ChartSyntax::Grouped) {
+            ChartObject obj;
+            std::wstring groupedError;
+            if (!ParseGroupedObject(call, chart, chartPercent, vw, vh, obj, groupedError)) {
+                error = groupedError;
+                return false;
+            }
+            for (const ChartObject& prev : chart.objects) {
+                if (prev.index == obj.index) {
+                    error = AtLine(call.line, L"addObject 的 index " +
+                                                  std::to_wstring(obj.index) +
+                                                  L" 和第 " + std::to_wstring(prev.line) +
+                                                  L" 行重复了（对象编号在全谱唯一）");
+                    return false;
+                }
+            }
+            chart.objects.push_back(std::move(obj));
+            continue;
+        }
+
+        ChartObject obj{};
+        obj.line = call.line;
+        obj.xPercent = chartPercent;
+        obj.yPercent = chartPercent;
+        obj.wPercent = chartPercent;
+        obj.hPercent = chartPercent;
+        NumberLiteral litX;
+        NumberLiteral litY;
+        NumberLiteral litW;
+        NumberLiteral litH;
+        NumberLiteral litShapeW;
+        NumberLiteral litShapeH;
+        bool hasShapeWidthParam = false;
+        bool hasShapeHeightParam = false;
+        bool hasIndex = false;
+        bool hasX = false;
+        bool hasY = false;
+        bool hasWidth = false;
+        bool hasHeight = false;
+        bool hasText = false;
+        bool hasSpace = false;
+        bool spaceView = false;
+        bool hasShapeParam = false;
+        bool hasRadiusParam = false;
+
+        auto PairLiteral = [&](const std::wstring& text, NumberLiteral& a,
+                               NumberLiteral& b) -> bool {
+            std::wstring t = text;
+            Trim(t);
+            if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
+                return false;
+            }
+            std::vector<std::wstring> pair = SplitArgs(t.substr(1, t.size() - 2));
+            return pair.size() == 2 && ParseLiteral(pair[0], a) && ParseLiteral(pair[1], b);
+        };
+
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addObject 的参数要写成 name: value，例如 "
+                                              L"addObject(index: 0, x: 0.1, y: 0.1, "
+                                              L"width: 0.8, height: 0.2, text: \"标题\")");
+                return false;
+            }
+            if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, obj.index) || obj.index < 0 || obj.index > 65535) {
+                    error = AtLine(call.line, L"addObject 的 index 要是 0 到 65535 的整数");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"window" || name == L"win" || name == L"host" || name == L"w") {
+                if (!ParseInteger(value, obj.window) || obj.window < 0 || obj.window > 255) {
+                    error = AtLine(call.line, L"addObject 的 window 要是 0 到 255 的整数（0 是默认窗口）");
+                    return false;
+                }
+            } else if (name == L"x" || name == L"left") {
+                if (!ParseLiteral(value, litX)) {
+                    error = AtLine(call.line, L"addObject 的 x 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                hasX = true;
+            } else if (name == L"y" || name == L"top") {
+                if (!ParseLiteral(value, litY)) {
+                    error = AtLine(call.line, L"addObject 的 y 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                hasY = true;
+            } else if (name == L"position" || name == L"pos" || name == L"at" || name == L"xy") {
+                if (!PairLiteral(value, litX, litY)) {
+                    error = AtLine(call.line, L"addObject 的 position 要写成 (x, y)，可带 px / pt");
+                    return false;
+                }
+                hasX = true;
+                hasY = true;
+            } else if (name == L"width" || name == L"size_w") {
+                if (!ParseLiteral(value, litW)) {
+                    error = AtLine(call.line, L"addObject 的 width 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                hasWidth = true;
+            } else if (name == L"height" || name == L"h" || name == L"size_h") {
+                if (!ParseLiteral(value, litH)) {
+                    error = AtLine(call.line, L"addObject 的 height 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                hasHeight = true;
+            } else if (name == L"size" || name == L"wh") {
+                if (!PairLiteral(value, litW, litH)) {
+                    error = AtLine(call.line, L"addObject 的 size 要写成 (width, height)，可带 px / pt");
+                    return false;
+                }
+                hasWidth = true;
+                hasHeight = true;
+            } else if (name == L"text" || name == L"content" || name == L"label" || name == L"string") {
+                obj.text = value;
+                if (obj.text.size() >= 2 &&
+                    ((obj.text.front() == L'"' && obj.text.back() == L'"') ||
+                     (obj.text.front() == L'\'' && obj.text.back() == L'\''))) {
+                    obj.text = obj.text.substr(1, obj.text.size() - 2);
+                }
+                hasText = true;
+            } else if (name == L"shape" || name == L"fill") {
+                if (hasShapeParam) {
+                    error = AtLine(call.line, L"addObject 的 shape 只能写一个");
+                    return false;
+                }
+                int shapeIndex = -1;
+                if (ParseInteger(value, shapeIndex)) {
+                    if (shapeIndex < 0 || shapeIndex > 65535) {
+                        error = AtLine(call.line, L"addObject 的 shape 索引要是 0 到 65535 的整数");
+                        return false;
+                    }
+                    obj.shapeIndex = shapeIndex;
+                } else if (!ParseShapeKind(value, obj.shapeKind)) {
+                    error = AtLine(call.line, L"addObject 的 shape 要写成 addShape 的编号，"
+                                                  L"或 rectangle / round / rounded");
+                    return false;
+                }
+                hasShapeParam = true;
+            } else if (name == L"radius" || name == L"corner") {
+                if (!ParseShapeRadius(value, chartPercent, obj.shapeRadius,
+                                      obj.shapeRadiusPercent)) {
+                    error = AtLine(call.line, L"addObject 的 radius 不是数字，或单位不对（可用 px / pt）");
+                    return false;
+                }
+                if (obj.shapeRadius < 0.0) {
+                    error = AtLine(call.line, L"addObject 的 radius 不能是负数");
+                    return false;
+                }
+                obj.hasShapeRadius = true;
+                hasRadiusParam = true;
+            } else if (name == L"color" || name == L"colour") {
+                if (!ParseInteger(value, obj.colorIndex) || obj.colorIndex < 0 ||
+                    obj.colorIndex > 65535) {
+                    error = AtLine(call.line, L"addObject 的 color 要是 addColor 的编号（0 到 65535）");
+                    return false;
+                }
+            } else if (name == L"textcolor" || name == L"text_color" || name == L"labelcolor" ||
+                       name == L"label_color" || name == L"fontcolor") {
+                if (!ParseInteger(value, obj.textColorIndex) || obj.textColorIndex < 0 ||
+                    obj.textColorIndex > 65535) {
+                    error = AtLine(call.line, L"addObject 的 textColor 要是 addColor 的编号（0 到 65535）");
+                    return false;
+                }
+            } else if (name == L"transparent" || name == L"transparency" || name == L"opacity") {
+                double v = 0.0;
+                if (!ParseNumber(value, v) || v < 0.0 || v > 1.0) {
+                    error = AtLine(call.line, L"addObject 的 transparent 要是 0 到 1（0 不透明，1 全透明）");
+                    return false;
+                }
+                obj.transparent = (name == L"opacity") ? (1.0 - v) : v;
+            } else if (name == L"degree" || name == L"angle" || name == L"rotate" ||
+                       name == L"rotation") {
+                if (!ParseNumber(value, obj.degree)) {
+                    error = AtLine(call.line, L"addObject 的 degree 不是数字（单位是度，顺时针为正）");
+                    return false;
+                }
+                if (std::fabs(obj.degree) > 100000.0) {
+                    error = AtLine(call.line, L"addObject 的 degree 超出允许范围");
+                    return false;
+                }
+            } else if (name == L"scale" || name == L"zoom") {
+                if (!ParseNumber(value, obj.scale) || obj.scale < 0.0 || obj.scale > 1000.0) {
+                    error = AtLine(call.line, L"addObject 的 scale 要是 0 到 1000 的数");
+                    return false;
+                }
+            } else if (name == L"shapewidth" || name == L"shape_width" ||
+                       name == L"shapew" || name == L"shape_w") {
+                if (!ParseLiteral(value, litShapeW)) {
+                    error = AtLine(call.line, L"addObject 的 shapeWidth 不是数字，或单位不对");
+                    return false;
+                }
+                hasShapeWidthParam = true;
+            } else if (name == L"shapeheight" || name == L"shape_height" ||
+                       name == L"shapeh" || name == L"shape_h") {
+                if (!ParseLiteral(value, litShapeH)) {
+                    error = AtLine(call.line, L"addObject 的 shapeHeight 不是数字，或单位不对");
+                    return false;
+                }
+                hasShapeHeightParam = true;
+            } else if (name == L"space" || name == L"frame" || name == L"coord") {
+                const std::wstring mode = Lower(value);
+                if (mode == L"screen" || mode == L"abs" || mode == L"absolute" ||
+                    mode == L"world") {
+                    hasSpace = true;
+                    spaceView = false;
+                } else if (mode == L"view" || mode == L"client" || mode == L"showing") {
+                    hasSpace = true;
+                    spaceView = true;
+                } else {
+                    error = AtLine(call.line,
+                                   L"addObject 的 space 要写成 screen（屏幕绝对坐标）或 view（显示窗口客户区）");
+                    return false;
+                }
+            } else {
+                error = AtLine(call.line, L"addObject 不支持参数 “" + name +
+                                              L"”（可用 index / window / x / y / position / "
+                                              L"width / height / size / text / space / shape / "
+                                              L"color / textColor / transparent / degree / radius）");
+                return false;
+            }
+        }
+
+        if (!hasIndex) {
+            error = AtLine(call.line, L"addObject 必须指定 index");
+            return false;
+        }
+        if (!hasX || !hasY) {
+            error = AtLine(call.line, L"addObject 必须指定位置（x / y 或 position: (x, y)）");
+            return false;
+        }
+        if (!hasWidth || !hasHeight) {
+            error = AtLine(call.line, L"addObject 必须指定尺寸（width / height 或 size: (w, h)）");
+            return false;
+        }
+        if (!hasText && !hasShapeParam) {
+            error = AtLine(call.line, L"addObject 至少要有一个 text 或 shape");
+            return false;
+        }
+        if (hasRadiusParam && !hasShapeParam) {
+            error = AtLine(call.line, L"addObject 的 radius 只对 shape 有效");
+            return false;
+        }
+        if (spaceView && obj.window < 0) {
+            error = AtLine(call.line, L"addObject 的 space:view 需要 window；默认的屏幕对象不需要");
+            return false;
+        }
+        if (obj.window >= 0 && !chart.FindWindow(obj.window)) {
+            error = AtLine(call.line, L"addObject 的 window " + std::to_wstring(obj.window) +
+                                          L" 号窗口还没有用 addWindow 声明");
+            return false;
+        }
+
+        // Coordinate system of the object itself: screen absolute by default,
+        // `space: view` (client area of the showing window), <reference=N>
+        // (window N's centre), or <transform:(S,S)> (screen / (window,N) /
+        // (object,N)).
+        if (call.hasTransform && hasSpace) {
+            error = AtLine(call.line, L"addObject 的 space 和 <transform:(…)> 只能二选一");
+            return false;
+        }
+        if (hasSpace && spaceView && call.reference >= 0) {
+            error = AtLine(call.line, L"addObject 的 space:view 和 <reference=N> 只能二选一");
+            return false;
+        }
+        if (call.hasTransform) {
+            if (call.fromCoord.kind != call.toCoord.kind ||
+                call.fromCoord.index != call.toCoord.index) {
+                error = AtLine(call.line, L"addObject 没有轨迹；transform 的起点和终点要写同一个坐标系");
+                return false;
+            }
+            obj.freeSpace = true;
+            obj.space = call.fromCoord;
+        } else if (call.reference >= 0) {
+            obj.freeSpace = true;
+            if (call.reference == kScreenRef) {
+                obj.space = CoordSystem{};   // reference=screen / -1
+            } else {
+                obj.space.kind = CoordKind::Window;
+                obj.space.index = call.reference;
+            }
+        } else if (hasSpace && spaceView) {
+            obj.freeSpace = false;
+        } else {
+            obj.freeSpace = true;   // screen absolute is the default
+            obj.space = CoordSystem{};
+        }
+
+        // Now that space is known, resolve each field's inline unit. Screen
+        // objects normalize to the chart's coordinate unit (so the rest of the
+        // pipeline is unchanged); view objects keep each field's own pt/px unit.
+        auto ScreenValue = [&](const NumberLiteral& lit, bool xAxis, double& out,
+                               bool& percent) -> bool {
+            const wchar_t* why = nullptr;
+            if (lit.unit == InlineUnit::Chart) {
+                out = lit.value;
+            } else if (!LiteralToChartCoord(lit, xAxis, chartPercent, vw, vh, out, why)) {
+                return false;
+            }
+            percent = chartPercent;
+            return true;
+        };
+        auto ViewValue = [&](const NumberLiteral& lit, double& out, bool& percent) -> bool {
+            if (lit.unit == InlineUnit::Chart) {
+                percent = chartPercent;
+                out = lit.value;
+                return true;
+            }
+            if (lit.unit == InlineUnit::Pixels) {
+                percent = false;
+                out = lit.value;
+                return true;
+            }
+            if (lit.unit == InlineUnit::Percent) {
+                percent = true;
+                out = lit.value;
+                return true;
+            }
+            return false;
+        };
+        bool unitOk = true;
+        if (obj.freeSpace) {
+            unitOk = ScreenValue(litX, true, obj.x, obj.xPercent) &&
+                     ScreenValue(litY, false, obj.y, obj.yPercent) &&
+                     ScreenValue(litW, true, obj.width, obj.wPercent) &&
+                     ScreenValue(litH, false, obj.height, obj.hPercent);
+        } else {
+            unitOk = ViewValue(litX, obj.x, obj.xPercent) &&
+                     ViewValue(litY, obj.y, obj.yPercent) &&
+                     ViewValue(litW, obj.width, obj.wPercent) &&
+                     ViewValue(litH, obj.height, obj.hPercent);
+        }
+        if (!unitOk) {
+            error = AtLine(call.line, L"addObject 的坐标单位不对（可用 px / pt；时间单位不能当坐标）");
+            return false;
+        }
+        if (hasShapeWidthParam) {
+            bool ok = true;
+            bool percent = false;
+            if (obj.freeSpace) {
+                ok = ScreenValue(litShapeW, true, obj.shapeWidth, percent);
+            } else {
+                ok = ViewValue(litShapeW, obj.shapeWidth, percent);
+            }
+            obj.shapeWidthPercent = percent;
+            if (!ok) {
+                error = AtLine(call.line, L"addObject 的 shapeWidth 单位不对（可用 px / pt）");
+                return false;
+            }
+            obj.hasShapeWidth = true;
+        }
+        if (hasShapeHeightParam) {
+            bool ok = true;
+            bool percent = false;
+            if (obj.freeSpace) {
+                ok = ScreenValue(litShapeH, false, obj.shapeHeight, percent);
+            } else {
+                ok = ViewValue(litShapeH, obj.shapeHeight, percent);
+            }
+            obj.shapeHeightPercent = percent;
+            if (!ok) {
+                error = AtLine(call.line, L"addObject 的 shapeHeight 单位不对（可用 px / pt）");
+                return false;
+            }
+            obj.hasShapeHeight = true;
+        }
+        if (obj.hasShapeWidth && obj.shapeWidth <= 0.0) {
+            error = AtLine(call.line, L"addObject 的 shapeWidth 要大于 0");
+            return false;
+        }
+        if (obj.hasShapeHeight && obj.shapeHeight <= 0.0) {
+            error = AtLine(call.line, L"addObject 的 shapeHeight 要大于 0");
+            return false;
+        }
+        if (obj.width <= 0.0 || obj.height <= 0.0 ||
+            std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
+            error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
+            return false;
+        }
+        if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
+            error = AtLine(call.line, L"addObject 的坐标超出允许范围");
+            return false;
+        }
+
+        if (obj.freeSpace) {
+            if (obj.space.kind == CoordKind::Window && obj.space.index != 0 &&
+                !chart.FindWindow(obj.space.index)) {
+                error = AtLine(call.line, L"addObject 的参考窗口 " +
+                                              std::to_wstring(obj.space.index) +
+                                              L" 号窗口还没有用 addWindow 声明");
+                return false;
+            }
+            if (obj.space.kind == CoordKind::Object) {
+                if (obj.space.index == obj.index) {
+                    error = AtLine(call.line, L"addObject 不能以自己为坐标原点");
+                    return false;
+                }
+                if (!chart.FindObject(obj.space.index)) {
+                    error = AtLine(call.line, L"addObject 的参考对象 " +
+                                                  std::to_wstring(obj.space.index) +
+                                              L" 行重复了（对象编号在全谱唯一）");
+                    return false;
+                }
+            }
+        }
+        for (const ChartObject& prev : chart.objects) {
+            if (prev.index == obj.index) {
+                error = AtLine(call.line, L"addObject 的 index " + std::to_wstring(obj.index) +
+                                              L" 和第 " + std::to_wstring(prev.line) +
+                                              L" 行重复了（对象编号在全谱唯一）");
+                return false;
+            }
+        }
+        chart.objects.push_back(std::move(obj));
+    }
+
+    // Colours and shapes may be declared after their first use, so resolve the
+    // references once the whole file has been read.
+    for (ChartObject& obj : chart.objects) {
+        if (obj.colorIndex >= 0 && chart.FindColor(obj.colorIndex) == nullptr) {
+            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) + L" 的 color " +
+                                        std::to_wstring(obj.colorIndex) +
+                                        L" 还没有用 addColor 声明");
+            return false;
+        }
+        if (obj.borderKind == BorderKind::Line && obj.borderColorIndex >= 0 &&
+            chart.FindColor(obj.borderColorIndex) == nullptr) {
+            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                        L" 的 border.color " +
+                                        std::to_wstring(obj.borderColorIndex) +
+                                        L" 还没有用 addColor 声明");
+            return false;
+        }
+        if (obj.textColorIndex >= 0 && chart.FindColor(obj.textColorIndex) == nullptr) {
+            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                        L" 的 textColor " +
+                                        std::to_wstring(obj.textColorIndex) +
+                                        L" 还没有用 addColor 声明");
+            return false;
+        }
+        if (obj.shapeIndex >= 0) {
+            const ChartShape* shape = chart.FindShape(obj.shapeIndex);
+            if (shape == nullptr) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 shape " +
+                                            std::to_wstring(obj.shapeIndex) +
+                                            L" 还没有用 addShape 声明");
+                return false;
+            }
+            obj.shapeKind = shape->kind;
+            if (!obj.hasShapeRadius) {
+                obj.shapeRadius = shape->radius;
+                obj.shapeRadiusPercent = shape->radiusPercent;
+                if (shape->kind == ObjectShapeKind::Round && shape->radius > 0.0) {
+                    obj.hasShapeRadius = true;
+                }
+            }
+        }
+        if (obj.shapeKind == ObjectShapeKind::None) {
+            obj.shapeRadius = 0.0;
+            obj.shapeRadiusPercent = true;
+            if (obj.hasShapeWidth || obj.hasShapeHeight) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 shapeWidth / shapeHeight 需要 shape");
+                return false;
+            }
+        } else {
+            if (obj.hasShapeRadius && obj.shapeKind == ObjectShapeKind::Rectangle) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 radius 只对 rounded / round 形状有效");
+                return false;
+            }
+            if ((obj.hasShapeWidth || obj.hasShapeHeight) &&
+                obj.shapeKind == ObjectShapeKind::Round) {
+                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                                            L" 的 shapeWidth / shapeHeight 只对 rectangle / "
+                                            L"rounded 有效；round 用 radius");
+                return false;
+            }
+        }
+    }
+
+    // bindWindow: ties a declared window to a real top-level window by its title.
+    // A window with no binding stays empty, and its motion is simply not played.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"bindwindow" && fn != L"bind_window") {
+            continue;
+        }
+        if (call.clockNumber != 0) {
+            error = AtLine(call.line, L"bindWindow 只能写在顶层，不能挂在 <clock=N> 上");
+            return false;
+        }
+        if (!call.windows.empty()) {
+            error = AtLine(call.line, L"bindWindow 不能用 <window=(…)> 指定窗口，它自己就带 index");
+            return false;
+        }
+        if (call.group != 0) {
+            error = AtLine(call.line, L"组标记只能加在动作上，bindWindow 不能打组");
+            return false;
+        }
+
+        WindowBinding bind{};
+        bind.line = call.line;
+        bool hasIndex = false;
+        bool hasTitle = false;
+        std::wstring matchText;
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"bindWindow 的参数要写成 name: value，例如 "
+                                              L"bindWindow(index: 0, target: \"记事本\")");
+                return false;
+            }
+            if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
+                if (!ParseInteger(value, bind.index) || bind.index < 0 || bind.index > 255) {
+                    error = AtLine(call.line, L"bindWindow 的 index 要是 0 到 255 的整数");
+                    return false;
+                }
+                hasIndex = true;
+            } else if (name == L"target" || name == L"title" || name == L"name" ||
+                       name == L"window") {
+                std::wstring title = value;
+                Trim(title);
+                if (title.size() >= 2 && (title.front() == L'"' || title.front() == L'\'') &&
+                    title.back() == title.front()) {
+                    title = title.substr(1, title.size() - 2);
+                    Trim(title);
+                }
+                const std::wstring lowerTitle = Lower(title);
+                if (lowerTitle == L"self" || lowerTitle == L"own" || lowerTitle == L"generated" ||
+                    title == L"自行生成" || title == L"自绘") {
+                    bind.self = true;
+                    bind.title.clear();
+                    hasTitle = true;
+                    continue;
+                }
+                if (title.empty()) {
+                    error = AtLine(call.line, L"bindWindow 的 target 不能是空标题");
+                    return false;
+                }
+                bind.title = title;
+                hasTitle = true;
+            } else if (name == L"match" || name == L"mode") {
+                matchText = Lower(value);
+                Trim(matchText);
+            } else if (name == L"hwnd" || name == L"handle") {
+                error = AtLine(call.line, L"bindWindow 只按标题绑定，hwnd 请在操作面板里手动绑");
+                return false;
+            } else {
+                error = AtLine(call.line, L"bindWindow 不支持参数 “" + name + L"”（可用 index / target / match）");
+                return false;
+            }
+        }
+
+        if (!hasIndex) {
+            error = AtLine(call.line, L"bindWindow 必须指定 index");
+            return false;
+        }
+        if (!hasTitle) {
+            error = AtLine(call.line, L"bindWindow 必须指定 target（窗口标题）");
+            return false;
+        }
+        if (!matchText.empty()) {
+            if (matchText == L"exact" || matchText == L"equal" || matchText == L"full") {
+                bind.exact = true;
+            } else if (matchText == L"fuzzy" || matchText == L"contains" || matchText == L"any") {
+                bind.exact = false;
+            } else {
+                error = AtLine(call.line, L"bindWindow 的 match 只能是 fuzzy（包含）或 exact（完全相同）");
+                return false;
+            }
+        }
+        if (const WindowBinding* existing = chart.FindBinding(bind.index)) {
+            error = AtLine(call.line, L"bindWindow 的 index " + std::to_wstring(bind.index) +
+                                          L" 和第 " + std::to_wstring(existing->line) + L" 行重复了");
+            return false;
+        }
+        chart.bindings.push_back(bind);
+    }
+
+    // addClock first: it defines the clocks the rest of the file may use.
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+        if (fn != L"addclock" && fn != L"add_clock" && fn != L"add") {
+            continue;
+        }
+        if (call.clockNumber != 0) {
+            error = AtLine(call.line, L"addClock 只能写在顶层，不能挂在 <clock=N> 上");
+            return false;
+        }
+
+        int number = -1;
+        bool hasNumber = false;
+        double start = 0.0;
+        double life = -1.0;
+        double bpm = chart.bpm;
+        bool hasBpm = false;
+        double priority = 0.0;
+
+        for (const std::wstring& arg : SplitArgs(call.args)) {
+            if (arg.empty()) {
+                continue;
+            }
+            std::wstring name;
+            std::wstring value;
+            if (!SplitNamed(arg, name, value)) {
+                error = AtLine(call.line, L"addClock 的参数要写成 name: value，例如 addClock(number: 1, start: 300)");
+                return false;
+            }
+            if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
+                if (!ParseInteger(value, number)) {
+                    error = AtLine(call.line, L"addClock 的 number 要是整数");
+                    return false;
+                }
+                hasNumber = true;
+            } else if (name == L"start" || name == L"begin" || name == L"from") {
+                if (!TimeValue(value, start) || start < 0.0) {
+                    error = AtLine(call.line, L"addClock 的 start 要是不小于 0 的时间（可用 ms / s / m / bt）");
+                    return false;
+                }
+            } else if (name == L"duration" || name == L"life" || name == L"length") {
+                if (!TimeValue(value, life) || life <= 0.0) {
+                    error = AtLine(call.line, L"addClock 的 duration 要是大于 0 的时间（可用 ms / s / m / bt）");
+                    return false;
+                }
+            } else if (name == L"bpm" || name == L"speed") {
+                if (!ParseNumber(value, bpm) || bpm <= 0.0 || bpm > 1000.0) {
+                    error = AtLine(call.line, L"addClock 的 bpm 要在 0 到 1000 之间");
+                    return false;
+                }
+                hasBpm = true;
+            } else if (name == L"priority" || name == L"prio" || name == L"p") {
+                if (!ParseNumber(value, priority) || priority < -100000.0 ||
+                    priority > 100000.0) {
+                    error = AtLine(call.line, L"addClock 的 priority 要是 -100000 到 100000 之间的数字");
+                    return false;
+                }
+            } else {
+                error = AtLine(call.line,
+                               L"addClock 不认识参数 “" + name +
+                                   L"”（可用 number / start / duration / bpm / priority）");
+                return false;
+            }
+        }
+
+        if (!hasNumber) {
+            error = AtLine(call.line, L"addClock 必须给出 number: N");
+            return false;
+        }
+        if (number == 0) {
+            error = AtLine(call.line, L"0 号是主计时器，不能再被 addClock 定义");
+            return false;
+        }
+        if (number < 1 || number > 64) {
+            error = AtLine(call.line, L"addClock 的 number 要在 1 到 64 之间");
+            return false;
+        }
+        for (const Clock& c : chart.clocks) {
+            if (c.number == number) {
+                error = AtLine(call.line, L"clock=" + std::to_wstring(number) + L" 已经用 addClock 定义过了");
+                return false;
+            }
+        }
+
+        Clock clock{};
+        clock.number = number;
+        clock.line = call.line;
+        clock.startMs = start * timeScale;
+        clock.lifeMs = (life < 0.0) ? -1.0 : life * timeScale;
+        clock.bpm = hasBpm ? bpm : chart.bpm;
+        clock.priority = priority;
+        chart.clocks.push_back(clock);
+    }
+
+    // Then the statements themselves.
+    std::vector<Tangent> tangents;
+    for (const Call& call : calls) {
+        const std::wstring fn = Lower(call.name);
+                if (fn == L"addwindow" || fn == L"add_window" || fn == L"window") {
+            continue;   // declarations were collected above
+        }
+        if (fn == L"bindwindow" || fn == L"bind_window") {
+            continue;   // bindings were collected above, they carry no timeline
+        }
+        if (fn == L"addobject" || fn == L"add_object" || fn == L"object") {
+            continue;   // objects were collected above, they carry no timeline yet
+        }
+        if (call.reference >= 0 &&
+            (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
+             fn == L"adjustclock" || fn == L"adjust" || fn == L"addwindow" ||
+             fn == L"add_window" || fn == L"bindwindow" || fn == L"bind_window")) {
+            error = AtLine(call.line, L"<reference=N> 只能给排动作的语句用（movePosition / "
+                                      L"controlSize / controlState / animateParameter）");
+            return false;
+        }
+        if (call.hasTransform && call.reference >= 0) {
+            error = AtLine(call.line, L"<transform:(…)> 和 <reference=N> 只能二选一");
+            return false;
+        }
+        if (!call.windows.empty() &&
+            (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
+             fn == L"adjustclock" || fn == L"adjust")) {
+            error = AtLine(call.line, L"<window=(…)> 只能给排动作的语句用（movePosition / "
+                                      L"controlSize / controlState），声明类语句不能用");
+            return false;
+        }
+        if (fn == L"addclock" || fn == L"add_clock" || fn == L"add") {
+            if (call.group != 0) {
+                error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
+                return false;
+            }
+            continue;
+        }
+
+        // tangent(group: N, mod: sine) only changes how an existing group plays,
+        // so it is collected here and applied once every group is known.
+        if (fn == L"tangent") {
+            if (call.clockNumber != 0) {
+                error = AtLine(call.line, L"tangent 只能写在顶层，它调的是整组动作");
+                return false;
+            }
+            if (call.group != 0) {
+                error = AtLine(call.line, L"tangent 自己不能再带 =[group:N]");
+                return false;
+            }
+
+            int number = -1;
+            bool hasNumber = false;
+            bool hasMod = false;
+            GroupMod mod = GroupMod::None;
+
+            for (const std::wstring& arg : SplitArgs(call.args)) {
+                if (arg.empty()) {
+                    continue;
+                }
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    error = AtLine(call.line, L"tangent 的参数要写成 group: N, mod: sine");
+                    return false;
+                }
+                if (name == L"group" || name == L"g" || name == L"number" || name == L"num") {
+                    if (!ParseInteger(value, number) || number < 1 || number > 64) {
+                        error = AtLine(call.line, L"tangent 的 group 要是 1 到 64 的整数");
+                        return false;
+                    }
+                    hasNumber = true;
+                } else if (name == L"mod" || name == L"mode" || name == L"ease") {
+                    bool known = false;
+                    GroupMod parsed = ParseGroupMod(value, &known);
+                    if (!known) {
+                        std::wstring msg = L"不认识的缓动 “";
+                        std::wstring given = value;
+                        Trim(given);
+                        msg += given;
+                        msg += L"”：可用的有 sine / quad / cubic / quart / quint / expo / circ / "
+                               L"back / elastic / bounce（各可加 -in / -out），以及 linear";
+                        error = AtLine(call.line, msg);
+                        return false;
+                    }
+                    mod = parsed;
+                    hasMod = true;
+                } else {
+                    error = AtLine(call.line, L"tangent 不支持参数 “" + name + L"”（目前只有 group / mod）");
+                    return false;
+                }
+            }
+
+            if (!hasNumber || !hasMod) {
+                error = AtLine(call.line, L"tangent 需要写成 tangent(group: N, mod: sine)");
+                return false;
+            }
+            tangents.push_back(Tangent{ call.line, number, mod });
+            continue;
+        }
+
+        Clock* clock = nullptr;
+        if (!FindClock(chart, call.clockNumber, &clock)) {
+            error = AtLine(call.line, L"<clock=" + std::to_wstring(call.clockNumber) +
+                                          L"> 指向的计时器还没用 addClock 定义");
+            return false;
+        }
+        if (call.reference >= 0 && call.reference != kScreenRef) {
+            if (call.reference != 0 && chart.FindWindow(call.reference) == nullptr) {
+                error = AtLine(call.line, L"<reference=" + std::to_wstring(call.reference) +
+                                              L"> 的窗口还没有用 addWindow 声明");
+                return false;
+            }
+            for (const int w : call.windows) {
+                if (w == call.reference) {
+                    error = AtLine(call.line, L"<reference=N> 不能是这个语句自己动的窗口 " +
+                                                  std::to_wstring(w));
+                    return false;
+                }
+            }
+            if (call.windows.empty() && call.reference == 0) {
+                error = AtLine(call.line, L"<reference=0> 不能指向默认的 0 号窗口（自己参考自己）");
+                return false;
+            }
+        }
+
+        // <transform:(A,B)>: both ends must name something that exists, and a
+        // position statement must not read the frame of a window it moves itself.
+        if (call.hasTransform) {
+            if (fn == L"controlsize" || fn == L"size" || fn == L"controlstate" ||
+                fn == L"state" || fn == L"adjustclock" || fn == L"adjust") {
+                error = AtLine(call.line, L"<transform:(…)> 只给位置轨迹用（movePosition / "
+                                           L"animateParameter 改对象宽高时要大于 0（不超过 20000）");
+                return false;
+            }
+            for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
+                if (cs.kind == CoordKind::Window) {
+                    if (cs.index != 0 && chart.FindWindow(cs.index) == nullptr) {
+                        error = AtLine(call.line, L"<transform> 里的 " +
+                                                      std::to_wstring(cs.index) +
+                                                      L" 号窗口还没有用 addWindow 声明");
+                        return false;
+                    }
+                    for (const int target : call.windows) {
+                        if (target == cs.index) {
+                            error = AtLine(call.line,
+                                           L"<transform> 不能拿这个语句自己动的窗口 " +
+                                               std::to_wstring(target) + L" 当坐标原点");
+                            return false;
+                        }
+                    }
+                } else if (cs.kind == CoordKind::Object) {
+                    if (chart.FindObject(cs.index) == nullptr) {
+                        error = AtLine(call.line, L"<transform> 里的对象 " +
+                                                      std::to_wstring(cs.index) +
+                                                  L" 还没有用 addObject 声明");
+                        return false;
+                    }
+                }
+            }
+        }
+
+        for (const int index : call.windows) {
+            if (index == 0) {
+                continue;   // 0 is the default window, no declaration needed
+            }
+            if (chart.FindWindow(index) == nullptr) {
+                error = AtLine(call.line, L"<window=(…)> 里的 " + std::to_wstring(index) +
+                                              L" 号窗口还没有用 addWindow 声明");
+                return false;
+            }
+        }
+
+        std::vector<std::wstring> parts = SplitArgs(call.args);
+        if (parts.size() == 1 && parts[0].empty()) {
+            parts.clear();
+        }
+
+        if (fn == L"animateparameter" || fn == L"animate_parameter" || fn == L"animateparam") {
+            // Two spellings share one implementation:
+            //   animateParameter(0, 500, object: window(0), parameter: x, value: (0.2, 0.8))
+            //   animateParameter(0, 500, object: clock(2), parameter: bpm, value: (120, 300))
+            //   animateParameter(0, 500, x: (0.2, 0.8))     // shorthand, window 0 by default
+            // Window values follow CoordUnits (x/y are the window centre), bpm is plain
+            // beats per minute. Only the properties listed are animated; the rest of the
+            // window state stays where the other statements put it.
+            double t1 = 0.0;
+            double t2 = 0.0;
+            size_t positional = 0;
+
+            bool hasObject = false;
+            bool objectIsClock = false;
+            bool objectIsShape = false;   // object: obj(N) — a display object
+            int  objectShape = -1;
+            std::vector<int> objectWindows;
+            int  objectClock = -1;
+
+            std::wstring paramName;   // x / y / width / height / bpm
+            ParamPath paramPath;      // extended dot path, e.g. object.shape.radius
+            bool   seen[5] = { false, false, false, false, false };   // 0 x, 1 y, 2 w, 3 h, 4 bpm
+            NumberLiteral pairValue[5][2];
+
+            bool   hasValue = false;
+            NumberLiteral valueFrom;
+            NumberLiteral valueTo;
+            bool   hasFrom = false;
+            bool   hasTo = false;
+            NumberLiteral fromOnly;
+            NumberLiteral toOnly;
+
+            bool hasWindowTarget = false;
+            std::vector<int> windowTargets;
+            bool hasClockTarget = false;
+            int  clockTarget = -1;
+
+            auto SlotOf = [](const std::wstring& n) -> int {
+                if (n == L"x" || n == L"left") { return 0; }
+                if (n == L"y" || n == L"top") { return 1; }
+                if (n == L"width" || n == L"w") { return 2; }
+                if (n == L"height" || n == L"h") { return 3; }
+                if (n == L"bpm" || n == L"speed") { return 4; }
+                return -1;
+            };
+
+            for (const std::wstring& arg : parts) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        t1 = n;
+                    } else if (positional == 1) {
+                        t2 = n;
+                    } else {
+                        error = AtLine(call.line, L"animateParameter 前两个参数是时间，之后要写成 "
+                                                      L"object: window(0), parameter: x, value: (from, to)");
+                        return false;
+                    }
+                    ++positional;
+                    continue;
+                }
+
+                std::wstring lowerName = Lower(name);
+
+                if (lowerName == L"object" || lowerName == L"obj") {
+                    if (hasObject) {
+                        error = AtLine(call.line, L"animateParameter 的 object 只能写一次");
+                        return false;
+                    }
+                    std::wstring kind;
+                    std::wstring inner;
+                    ParamTargetKind bracketKind = ParamTargetKind::None;
+                    int bracketIndex = -1;
+                    bool bracketHasIndex = false;
+                    std::wstring bracketBare;
+                    if (ParseIndexedName(value, bracketKind, bracketIndex, bracketHasIndex,
+                                         bracketBare) &&
+                        bracketHasIndex) {
+                        if (bracketKind == ParamTargetKind::Window) {
+                            objectWindows.push_back(bracketIndex);
+                            objectIsClock = false;
+                            objectIsShape = false;
+                        } else if (bracketKind == ParamTargetKind::Object) {
+                            objectShape = bracketIndex;
+                            objectIsClock = false;
+                            objectIsShape = true;
+                        } else {
+                            objectClock = bracketIndex;
+                            objectIsClock = true;
+                            objectIsShape = false;
+                        }
+                        hasObject = true;
+                        continue;
+                    }
+                    if (value.size() < 3 || value.back() != L')' ||
+                        value.find(L'(') == std::wstring::npos) {
+                        error = AtLine(call.line, L"animateParameter 的 object 要写成 object: obj(N)"
+                                                      L"window(0) / clock(2) / obj(3)");
+                        return false;
+                    }
+                    const size_t lp = value.find(L'(');
+                    kind = Lower(value.substr(0, lp));
+                    Trim(kind);
+                    inner = value.substr(lp + 1, value.size() - lp - 2);
+                    if (kind == L"window" || kind == L"windows" || kind == L"win") {
+                        for (const std::wstring& piece : SplitArgs(inner)) {
+                            if (piece.empty()) {
+                                continue;
+                            }
+                            int index = 0;
+                            if (!ParseInteger(piece, index) || index < 0 || index > 255) {
+                                error = AtLine(call.line, L"animateParameter 的 object 里窗口编号"
+                                                              L"要是 0 到 255 的整数");
+                                return false;
+                            }
+                            objectWindows.push_back(index);
+                        }
+                        if (objectWindows.empty()) {
+                            error = AtLine(call.line, L"animateParameter 的 object 里至少要写一个窗口编号");
+                            return false;
+                        }
+                        objectIsClock = false;
+                    } else if (kind == L"obj" || kind == L"object" || kind == L"shape") {
+                        if (!ParseInteger(inner, objectShape) || objectShape < 0 ||
+                            objectShape > 65535) {
+                            error = AtLine(call.line, L"animateParameter 的 object 里对象编号"
+                                                          L"要在 0 到 65535 之间");
+                            return false;
+                        }
+                        objectIsClock = false;
+                        objectIsShape = true;
+                    } else if (kind == L"clock" || kind == L"c" || kind == L"timer" || kind == L"t") {
+                        if (!ParseInteger(inner, objectClock) || objectClock < 0 || objectClock > 64) {
+                            error = AtLine(call.line, L"animateParameter 的 object 里计时器编号要在 0 到 64 之间");
+                            return false;
+                        }
+                        objectIsClock = true;
+                    } else {
+                        error = AtLine(call.line, L"animateParameter 的 object 只能是 obj(N)"
+                                                      L"window(…) / clock(…) / obj(…)");
+                        return false;
+                    }
+                    hasObject = true;
+                    continue;
+                }
+
+                if (lowerName == L"parameter" || lowerName == L"param" || lowerName == L"prop") {
+                    if (!paramName.empty()) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 只能写一次");
+                        return false;
+                    }
+                    std::wstring key = Lower(value);
+                    Trim(key);
+                    ParamPath path;
+                    if (!ParseParamPath(key, path)) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 不认识 “" +
+                                                      value + L"”（可用 x / y / width / height / "
+                                                      L"bpm，或 object.scale / object.shape.radius "
+                                                      L"/ window[0].x 这样的点路径）");
+                        return false;
+                    }
+                    if (!path.extended) {
+                        const int slot = SlotOf(path.prop);
+                        if (slot < 0) {
+                            error = AtLine(call.line, L"animateParameter 的 parameter 只能是 "
+                                                          L"x / y / width / height / bpm");
+                            return false;
+                        }
+                        paramName = path.prop;
+                    } else {
+                        paramName = path.prop;
+                    }
+                    paramPath = path;
+                    continue;
+                }
+
+                if (lowerName == L"value") {
+                    if (hasValue) {
+                        error = AtLine(call.line, L"animateParameter 的 value 只能写一次");
+                        return false;
+                    }
+                    if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+                        error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值)");
+                        return false;
+                    }
+                    std::vector<NumberLiteral> nums;
+                    for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
+                        if (piece.empty()) {
+                            continue;
+                        }
+                        NumberLiteral n;
+                        if (!ParseLiteral(piece, n)) {
+                            error = AtLine(call.line, L"animateParameter 的 value 里有不是数字的 “" +
+                                                          piece + L"”，或单位不对");
+                            return false;
+                        }
+                        nums.push_back(n);
+                    }
+                    if (nums.size() != 2) {
+                        error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值)，两个都要有");
+                        return false;
+                    }
+                    valueFrom = nums[0];
+                    valueTo = nums[1];
+                    hasValue = true;
+                    continue;
+                }
+
+                if (lowerName == L"from" || lowerName == L"to") {
+                    NumberLiteral n;
+                    if (!ParseLiteral(value, n)) {
+                        error = AtLine(call.line, L"animateParameter 的 " + name + L" 不是数字，或单位不对");
+                        return false;
+                    }
+                    if (lowerName == L"from") {
+                        fromOnly = n;
+                        hasFrom = true;
+                    } else {
+                        toOnly = n;
+                        hasTo = true;
+                    }
+                    continue;
+                }
+
+                if (lowerName == L"window" || lowerName == L"windows" || lowerName == L"win") {
+                    if (hasWindowTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 window 只能写一次");
+                        return false;
+                    }
+                    if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+                        error = AtLine(call.line, L"animateParameter 的 window 要写成 (1, 2)");
+                        return false;
+                    }
+                    hasWindowTarget = true;
+                    for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
+                        if (piece.empty()) {
+                            continue;
+                        }
+                        int index = 0;
+                        if (!ParseInteger(piece, index) || index < 0 || index > 255) {
+                            error = AtLine(call.line,
+                                           L"animateParameter 的 window 里每一项都要是 0 到 255 的整数");
+                            return false;
+                        }
+                        windowTargets.push_back(index);
+                    }
+                    if (windowTargets.empty()) {
+                        error = AtLine(call.line, L"animateParameter 的 window 里至少要写一个编号");
+                        return false;
+                    }
+                    continue;
+                }
+                if (lowerName == L"clock" || lowerName == L"c" || lowerName == L"timer" ||
+                    lowerName == L"t") {
+                    if (hasClockTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 clock 只能写一次");
+                        return false;
+                    }
+                    if (!ParseInteger(value, clockTarget) || clockTarget < 0 || clockTarget > 64) {
+                        error = AtLine(call.line, L"animateParameter 的 clock 要在 0 到 64 之间");
+                        return false;
+                    }
+                    hasClockTarget = true;
+                    continue;
+                }
+
+                if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+                    error = AtLine(call.line, L"animateParameter 的 " + name + L" 只能写一次");
+                    return false;
+                }
+
+                const int slot = SlotOf(lowerName);
+                if (slot < 0) {
+                    error = AtLine(call.line, L"animateParameter 不支持参数 “" + name +
+                                                  L"”（可用 x / y / width / height / bpm）");
+                    return false;
+                }
+                if (seen[slot]) {
+                    error = AtLine(call.line, L"animateParameter 的 " + name + L" 只能写一次");
+                    return false;
+                }
+                std::vector<NumberLiteral> nums;
+                for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
+                    if (piece.empty()) {
+                        continue;
+                    }
+                    NumberLiteral n;
+                    if (!ParseLiteral(piece, n)) {
+                        error = AtLine(call.line, L"animateParameter 的 " + name +
+                                                      L" 里有不是数字的 “" + piece + L"”，或单位不对");
+                        return false;
+                    }
+                    nums.push_back(n);
+                }
+                if (nums.size() != 2) {
+                    error = AtLine(call.line, L"animateParameter 的 " + name +
+                                                  L" 要写成 (初值, 末值) 两个数");
+                    return false;
+                }
+                pairValue[slot][0] = nums[0];
+                pairValue[slot][1] = nums[1];
+                seen[slot] = true;
+            }
+
+            if (positional < 2) {
+                error = AtLine(call.line, L"animateParameter 的结束时间必须大于开始时间");
+
+
+                return false;
+            }
+
+            const double startMs = t1 * timeScale;
+            const double endMs = t2 * timeScale;
+            if (endMs <= startMs) {
+                error = AtLine(call.line, L"animateParameter 的结束时间必须大于开始时间");
+                return false;
+            }
+
+            if (hasWindowTarget && hasClockTarget) {
+                error = AtLine(call.line, L"animateParameter 的 window 和 clock 只能二选一");
+                return false;
+            }
+            if (hasObject && (hasWindowTarget || hasClockTarget)) {
+                error = AtLine(call.line, L"animateParameter 的 object 和 window / clock 只能写一种");
+                return false;
+            }
+            if (!paramName.empty()) {
+                const int slot = SlotOf(paramName);
+                for (int other = 0; other < 5; ++other) {
+                    if (other != slot && seen[other]) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 和 x: / y: / … "
+                                                      L"只能写一种");
+                        return false;
+                    }
+                }
+            }
+
+            // Target: an explicit path (`window[0].x`, `object[1].x`) wins,
+            // then object(...), then window/clock, then the <window=(…)> scope
+            // in front of the line, then the main window (index 0).
+            bool targetIsClock = false;
+            std::vector<int> targets;
+            if (paramPath.valid && paramPath.hasTarget) {
+                if (paramPath.kind == ParamTargetKind::Window) {
+                    if (hasObject || hasClockTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                                                      L"窗口编号，不能再写 object / clock");
+                        return false;
+                    }
+                    targets.push_back(paramPath.index);
+                    hasWindowTarget = true;
+                } else if (paramPath.kind == ParamTargetKind::Object) {
+                    if (hasWindowTarget || hasClockTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                                                      L"对象编号，不能再写 window / clock");
+                        return false;
+                    }
+                    objectShape = paramPath.index;
+                    objectIsClock = false;
+                    objectIsShape = true;
+                    hasObject = true;
+                } else if (paramPath.kind == ParamTargetKind::Clock) {
+                    if (hasObject || hasWindowTarget) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                                                      L"计时器编号，不能再写 object / window");
+                        return false;
+                    }
+                    clockTarget = paramPath.index;
+                    hasClockTarget = true;
+                    targetIsClock = true;
+                }
+            }
+            if (paramPath.valid && !paramPath.hasTarget &&
+                paramPath.kind == ParamTargetKind::Object && !hasObject) {
+                error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                                              L" 要先用 object: object[N] / obj(N) 指定对象");
+                return false;
+            }
+            if (hasObject) {
+                targetIsClock = objectIsClock;
+                if (objectIsClock) {
+                    clockTarget = objectClock;
+                } else {
+                    targets = objectWindows;
+                }
+            } else if (hasClockTarget) {
+                targetIsClock = true;
+            } else {
+                targets = hasWindowTarget ? windowTargets : call.windows;
+                if (targets.empty()) {
+                    targets.push_back(0);
+                }
+            }
+
+            // Extended dot paths: object.scale / object.shape.radius / …
+            if (paramPath.extended) {
+                if (targetIsClock) {
+                    error = AtLine(call.line, L"animateParameter 指向计时器时只能改 bpm");
+                    return false;
+                }
+                if (!hasObject || (!objectIsShape && !objectWindows.empty())) {
+                    error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                                                  L" 要用 object: object[N] / obj(N) 指定一个对象");
+                    return false;
+                }
+                const ChartObject* obj = chart.FindObject(objectShape);
+                if (obj == nullptr) {
+                    error = AtLine(call.line, L"animateParameter 指向的对象 " +
+                                                  std::to_wstring(objectShape) +
+                                                  L" 还没有用 addObject 声明");
+                    return false;
+                }
+                NumberLiteral fromLit;
+                NumberLiteral toLit;
+                if (hasValue) {
+                    fromLit = valueFrom;
+                    toLit = valueTo;
+                } else if (hasFrom && hasTo) {
+                    fromLit = fromOnly;
+                    toLit = toOnly;
+                } else {
+                    error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                                                  L" 要给初末值，写 value: (from, to)");
+                    return false;
+                }
+
+                ObjectParamProp prop = ObjectParamProp::X;
+                bool percent = false;
+                double from = 0.0;
+                double to = 0.0;
+                const std::wstring& p = paramPath.prop;
+                if (p == L"scale" || p == L"zoom" || p == L"size") {
+                    if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        return false;
+                    }
+                    from = fromLit.value;
+                    to = toLit.value;
+                    if (from < 0.0 || to < 0.0 || from > 1000.0 || to > 1000.0) {
+                        error = AtLine(call.line, L"animateParameter 的 scale 要在 0 到 1000 之间");
+                        return false;
+                    }
+                    prop = ObjectParamProp::Scale;
+                } else if (p == L"degree" || p == L"angle" || p == L"rotate" ||
+                           p == L"rotation") {
+                    if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        return false;
+                    }
+                    from = fromLit.value;
+                    to = toLit.value;
+                    if (std::fabs(from) > 100000.0 || std::fabs(to) > 100000.0) {
+                        error = AtLine(call.line, L"animateParameter 的角度超出允许范围");
+                        return false;
+                    }
+                    prop = ObjectParamProp::Degree;
+                } else if (p == L"transparent" || p == L"transparency" || p == L"opacity") {
+                    if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        return false;
+                    }
+                    from = fromLit.value;
+                    to = toLit.value;
+                    if (from < 0.0 || from > 1.0 || to < 0.0 || to > 1.0) {
+                        error = AtLine(call.line, L"animateParameter 的 transparent 要在 0 到 1 之间");
+                        return false;
+                    }
+                    if (p == L"opacity") {
+                        from = 1.0 - from;
+                        to = 1.0 - to;
+                    }
+                    prop = ObjectParamProp::Transparent;
+                } else if (p == L"shape.width" || p == L"shape.w" ||
+                           p == L"shape.height" || p == L"shape.h") {
+                    const bool isWidth = (p == L"shape.width" || p == L"shape.w");
+                    const bool view = !obj->freeSpace;
+                    if (view) {
+                        const bool defaultPercent =
+                            isWidth ? obj->wPercent : obj->hPercent;
+                        bool fromPercent = defaultPercent;
+                        bool toPercent = defaultPercent;
+                        if (!ViewLiteral(fromLit, defaultPercent, from, fromPercent) ||
+                            !ViewLiteral(toLit, defaultPercent, to, toPercent) ||
+                            fromPercent != toPercent) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 在 space:view 对象上要用同一种单位"
+                                                          L"（pt 与 px 不能互插）");
+                            return false;
+                        }
+                        percent = fromPercent;
+                    } else {
+                        if (!CoordLiteral(fromLit, isWidth, from) ||
+                            !CoordLiteral(toLit, isWidth, to)) {
+                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                          L" 单位不对（可用 px / pt）");
+                            return false;
+                        }
+                        percent = chart.coords == CoordUnits::Percent;
+                    }
+                    if (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0) {
+                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                      L" 要大于 0（不超过 20000）");
+                        return false;
+                    }
+                    prop = isWidth ? ObjectParamProp::ShapeWidth
+                                   : ObjectParamProp::ShapeHeight;
+                } else if (p == L"shape.radius" || p == L"shape.corner" ||
+                           p == L"shape.r") {
+                    bool fromPercent = obj->shapeRadiusPercent;
+                    bool toPercent = obj->shapeRadiusPercent;
+                    if (!ParseShapeRadiusLiteral(fromLit, fromPercent, from, fromPercent) ||
+                        !ParseShapeRadiusLiteral(toLit, obj->shapeRadiusPercent, to,
+                                                 toPercent) ||
+                        fromPercent != toPercent) {
+                        error = AtLine(call.line, L"animateParameter 的 shape.radius "
+                                                      L"单位不对（可用 px / pt），且初末单位要一致");
+                        return false;
+                    }
+                    if (from < 0.0 || to < 0.0 || from > 20000.0 || to > 20000.0) {
+                        error = AtLine(call.line, L"animateParameter 的 shape.radius 超出允许范围");
+                        return false;
+                    }
+                    percent = fromPercent;
+                    prop = ObjectParamProp::ShapeRadius;
+                } else if (p == L"color" || p == L"colour" || p == L"textcolor" ||
+                           p == L"shape.kind" || p == L"shape.type") {
+                    error = AtLine(call.line, L"animateParameter 不能插值 " + p +
+                                                  L"（资源编号 / 枚举不是连续数值）");
+                    return false;
+                } else {
+                    error = AtLine(call.line, L"animateParameter 不认识对象参数 “" + p +
+                                                  L"”（可用 x / y / width / height / scale / "
+                                                  L"degree / transparent / shape.width / "
+                                                  L"shape.height / shape.radius）");
+                    return false;
+                }
+
+                if ((prop == ObjectParamProp::ShapeWidth ||
+                     prop == ObjectParamProp::ShapeHeight ||
+                     prop == ObjectParamProp::ShapeRadius) &&
+                    obj->shapeKind == ObjectShapeKind::None) {
+                    error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                  L" 只对带 shape 的对象有效");
+                    return false;
+                }
+                if ((prop == ObjectParamProp::ShapeWidth ||
+                     prop == ObjectParamProp::ShapeHeight) &&
+                    obj->shapeKind == ObjectShapeKind::Round) {
+                    error = AtLine(call.line, L"animateParameter 的 " + p +
+                                                  L" 只对 rectangle / rounded 有效；round 用 shape.radius");
+                    return false;
+                }
+                if (prop == ObjectParamProp::ShapeRadius &&
+                    obj->shapeKind == ObjectShapeKind::Rectangle) {
+                    error = AtLine(call.line, L"animateParameter 的 shape.radius "
+                                                  L"只对 round / rounded 有效");
+                    return false;
+                }
+
+                ObjectParamSegment seg{};
+                seg.line = call.line;
+                seg.startMs = startMs;
+                seg.endMs = endMs;
+                seg.group = call.group;
+                seg.object = objectShape;
+                seg.prop = prop;
+                seg.from = from;
+                seg.to = to;
+                seg.percent = percent;
+                clock->objParams.push_back(seg);
+                continue;
+            }
+
+            // Which properties to animate.
+            std::vector<int> slots;
+            if (!paramName.empty()) {
+                slots.push_back(SlotOf(paramName));
+            } else {
+                for (int slot = 0; slot < 5; ++slot) {
+                    if (seen[slot]) {
+                        slots.push_back(slot);
+                    }
+                }
+            }
+            if (slots.empty()) {
+                error = AtLine(call.line, L"animateParameter 至少要改一个参数"
+                                              L"（x / y / width / height / bpm）");
+                return false;
+            }
+
+            if (targetIsClock) {
+                for (const int slot : slots) {
+                    if (slot != 4) {
+                        error = AtLine(call.line, L"animateParameter 指向计时器时只能改 bpm");
+                        return false;
+                    }
+                }
+                if (!hasObject && !hasClockTarget) {
+                    error = AtLine(call.line, L"animateParameter 改 bpm 要写 object: clock(N)");
+                    return false;
+                }
+                if (call.clockNumber != 0) {
+                    error = AtLine(call.line, L"animateParameter 改 bpm 只能写在顶层，不能挂在 <clock=N> 上");
+                    return false;
+                }
+                if (clockTarget == 0) {
+                    error = AtLine(call.line, L"0 是主计时器，它的参数是基准，不能用 animateParameter 改");
+                    return false;
+                }
+
+                double fromBpm = 0.0;
+                double toBpm = 0.0;
+                auto PlainBpm = [&](const NumberLiteral& lit) -> bool {
+                    return lit.unit == InlineUnit::Chart;
+                };
+                if (seen[4]) {
+                    if (!PlainBpm(pairValue[4][0]) || !PlainBpm(pairValue[4][1])) {
+                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        return false;
+                    }
+                    fromBpm = pairValue[4][0].value;
+                    toBpm = pairValue[4][1].value;
+                } else if (hasValue) {
+                    if (!PlainBpm(valueFrom) || !PlainBpm(valueTo)) {
+                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        return false;
+                    }
+                    fromBpm = valueFrom.value;
+                    toBpm = valueTo.value;
+                } else if (hasFrom && hasTo) {
+                    if (!PlainBpm(fromOnly) || !PlainBpm(toOnly)) {
+                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        return false;
+                    }
+                    fromBpm = fromOnly.value;
+                    toBpm = toOnly.value;
+                } else {
+                    error = AtLine(call.line, L"animateParameter 改 bpm 要给初末值，写 value: (from, to)");
+                    return false;
+                }
+                if (fromBpm <= 0.0 || fromBpm > 1000.0 || toBpm <= 0.0 || toBpm > 1000.0) {
+                    error = AtLine(call.line, L"animateParameter 的 bpm 要在 0 到 1000 之间");
+                    return false;
+                }
+                Clock* target = nullptr;
+                if (!FindClock(chart, clockTarget, &target)) {
+                    error = AtLine(call.line, L"animateParameter 指向的计时器 " +
+                                                  std::to_wstring(clockTarget) +
+                                                  L" 还没用 addClock 定义");
+                    return false;
+                }
+                ParamSegment seg{};
+                seg.line = call.line;
+                seg.startMs = startMs;
+                seg.endMs = endMs;
+                seg.from = fromBpm;
+                seg.to = toBpm;
+                for (const ParamSegment& existing : target->params) {
+                    if (seg.startMs < existing.endMs && seg.endMs > existing.startMs) {
+                        error = AtLine(call.line, L"animateParameter 对同一个计时器的时间段重叠了");
+                        return false;
+                    }
+                }
+                target->params.push_back(seg);
+                continue;
+            }
+
+            if (objectIsShape) {
+                // animateParameter(object: obj(3)): the object's own geometry.
+                // Values stay in the declaration's units (percent stays percent),
+                // so there is no toX/toY conversion here.
+                for (const int slot : slots) {
+                    if (slot == 4) {
+                        error = AtLine(call.line, L"animateParameter 指向对象时不支持 bpm");
+                        return false;
+                    }
+                    if (slot >= 2 && (call.hasTransform || call.reference >= 0)) {
+                        error = AtLine(call.line, L"<transform> / <reference> 只影响 x、y，"
+                                                  L"宽高跟坐标系无关，直接用像素或百分比");
+                        return false;
+                    }
+                }
+                const ChartObject* shape = chart.FindObject(objectShape);
+                if (shape == nullptr) {
+                    error = AtLine(call.line, L"animateParameter 指向的对象 " +
+                                                  std::to_wstring(objectShape) +
+                                                  L" 还没有用 addObject 声明");
+                    return false;
+                }
+                if ((call.hasTransform || call.reference >= 0) && !shape->freeSpace) {
+                    error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
+                                                  L" 用的是显示窗口的客户区坐标；先在 addObject 里 "
+                                                  L"用 <reference> 或 <transform> 选好坐标系");
+                    return false;
+                }
+                if (call.hasTransform) {
+                    for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
+                        if (cs.kind == CoordKind::Window && cs.index != 0 &&
+                            chart.FindWindow(cs.index) == nullptr) {
+                            error = AtLine(call.line, L"<transform> 里的窗口 " +
+                                                          std::to_wstring(cs.index) +
+                                                          L" 还没有用 addWindow 声明");
+                            return false;
+                        }
+                        if (cs.kind == CoordKind::Object &&
+                            chart.FindObject(cs.index) == nullptr) {
+                            error = AtLine(call.line, L"<transform> 里的对象 " +
+                                                          std::to_wstring(cs.index) +
+                                                  L" 还没有用 addObject 声明");
+                            return false;
+                        }
+                    }
+                }
+
+                for (const int slot : slots) {
+                    NumberLiteral fromLit;
+                    NumberLiteral toLit;
+                    bool have = false;
+                    if (slot == SlotOf(paramName) && !paramName.empty()) {
+                        if (hasValue) {
+                            fromLit = valueFrom;
+                            toLit = valueTo;
+                            have = true;
+                        } else if (hasFrom && hasTo) {
+                            fromLit = fromOnly;
+                            toLit = toOnly;
+                            have = true;
+                        } else if (seen[slot]) {
+                            fromLit = pairValue[slot][0];
+                            toLit = pairValue[slot][1];
+                            have = true;
+                        }
+                        if (!have) {
+                            error = AtLine(call.line, L"animateParameter 的 parameter: " + paramName +
+                                                          L" 要给初末值，写 value: (from, to)");
+                            return false;
+                        }
+                    } else {
+                        fromLit = pairValue[slot][0];
+                        toLit = pairValue[slot][1];
+                    }
+
+                    const bool xAxis = (slot == 0 || slot == 2);
+                    const bool defaultPercent = (slot == 0) ? shape->xPercent
+                                                : (slot == 1) ? shape->yPercent
+                                                : (slot == 2) ? shape->wPercent
+                                                              : shape->hPercent;
+                    double from = 0.0;
+                    double to = 0.0;
+                    bool percent = chartPercent;
+                    if (shape->freeSpace) {
+                        if (!CoordLiteral(fromLit, xAxis, from) ||
+                            !CoordLiteral(toLit, xAxis, to)) {
+                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
+                                                          L"（可用 px / pt）");
+                            return false;
+                        }
+                        percent = chartPercent;
+                    } else {
+                        bool fromPercent = defaultPercent;
+                        bool toPercent = defaultPercent;
+                        if (!ViewLiteral(fromLit, defaultPercent, from, fromPercent) ||
+                            !ViewLiteral(toLit, defaultPercent, to, toPercent)) {
+                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
+                                                          L"（可用 px / pt）");
+                            return false;
+                        }
+                        if (fromPercent != toPercent) {
+                            error = AtLine(call.line, L"space:view 对象的动画 from/to 要用同一种单位；"
+                                                          L"px 与 pt 不能直接插值");
+                            return false;
+                        }
+                        percent = fromPercent;
+                    }
+
+                    if (slot >= 2) {
+                        if (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0) {
+                            error = AtLine(call.line,
+                                           L"animateParameter 改对象宽高时要大于 0（不超过 20000）");
+                            return false;
+                        }
+                    } else if (std::fabs(from) > 100000.0 || std::fabs(to) > 100000.0) {
+                        error = AtLine(call.line, L"animateParameter 的对象坐标超出允许范围");
+                        return false;
+                    }
+
+                    ObjectParamProp prop = ObjectParamProp::X;
+                    if (slot == 1) {
+                        prop = ObjectParamProp::Y;
+                    } else if (slot == 2) {
+                        prop = ObjectParamProp::Width;
+                    } else if (slot == 3) {
+                        prop = ObjectParamProp::Height;
+                    }
+                    ObjectParamSegment seg{};
+                    seg.line = call.line;
+                    seg.startMs = startMs;
+                    seg.endMs = endMs;
+                    seg.group = call.group;
+                    seg.object = objectShape;
+                    seg.prop = prop;
+                    seg.from = from;
+                    seg.to = to;
+                    seg.percent = percent;
+                    if (call.hasTransform) {
+                        seg.hasTransform = true;
+                        seg.fromCoord = call.fromCoord;
+                        seg.toCoord = call.toCoord;
+                    } else if (call.reference >= 0) {
+                        seg.hasTransform = true;
+                        if (call.reference == kScreenRef) {
+                            seg.fromCoord = CoordSystem{};   // screen top-left
+                        } else {
+                            seg.fromCoord.kind = CoordKind::Window;
+                            seg.fromCoord.index = call.reference;
+                        }
+                        seg.toCoord = seg.fromCoord;
+                    }
+                    clock->objParams.push_back(seg);
+                }
+                continue;
+            }
+
+            const bool wantsBpm = std::find(slots.begin(), slots.end(), 4) != slots.end();
+            if (wantsBpm) {
+                error = AtLine(call.line, L"animateParameter 指向窗口时不支持 bpm");
+                return false;
+            }
+            if ((call.hasTransform || call.reference >= 0) &&
+                std::find_if(slots.begin(), slots.end(),
+                             [](int s) { return s >= 2; }) != slots.end()) {
+                error = AtLine(call.line, L"<transform> / <reference> 只影响 x、y，宽高与坐标系无关");
+                return false;
+            }
+            for (const int index : targets) {
+                if (chart.FindWindow(index) != nullptr) {
+                    continue;
+                }
+                if (index == 0) {
+                    error = AtLine(call.line, L"0 号窗口（主窗口）还没用 addWindow 声明初始状态，"
+                                                  L"例如 addWindow(index: 0, x: 0.2, y: 0.2, "
+                                                  L"width: 0.4, height: 0.3, layer: 0)");
+                } else {
+                    error = AtLine(call.line, L"animateParameter 的 " + std::to_wstring(index) +
+                                                  L" 号窗口还没有用 addWindow 声明");
+                }
+                return false;
+            }
+
+            for (const int slot : slots) {
+                NumberLiteral fromLit;
+                NumberLiteral toLit;
+                bool have = false;
+                if (slot == SlotOf(paramName) && !paramName.empty()) {
+                    if (hasValue) {
+                        fromLit = valueFrom;
+                        toLit = valueTo;
+                        have = true;
+                    } else if (hasFrom && hasTo) {
+                        fromLit = fromOnly;
+                        toLit = toOnly;
+                        have = true;
+                    } else if (seen[slot]) {
+                        fromLit = pairValue[slot][0];
+                        toLit = pairValue[slot][1];
+                        have = true;
+                    }
+                    if (!have) {
+                        error = AtLine(call.line, L"animateParameter 的 parameter: " + paramName +
+                                                      L" 要给初末值，写 value: (from, to)");
+                        return false;
+                    }
+                } else {
+                    fromLit = pairValue[slot][0];
+                    toLit = pairValue[slot][1];
+                }
+
+                const bool xAxis = (slot == 0 || slot == 2);
+                double from = 0.0;
+                double to = 0.0;
+                if (!CoordLiteral(fromLit, xAxis, from) || !CoordLiteral(toLit, xAxis, to)) {
+                    error = AtLine(call.line, L"animateParameter 的 " + paramName +
+                                                  L" 单位不对（可用 px / pt）");
+                    return false;
+                }
+
+                WindowParamProp prop = WindowParamProp::X;
+                if (slot == 0) {
+                    prop = WindowParamProp::X;
+                    from = toX(from);
+                    to = toX(to);
+                } else if (slot == 1) {
+                    prop = WindowParamProp::Y;
+                    from = toY(from);
+                    to = toY(to);
+                } else if (slot == 2) {
+                    prop = WindowParamProp::Width;
+                    from = toW(from);
+                    to = toW(to);
+                } else {
+                    prop = WindowParamProp::Height;
+                    from = toH(from);
+                    to = toH(to);
+                }
+                if (slot >= 2 && (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0)) {
+                    error = AtLine(call.line, L"animateParameter 的宽高要是大于 0 的值（不超过 20000）");
+                    return false;
+                }
+                for (const int index : targets) {
+                    WindowParamSegment seg{};
+                    seg.line = call.line;
+                    seg.startMs = startMs;
+                    seg.endMs = endMs;
+                    seg.group = call.group;
+                    seg.window = index;
+                    seg.reference = call.reference;
+                    seg.hasTransform = call.hasTransform;
+                    seg.fromCoord = call.fromCoord;
+                    seg.toCoord = call.toCoord;
+                    seg.prop = prop;
+                    seg.from = from;
+                    seg.to = to;
+                    clock->winParams.push_back(seg);
+                }
+            }
+            continue;
+        }
+
+        if (fn == L"showobject" || fn == L"show_object" || fn == L"show") {
+            // showObject(t1, t2, object: N [, window: W | (A, B)])
+            // Visibility is a timed statement like any other: times follow the
+            // clock it sits in, and <window=(…)> supplies the default targets.
+            if (call.group != 0) {
+                error = AtLine(call.line, L"组标记只能加在动作上，showObject 不能打组");
+                return false;
+            }
+
+            double t1 = 0.0;
+            double t2 = 0.0;
+            size_t positional = 0;
+            bool hasObjectTarget = false;
+            int  objectIndex = -1;
+            bool hasWindows = false;
+            std::vector<int> windows;
+
+            for (const std::wstring& arg : parts) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        t1 = n;
+                    } else if (positional == 1) {
+                        t2 = n;
+                    } else {
+                        error = AtLine(call.line, L"showObject 前两个参数是时间，之后要写成 "
+                                                      L"object: N, window: (0, 1)");
+                        return false;
+                    }
+                    ++positional;
+                    continue;
+                }
+
+                if (name == L"object" || name == L"obj" || name == L"shape") {
+                    if (hasObjectTarget) {
+                        error = AtLine(call.line, L"showObject 的 object 只能写一次");
+                        return false;
+                    }
+                    if (!ParseInteger(value, objectIndex) || objectIndex < 0 ||
+                        objectIndex > 65535) {
+                        error = AtLine(call.line, L"showObject 的 object 要是 0 到 65535 的整数");
+                        return false;
+                    }
+                    hasObjectTarget = true;
+                    continue;
+                }
+                if (name == L"window" || name == L"windows" || name == L"win" ||
+                    name == L"w") {
+                    if (hasWindows) {
+                        error = AtLine(call.line, L"showObject 的 window 只能写一次");
+                        return false;
+                    }
+                    hasWindows = true;
+                    std::wstring inner = value;
+                    if (!inner.empty() && inner.front() == L'(') {
+                        if (inner.back() != L')') {
+                            error = AtLine(call.line, L"showObject 的 window 要写成 (0, 1) 或单个编号");
+                            return false;
+                        }
+                        inner = inner.substr(1, inner.size() - 2);
+                    }
+                    for (const std::wstring& piece : SplitArgs(inner)) {
+                        if (piece.empty()) {
+                            continue;
+                        }
+                        int index = 0;
+                        if (!ParseInteger(piece, index) || index < 0 || index > 255) {
+                            error = AtLine(call.line,
+                                           L"showObject 的 window 里每一项都要是 0 到 255 的整数");
+                            return false;
+                        }
+                        windows.push_back(index);
+                    }
+                    if (windows.empty()) {
+                        error = AtLine(call.line, L"showObject 的 window 里至少要写一个编号");
+                        return false;
+                    }
+                    continue;
+                }
+                error = AtLine(call.line, L"showObject 不支持参数 “" + name +
+                                              L"”（目前只有 object / window）");
+                return false;
+            }
+
+            if (positional < 2) {
+                error = AtLine(call.line, L"showObject 需要写成 "
+                                              L"showObject(t1, t2, object: N, window: (0, 1))");
+                return false;
+            }
+            if (!hasObjectTarget) {
+                error = AtLine(call.line, L"showObject 必须指明 object: N");
+                return false;
+            }
+            const ChartObject* obj = chart.FindObject(objectIndex);
+            if (!obj) {
+                error = AtLine(call.line, L"showObject 指向的对象 " +
+                                              std::to_wstring(objectIndex) +
+                                              L" 还没有用 addObject 声明");
+                return false;
+            }
+
+            ObjectShowSegment seg{};
+            seg.line = call.line;
+            seg.object = objectIndex;
+            seg.startMs = t1 * timeScale;
+            seg.endMs = t2 * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"showObject 的结束时间必须大于开始时间");
+                return false;
+            }
+            if (call.reference >= 0) {
+                error = AtLine(call.line, L"showObject 不支持 <reference=N>，对象本来就跟着窗口走");
+                return false;
+            }
+            seg.windows = hasWindows ? windows : call.windows;
+            for (const int index : seg.windows) {
+                if (index == 0) {
+                    continue;
+                }
+                if (chart.FindWindow(index) == nullptr) {
+                    error = AtLine(call.line, L"showObject 的 " + std::to_wstring(index) +
+                                                  L" 号窗口还没有用 addWindow 声明");
+                    return false;
+                }
+            }
+            clock->shows.push_back(std::move(seg));
+            continue;
+        }
+
+        if (fn == L"controlstate" || fn == L"state") {
+            // Sugar for one movePosition plus one controlSize over the same span,
+            // so the two tracks always start and stop together.
+            double t1 = 0.0;
+            double t2 = 0.0;
+            size_t positional = 0;
+            std::vector<double> posNums;
+            std::vector<double> sizeNums;
+            bool hasPos = false;
+            bool hasSize = false;
+
+            for (const std::wstring& arg : parts) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        t1 = n;
+                    } else if (positional == 1) {
+                        t2 = n;
+                    } else {
+                        error = AtLine(call.line, L"controlState 前两个参数是时间，之后要写成 "
+                                                      L"position: (…) / size: (…)");
+                        return false;
+                    }
+                    ++positional;
+                    continue;
+                }
+
+                if (name != L"position" && name != L"pos" && name != L"move" &&
+                    name != L"size" && name != L"controlsize") {
+                    error = AtLine(call.line, L"controlState 不支持参数 “" + name +
+                                                  L"”（目前只有 position / size）");
+                    return false;
+                }
+                if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+                    error = AtLine(call.line, L"controlState 的 " + name + L" 要写成 (…)");
+                    return false;
+                }
+
+                std::vector<double> nums;
+                size_t axis = 0;
+                for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
+                    if (piece.empty()) {
+                        continue;
+                    }
+                    double n = 0.0;
+                    if (!CoordValue(piece, (axis % 2) == 0, n)) {
+                        error = AtLine(call.line, L"controlState 的 " + name +
+                                                      L" 里有不是坐标的 “" + piece +
+                                                      L"”（可用 px / pt）");
+                        return false;
+                    }
+                    nums.push_back(n);
+                    ++axis;
+                }
+                if (name == L"position" || name == L"pos" || name == L"move") {
+                    posNums = nums;
+                    hasPos = true;
+                } else {
+                    sizeNums = nums;
+                    hasSize = true;
+                }
+            }
+
+            if (positional < 2) {
+                error = AtLine(call.line, L"controlState 需要写成 "
+                                              L"controlState(t1, t2, position: (…), size: (…))");
+                return false;
+            }
+            if (!hasPos && !hasSize) {
+                error = AtLine(call.line, L"controlState 至少要有 position 或 size 其中一项");
+                return false;
+            }
+            if (hasPos && (posNums.size() < 4 || posNums.size() % 2 != 0)) {
+                error = AtLine(call.line, L"controlState 的 position 至少要两组 x, y，数量必须是偶数");
+                return false;
+            }
+            if (hasSize && sizeNums.size() != 4) {
+                error = AtLine(call.line, L"controlState 的 size 要写成 (w0, h0, w1, h1)，固定两组宽高");
+                return false;
+            }
+
+            const double startMs = t1 * timeScale;
+            const double endMs = t2 * timeScale;
+            if (endMs <= startMs) {
+                error = AtLine(call.line, L"controlState 的结束时间必须大于开始时间");
+                return false;
+            }
+
+            if (hasPos) {
+                MoveSegment seg{};
+                seg.line = call.line;
+                seg.group = call.group;
+            seg.windows = call.windows;
+            seg.reference = call.reference;
+            if (seg.windows.empty()) {
+                seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
+            }
+                seg.startMs = startMs;
+                seg.endMs = endMs;
+                for (size_t k = 0; k + 1 < posNums.size(); k += 2) {
+                    POINT p{};
+                    p.x = static_cast<LONG>(std::llround(toX(posNums[k])));
+                    p.y = static_cast<LONG>(std::llround(toY(posNums[k + 1])));
+                    if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
+                        error = AtLine(call.line, L"坐标超出允许范围");
+                        return false;
+                    }
+                    seg.points.push_back(p);
+                }
+                clock->moves.push_back(std::move(seg));
+            }
+            if (hasSize) {
+                SizeSegment seg{};
+                seg.line = call.line;
+                seg.group = call.group;
+            seg.windows = call.windows;
+            seg.reference = call.reference;
+            if (seg.windows.empty()) {
+                seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
+            }
+                seg.startMs = startMs;
+                seg.endMs = endMs;
+                seg.from.cx = toW(sizeNums[0]);
+                seg.from.cy = toH(sizeNums[1]);
+                seg.to.cx = toW(sizeNums[2]);
+                seg.to.cy = toH(sizeNums[3]);
+                if (seg.from.cx <= 0 || seg.from.cy <= 0 || seg.to.cx <= 0 || seg.to.cy <= 0 ||
+                    seg.from.cx > 20000 || seg.from.cy > 20000 || seg.to.cx > 20000 ||
+                    seg.to.cy > 20000) {
+                    error = AtLine(call.line, L"宽高需要大于 0 且不超过 20000");
+                    return false;
+                }
+                clock->sizes.push_back(std::move(seg));
+            }
+        } else if (fn == L"moveposition" || fn == L"move") {
+            std::vector<double> v;
+            size_t ordinal = 0;
+            for (const std::wstring& part : parts) {
+                double n = 0.0;
+                bool ok = false;
+                if (ordinal < 2) {
+                    ok = TimeValue(part, n);
+                } else {
+                    ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
+                }
+                if (!ok) {
+                    error = AtLine(call.line, L"movePosition 的“" + part +
+                                                  L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
+                    return false;
+                }
+                v.push_back(n);
+                ++ordinal;
+            }
+            if (v.size() < 6 || (v.size() - 2) % 2 != 0) {
+                error = AtLine(call.line, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");
+                return false;
+            }
+            MoveSegment seg{};
+            seg.line = call.line;
+            seg.group = call.group;
+            seg.windows = call.windows;
+            seg.reference = call.reference;
+            seg.hasTransform = call.hasTransform;
+            seg.fromCoord = call.fromCoord;
+            seg.toCoord = call.toCoord;
+            if (seg.windows.empty()) {
+                seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
+            }
+            seg.startMs = v[0] * timeScale;
+            seg.endMs = v[1] * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"movePosition 的结束时间必须大于开始时间");
+                return false;
+            }
+            for (size_t i = 2; i + 1 < v.size(); i += 2) {
+                POINT p{};
+                p.x = static_cast<LONG>(std::llround(toX(v[i])));
+                p.y = static_cast<LONG>(std::llround(toY(v[i + 1])));
+                if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
+                    error = AtLine(call.line, L"坐标超出允许范围");
+                    return false;
+                }
+                seg.points.push_back(p);
+            }
+                        if (call.transform >= 0) {
+                TransformSegment& tr = pairs[call.transform];
+                if (tr.group != 0 && seg.group != 0 && tr.group != seg.group) {
+                    error = AtLine(call.line, L"transform 的组号和语句上的组标记不一致");
+                    return false;
+                }
+                if (seg.hasTransform &&
+                    (seg.fromCoord.kind != seg.toCoord.kind ||
+                     seg.fromCoord.index != seg.toCoord.index)) {
+                    error = AtLine(call.line,
+                                   L"transform 块里的语句要固定在一个坐标系里，写成 <transform:((S), (S))>");
+                    return false;
+                }
+                if (tr.clock != call.clockNumber) {
+                    error = AtLine(call.line, L"transform 的两条轨迹要在同一个计时器里");
+                    return false;
+                }
+                seg.masterStartMs = (clock->number == 0)
+                                        ? seg.startMs
+                                        : ClockMasterAt(*clock, seg.startMs, chart.bpm);
+                seg.masterEndMs = (clock->number == 0)
+                                      ? seg.endMs
+                                      : ClockMasterAt(*clock, seg.endMs, chart.bpm);
+                seg.group = tr.group;
+                if (!tr.hasA) {
+                    tr.windows = seg.windows;
+                    tr.a = std::move(seg);
+                    tr.hasA = true;
+                } else {
+                    if (tr.a.windows != seg.windows) {
+                        error = AtLine(call.line,
+                                       L"transform 的两条轨迹要驱动同一批窗口（<window=(…)> 要一致）");
+                        return false;
+                    }
+                    if (std::fabs(tr.a.startMs - seg.startMs) > 0.5 ||
+                        std::fabs(tr.a.endMs - seg.endMs) > 0.5) {
+                        error = AtLine(call.line, L"transform 的两条轨迹时间段要一致");
+                        return false;
+                    }
+                    tr.b = std::move(seg);
+                    tr.hasB = true;
+                }
+            } else {
+                clock->moves.push_back(std::move(seg));
+            }
+        } else if (fn == L"controlsize" || fn == L"size") {
+            std::vector<double> v;
+            size_t ordinal = 0;
+            for (const std::wstring& part : parts) {
+                double n = 0.0;
+                bool ok = false;
+                if (ordinal < 2) {
+                    ok = TimeValue(part, n);
+                } else {
+                    ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
+                }
+                if (!ok) {
+                    error = AtLine(call.line, L"controlSize 的“" + part +
+                                                  L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
+                    return false;
+                }
+                v.push_back(n);
+                ++ordinal;
+            }
+            if (v.size() != 6) {
+                error = AtLine(call.line, L"controlSize 需要写成 controlSize(t1, t2, w0, h0, w1, h1)，宽高固定两组");
+                return false;
+            }
+            SizeSegment seg{};
+            seg.line = call.line;
+            seg.group = call.group;
+            seg.windows = call.windows;
+            seg.reference = call.reference;
+            if (seg.windows.empty()) {
+                seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
+            }
+            seg.startMs = v[0] * timeScale;
+            seg.endMs = v[1] * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"controlSize 的结束时间必须大于开始时间");
+                return false;
+            }
+            seg.from.cx = toW(v[2]);
+            seg.from.cy = toH(v[3]);
+            seg.to.cx = toW(v[4]);
+            seg.to.cy = toH(v[5]);
+            if (seg.from.cx <= 0 || seg.from.cy <= 0 || seg.to.cx <= 0 || seg.to.cy <= 0 ||
+                seg.from.cx > 20000 || seg.from.cy > 20000 || seg.to.cx > 20000 ||
+                seg.to.cy > 20000) {
+                error = AtLine(call.line, L"宽高需要大于 0 且不超过 20000");
+                return false;
+            }
+            clock->sizes.push_back(std::move(seg));
+        } else if (fn == L"adjustclock" || fn == L"adjust") {
+            if (call.group != 0) {
+                error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
+                return false;
+            }
+            if (call.clockNumber != 0) {
+                error = AtLine(call.line, L"adjustClock 只能写在顶层，它调的是别的计时器");
+                return false;
+            }
+
+            double t1 = 0.0;
+            double t2 = 0.0;
+            int number = -1;
+            bool hasNumber = false;
+            double fromBpm = 0.0;
+            double toBpm = 0.0;
+            bool hasBpm = false;
+            size_t positional = 0;
+
+            for (const std::wstring& arg : parts) {
+                std::wstring name;
+                std::wstring value;
+                if (!SplitNamed(arg, name, value)) {
+                    double n = 0.0;
+                    if (!TimeValue(arg, n)) {
+                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        return false;
+                    }
+                    if (positional == 0) {
+                        t1 = n;
+                    } else if (positional == 1) {
+                        t2 = n;
+                    } else {
+                        error = AtLine(call.line, L"adjustClock 前两个参数是时间，之后要写成 name: value");
+                        return false;
+                    }
+                    ++positional;
+                    continue;
+                }
+                if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
+                    if (!ParseInteger(value, number)) {
+                        error = AtLine(call.line, L"adjustClock 的 number 要是整数");
+                        return false;
+                    }
+                    hasNumber = true;
+                } else if (name == L"bpm" || name == L"speed") {
+                    if (!ParsePair(value, fromBpm, toBpm) || fromBpm <= 0.0 || toBpm <= 0.0) {
+                        error = AtLine(call.line, L"adjustClock 的 bpm 要写成 bpm: (初值, 末值)，两个都要大于 0");
+                        return false;
+                    }
+                    hasBpm = true;
+                } else if (name == L"start" || name == L"begin" || name == L"from" ||
+                           name == L"duration" || name == L"life" || name == L"length") {
+                    error = AtLine(call.line, L"adjustClock 不能改 “" + name +
+                                                  L"”：存在时长和起始时间是计时器的身份，不该随时间变");
+                    return false;
+                } else {
+                    error = AtLine(call.line, L"adjustClock 不支持参数 “" + name + L"”（目前只有 bpm）");
+                    return false;
+                }
+            }
+
+            if (positional < 2) {
+                error = AtLine(call.line, L"adjustClock 需要写成 adjustClock(t1, t2, number: N, bpm: (初值, 末值))");
+                return false;
+            }
+            if (!hasNumber) {
+                error = AtLine(call.line, L"adjustClock 必须指明 number: N");
+                return false;
+            }
+            if (number == 0) {
+                error = AtLine(call.line, L"主计时器是基准，参数不可修改（adjustClock 不能改 clock=0）");
+                return false;
+            }
+            if (!hasBpm) {
+                error = AtLine(call.line, L"adjustClock 目前只能调整 bpm，请写 bpm: (初值, 末值)");
+                return false;
+            }
+
+            Clock* target = nullptr;
+            if (!FindClock(chart, number, &target)) {
+                error = AtLine(call.line, L"adjustClock 找不到 clock=" + std::to_wstring(number) +
+                                              L"，先用 addClock 定义它");
+                return false;
+            }
+
+            ParamSegment seg{};
+            seg.line = call.line;
+            seg.startMs = t1 * timeScale;
+            seg.endMs = t2 * timeScale;
+            if (seg.endMs <= seg.startMs) {
+                error = AtLine(call.line, L"adjustClock 的结束时间必须大于开始时间");
+                return false;
+            }
+            seg.from = fromBpm;
+            seg.to = toBpm;
+
+            for (const ParamSegment& p : target->params) {
+                if (seg.startMs < p.endMs && seg.endMs > p.startMs) {
+                    error = AtLine(call.line, L"adjustClock 对同一个计时器的时间段重叠了");
+                    return false;
+                }
+            }
+            target->params.push_back(seg);
+        } else if (fn == L"addcolor" || fn == L"add_color" || fn == L"color" ||
+                   fn == L"addshape" || fn == L"add_shape" || fn == L"shape") {
+            // Declarations were parsed in their own pass; nothing timed here.
+            continue;
+        } else {
+            error = AtLine(call.line, L"不认识的函数 “" + call.name + L"”");
+            return false;
+        }
+    }
+
+    if (chart.Empty() && pairs.empty()) {
+        error = L"谱面里没有任何 movePosition / controlSize / animateParameter / addObject";
+        return false;
+    }
+    for (const Tangent& t : tangents) {
+        Group* group = nullptr;
+        for (Group& g : chart.groups) {
+            if (g.number == t.number) {
+                group = &g;
+                break;
+            }
+        }
+        if (!group) {
+            error = AtLine(t.line, L"tangent 找不到操作组 " + std::to_wstring(t.number) +
+                                       L"，先给语句打上 =[group:" + std::to_wstring(t.number) + L"]");
+            return false;
+        }
+        if (group->mod != GroupMod::None) {
+            error = AtLine(t.line, L"操作组 " + std::to_wstring(t.number) + L" 的动画效果已经调整过了");
+            return false;
+        }
+        group->mod = t.mod;
+    }
+
+    // transform blocks are parsed, now that both members were seen: each pair
+    // becomes one blend track over the shared span.
+    for (TransformSegment& tr : pairs) {
+        if (!tr.hasA || !tr.hasB) {
+            error = AtLine(tr.line, L"transform 的两个“{}”块里都要有 movePosition");
+            return false;
+        }
+        chart.transforms.push_back(std::move(tr));
+    }
+
+    auto byStart = [](const auto& a, const auto& b) { return a.startMs < b.startMs; };
+
+    // Overall length comes from the master clock only.
+    double masterMs = 0.0;
+    for (const MoveSegment& m : chart.clocks[0].moves) {
+        masterMs = std::max(masterMs, m.endMs);
+    }
+    for (const SizeSegment& s : chart.clocks[0].sizes) {
+        masterMs = std::max(masterMs, s.endMs);
+    }
+    for (const TransformSegment& tr : chart.transforms) {
+        masterMs = std::max(masterMs, std::max(tr.a.masterEndMs, tr.b.masterEndMs));
+    }
+    if (declaredDuration > masterMs) {
+        masterMs = declaredDuration;
+    }
+    if (masterMs <= 0.0) {
+        error = L"主计时器（clock=0）里没有动作，请用 Duration: 声明总时长";
+        return false;
+    }
+    chart.durationMs = masterMs;
+    chart.clocks[0].endMs = masterMs;
+
+    // Two segments on the same clock may run at the same time as long as they
+    // drive different windows; only a shared window turns it into a clash.
+    const auto TrackClash = [](const auto& segs, size_t i) -> bool {
+        for (size_t j = 0; j < i; ++j) {
+            if (segs[i].startMs >= segs[j].endMs || segs[i].endMs <= segs[j].startMs) {
+                continue;
+            }
+            std::vector<int> a = segs[i].windows;
+            std::vector<int> b = segs[j].windows;
+            if (a.empty()) {
+                a.push_back(0);
+            }
+            if (b.empty()) {
+                b.push_back(0);
+            }
+            for (const int x : a) {
+                for (const int y : b) {
+                    if (x == y) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
+    for (size_t ci = 1; ci < chart.clocks.size(); ++ci) {
+        Clock& c = chart.clocks[ci];
+        std::stable_sort(c.moves.begin(), c.moves.end(), byStart);
+        std::stable_sort(c.sizes.begin(), c.sizes.end(), byStart);
+        std::stable_sort(c.params.begin(), c.params.end(),
+                         [](const ParamSegment& a, const ParamSegment& b) {
+                             return a.startMs < b.startMs;
+                         });
+
+        for (size_t i = 1; i < c.moves.size(); ++i) {
+            if (TrackClash(c.moves, i)) {
+                error = AtLine(c.moves[i].line,
+                               L"movePosition 和同一个窗口的上一段时段重叠了");
+                return false;
+            }
+        }
+        for (size_t i = 1; i < c.sizes.size(); ++i) {
+            if (TrackClash(c.sizes, i)) {
+                error = AtLine(c.sizes[i].line,
+                               L"controlSize 和同一个窗口的上一段时段重叠了");
+                return false;
+            }
+        }
+
+        c.endMs = (c.lifeMs >= 0.0) ? (c.startMs + c.lifeMs) : chart.durationMs;
+        if (c.startMs >= chart.durationMs) {
+            error = L"clock=" + std::to_wstring(c.number) + L" 的起始时间 " +
+                    std::to_wstring(static_cast<long long>(c.startMs)) +
+                    L" ms 已经超出主计时器时长 " +
+                    std::to_wstring(static_cast<long long>(chart.durationMs)) + L" ms";
+            return false;
+        }
+        if (c.endMs > chart.durationMs) {
+            c.endMs = chart.durationMs;
+        }
+        if (c.endMs <= c.startMs) {
+            error = L"clock=" + std::to_wstring(c.number) + L" 的存在时长为 0，什么也播不了";
+            return false;
+        }
+    }
+
+    // Master's tracks need sorting too, and the same overlap rule applies.
+    std::stable_sort(chart.clocks[0].moves.begin(), chart.clocks[0].moves.end(), byStart);
+    std::stable_sort(chart.clocks[0].sizes.begin(), chart.clocks[0].sizes.end(), byStart);
+    for (size_t i = 1; i < chart.clocks[0].moves.size(); ++i) {
+        if (TrackClash(chart.clocks[0].moves, i)) {
+            error = AtLine(chart.clocks[0].moves[i].line,
+                               L"movePosition 和同一个窗口的上一段时段重叠了");
+            return false;
+        }
+    }
+    for (size_t i = 1; i < chart.clocks[0].sizes.size(); ++i) {
+        if (TrackClash(chart.clocks[0].sizes, i)) {
+            error = AtLine(chart.clocks[0].sizes[i].line,
+                               L"controlSize 和同一个窗口的上一段时段重叠了");
+            return false;
+        }
+    }
+
+    // Every statement also needs its span on the master timeline: that is what a
+    // group range (and the automatic group range) is measured in.
+    for (Clock& c : chart.clocks) {
+        for (MoveSegment& m : c.moves) {
+            m.masterStartMs = ClockMasterAt(c, m.startMs, chart.bpm);
+            m.masterEndMs = ClockMasterAt(c, m.endMs, chart.bpm);
+        }
+        for (SizeSegment& s : c.sizes) {
+            s.masterStartMs = ClockMasterAt(c, s.startMs, chart.bpm);
+            s.masterEndMs = ClockMasterAt(c, s.endMs, chart.bpm);
+        }
+        for (WindowParamSegment& p : c.winParams) {
+            p.masterStartMs = ClockMasterAt(c, p.startMs, chart.bpm);
+            p.masterEndMs = ClockMasterAt(c, p.endMs, chart.bpm);
+        }
+        for (ObjectShowSegment& s : c.shows) {
+            s.masterStartMs = ClockMasterAt(c, s.startMs, chart.bpm);
+            s.masterEndMs = ClockMasterAt(c, s.endMs, chart.bpm);
+        }
+        for (ObjectParamSegment& p : c.objParams) {
+            p.masterStartMs = ClockMasterAt(c, p.startMs, chart.bpm);
+            p.masterEndMs = ClockMasterAt(c, p.endMs, chart.bpm);
+        }
+    }
+
+    // A group without an explicit range spans the union of its members.
+    for (Group& g : chart.groups) {
+        if (g.hasRange) {
+            continue;
+        }
+        double lo = 0.0;
+        double hi = 0.0;
+        bool any = false;
+        for (const Clock& c : chart.clocks) {
+            for (const MoveSegment& m : c.moves) {
+                if (m.group != g.number) {
+                    continue;
+                }
+                lo = any ? std::min(lo, m.masterStartMs) : m.masterStartMs;
+                hi = any ? std::max(hi, m.masterEndMs) : m.masterEndMs;
+                any = true;
+            }
+            for (const SizeSegment& s : c.sizes) {
+                if (s.group != g.number) {
+                    continue;
+                }
+                lo = any ? std::min(lo, s.masterStartMs) : s.masterStartMs;
+                hi = any ? std::max(hi, s.masterEndMs) : s.masterEndMs;
+                any = true;
+            }
+            for (const WindowParamSegment& p : c.winParams) {
+                if (p.group != g.number) {
+                    continue;
+                }
+                lo = any ? std::min(lo, p.masterStartMs) : p.masterStartMs;
+                hi = any ? std::max(hi, p.masterEndMs) : p.masterEndMs;
+                any = true;
+            }
+            for (const ObjectParamSegment& p : c.objParams) {
+                if (p.group != g.number) {
+                    continue;
+                }
+                lo = any ? std::min(lo, p.masterStartMs) : p.masterStartMs;
+                hi = any ? std::max(hi, p.masterEndMs) : p.masterEndMs;
+                any = true;
+            }
+        }
+        for (const TransformSegment& tr : chart.transforms) {
+            if (tr.group != g.number) {
+                continue;
+            }
+            lo = any ? std::min(lo, tr.a.masterStartMs) : tr.a.masterStartMs;
+            hi = any ? std::max(hi, tr.a.masterEndMs) : tr.a.masterEndMs;
+            any = true;
+        }
+        if (!any) {
+            error = AtLine(g.line, L"操作组 " + std::to_wstring(g.number) + L" 没有任何语句");
+            return false;
+        }
+        g.hasRange = true;
+        g.startMs = lo;
+        g.endMs = (hi > lo) ? hi : (lo + 1.0);
+    }
+
+    // animateParameter tracks: sorted by target + property, one segment at a time.
+    for (Clock& c : chart.clocks) {
+        std::stable_sort(c.winParams.begin(), c.winParams.end(),
+                         [](const WindowParamSegment& a, const WindowParamSegment& b) {
+                             if (a.window != b.window) {
+                                 return a.window < b.window;
+                             }
+                             if (a.prop != b.prop) {
+                                 return static_cast<int>(a.prop) < static_cast<int>(b.prop);
+                             }
+                             return a.startMs < b.startMs;
+                         });
+        for (size_t i = 1; i < c.winParams.size(); ++i) {
+            const WindowParamSegment& prev = c.winParams[i - 1];
+            const WindowParamSegment& cur = c.winParams[i];
+            if (prev.window != cur.window || prev.prop != cur.prop) {
+                continue;
+            }
+            if (cur.startMs < prev.endMs) {
+                error = AtLine(cur.line, L"animateParameter 对同一个参数的时段重叠了");
+                return false;
+            }
+        }
+        std::stable_sort(c.objParams.begin(), c.objParams.end(),
+                         [](const ObjectParamSegment& a, const ObjectParamSegment& b) {
+                             if (a.object != b.object) {
+                                 return a.object < b.object;
+                             }
+                             if (a.prop != b.prop) {
+                                 return static_cast<int>(a.prop) < static_cast<int>(b.prop);
+                             }
+                             return a.startMs < b.startMs;
+                         });
+        for (size_t i = 1; i < c.objParams.size(); ++i) {
+            const ObjectParamSegment& prev = c.objParams[i - 1];
+            const ObjectParamSegment& cur = c.objParams[i];
+            if (prev.object != cur.object || prev.prop != cur.prop) {
+                continue;
+            }
+            if (cur.startMs < prev.endMs) {
+                error = AtLine(cur.line, L"animateParameter 对一个对象的同一参数时段重叠了");
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error,
+                   ChartSyntax syntax) {
+    std::vector<char> bytes;
+    if (!ReadAllBytes(path, bytes, error)) {
+        WriteErrorFile(path, error);
+        return false;
+    }
+    const std::wstring text = DecodeText(bytes);
+    if (text.empty()) {
+        error = L"文件内容无法按 UTF-8 或本地编码解码";
+        WriteErrorFile(path, error);
+        return false;
+    }
+    if (!ParseChartText(text, chart, error, syntax)) {
+        WriteErrorFile(path, error);
+        return false;
+    }
+    chart.sourcePath = path;
+
+    // Image fills are resolved relative to the chart file. Absolute paths are
+    // accepted; they are merely discouraged because they do not travel with the
+    // chart. A missing image is a warning, never a fatal parse error.
+    size_t slash = path.find_last_of(L"\\/");
+    const std::wstring dir = (slash == std::wstring::npos) ? L"" : path.substr(0, slash);
+    static std::map<std::wstring, bool> warnedImages;
+    for (ChartObject& obj : chart.objects) {
+        if (obj.fillKind != FillKind::Image || obj.imagePath.empty()) {
+            continue;
+        }
+        bool absolute = (obj.imagePath.size() >= 2 &&
+                         ((obj.imagePath[0] == L'\\' && obj.imagePath[1] == L'\\') ||
+                          (obj.imagePath.size() >= 3 && obj.imagePath[1] == L':' &&
+                           (obj.imagePath[2] == L'\\' || obj.imagePath[2] == L'/'))));
+        std::wstring full = obj.imagePath;
+        if (!absolute && !dir.empty()) {
+            full = dir + L"\\" + obj.imagePath;
+        }
+        wchar_t resolved[MAX_PATH * 2] = {};
+        DWORD n = GetFullPathNameW(full.c_str(), static_cast<DWORD>(std::size(resolved)),
+                                  resolved, nullptr);
+        if (n > 0 && n < std::size(resolved)) {
+            full.assign(resolved, n);
+        }
+        const DWORD attrs = GetFileAttributesW(full.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES ||
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            if (warnedImages.find(full) == warnedImages.end()) {
+                warnedImages[full] = true;
+                WarnStderr(L"[WARN] 图片不存在: " + full);
+            }
+        }
+        obj.imagePath = full;
+    }
+
+    // A chart that parses again should not leave a stale report behind.
+    DeleteFileW(ErrorFilePath(path).c_str());
+    return true;
+}
+
+ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, int depth);
+ObjectScreenBox ObjectScreenBoxDepth(const Chart& chart, double tMs, int objectIndex, int depth);
+
+namespace {
+
+// Screen box in px, so percent values can be read back into fractions.
+struct ScreenBox {
+    double left = 0.0, top = 0.0, w = 1.0, h = 1.0;
+};
+
+const ScreenBox& Screen() {
+    static const ScreenBox box = [] {
+        RECT vs = VirtualScreenBounds();
+        ScreenBox b;
+        b.left = static_cast<double>(vs.left);
+        b.top = static_cast<double>(vs.top);
+        b.w = static_cast<double>(vs.right - vs.left);
+        b.h = static_cast<double>(vs.bottom - vs.top);
+        if (b.w < 1.0) {
+            b.w = 1.0;
+        }
+        if (b.h < 1.0) {
+            b.h = 1.0;
+        }
+        return b;
+    }();
+    return box;
+}
+
+// <reference=N> frame: the rect of window N at this instant, in px.
+struct LocalFrame {
+    bool   ok = false;
+    double left = 0.0;
+    double top = 0.0;
+    double w = 0.0;
+    double h = 0.0;
+    // Reference point inside the rect, relative to left/top. The screen frame
+    // pins it to (0, 0); an ordinary window defaults to its centre.
+    double ax = 0.0;
+    double ay = 0.0;
+};
+
+LocalFrame FrameOf(const Chart& chart, double tMs, int refIndex, int depth) {
+    LocalFrame f;
+    if (refIndex < 0) {
+        return f;
+    }
+    if (refIndex == kScreenRef) {
+        // screen == window(-1): the virtual desktop, origin fixed at top-left.
+        f.ok = true;
+        f.left = Screen().left;
+        f.top = Screen().top;
+        f.w = Screen().w;
+        f.h = Screen().h;
+        f.ax = 0.0;
+        f.ay = 0.0;
+        return f;
+    }
+
+    const ChartSample rs = SampleChartDepth(chart, tMs, refIndex, depth + 1);
+    double cx = 0.0, cy = 0.0, w = 0.0, h = 0.0;
+    bool haveX = false, haveY = false, haveW = false, haveH = false;
+
+    if (rs.hasSize) {
+        w = rs.size.cx;
+        h = rs.size.cy;
+        haveW = haveH = true;
+    }
+    if (rs.hasPosition) {
+        cx = rs.center.x;
+        cy = rs.center.y;
+        haveX = haveY = true;
+    } else {
+        if (rs.hasX) { cx = rs.x; haveX = true; }
+        if (rs.hasY) { cy = rs.y; haveY = true; }
+    }
+
+    // Whatever the motion did not say yet comes from the window's declared state.
+    if (!haveW || !haveH || !haveX || !haveY) {
+        if (const ChartWindow* w0 = chart.FindWindow(refIndex)) {
+            if (!haveW || !haveH) {
+                w = static_cast<double>(w0->width);
+                h = static_cast<double>(w0->height);
+                haveW = haveH = true;
+            }
+            if (!haveX || !haveY) {
+                cx = static_cast<double>(w0->x) + w / 2.0;
+                cy = static_cast<double>(w0->y) + h / 2.0;
+                haveX = haveY = true;
+            }
+        }
+    }
+
+    if (!haveW || !haveH || !haveX || !haveY || w <= 0.0 || h <= 0.0) {
+        return f;
+    }
+    f.ok = true;
+    f.w = w;
+    f.h = h;
+    f.left = cx - w / 2.0;
+    f.top = cy - h / 2.0;
+    f.ax = w / 2.0;
+    f.ay = h / 2.0;
+    if (const ChartWindow* w0 = chart.FindWindow(refIndex)) {
+        f.ax = w0->anchorX * w;
+        f.ay = w0->anchorY * h;
+    }
+    return f;
+}
+
+// <reference=N> means "the reference window's position plus this offset": the
+// written value is an offset from the reference window's centre, in the chart's
+// own unit (percent = a fraction of the screen, px = pixels). Sizes are not
+// positions, so they stay absolute.
+double LocalToScreenX(const Chart& chart, const LocalFrame& f, double x) {
+    if (!f.ok) {
+        return x;
+    }
+    if (chart.coords == CoordUnits::Percent) {
+        return f.left + f.ax + (x - Screen().left);
+    }
+    return f.left + f.ax + x;
+}
+
+double LocalToScreenY(const Chart& chart, const LocalFrame& f, double y) {
+    if (!f.ok) {
+        return y;
+    }
+    if (chart.coords == CoordUnits::Percent) {
+        return f.top + f.ay + (y - Screen().top);
+    }
+    return f.top + f.ay + y;
+}
+
+// Sizes keep their own (absolute) meaning under a reference frame.
+double LocalToScreenW(const Chart&, const LocalFrame&, double w) {
+    return w;
+}
+
+double LocalToScreenH(const Chart&, const LocalFrame&, double h) {
+    return h;
+}
+
+// A coordinate system resolved to a point in screen pixels. Screen is the
+// virtual desktop's top-left, a window is its anchor (centre by default), an
+// object is its centre.
+struct CoordOrigin {
+    bool   ok = false;
+    double x = 0.0;
+    double y = 0.0;
+};
+
+CoordOrigin OriginOf(const Chart& chart, double tMs, const CoordSystem& system, int depth) {
+    CoordOrigin out;
+    if (depth > 8) {
+        return out;
+    }
+    if (system.kind == CoordKind::Screen) {
+        out.ok = true;
+        out.x = Screen().left;
+        out.y = Screen().top;
+        return out;
+    }
+    if (system.kind == CoordKind::Window) {
+        const LocalFrame f = FrameOf(chart, tMs, system.index, depth + 1);
+        if (f.ok) {
+            out.ok = true;
+            out.x = f.left + f.ax;
+            out.y = f.top + f.ay;
+        }
+        return out;
+    }
+    const ObjectScreenBox box = ObjectScreenBoxDepth(chart, tMs, system.index, depth + 1);
+    if (box.ok) {
+        out.ok = true;
+        out.x = box.x + box.width / 2.0;
+        out.y = box.y + box.height / 2.0;
+    }
+    return out;
+}
+
+// Written value (already converted to screen px at parse time) -> position in
+// the given system. Screen keeps it as is; relative systems add the offset to
+// the origin. `percent` values were converted against the virtual screen, so
+// the offset is (value - screen origin) in every case.
+double InSystemX(const Chart& chart, const CoordOrigin& origin, double px) {
+    const double offset =
+        (chart.coords == CoordUnits::Percent) ? (px - Screen().left) : px;
+    return origin.x + offset;
+}
+
+double InSystemY(const Chart& chart, const CoordOrigin& origin, double px) {
+    const double offset =
+        (chart.coords == CoordUnits::Percent) ? (px - Screen().top) : px;
+    return origin.y + offset;
+}
+
+} // namespace
+
+// Reference windows ask for another window's sample at the same instant, and a
+// single sample at one instant is asked for many times (every move with
+// <reference=N> resolves it again). A one-instant memo keeps that from turning
+// into O(moves^2) work; it is thrown away as soon as the instant changes.
+namespace {
+struct SampleMemo {
+    const Chart* chart;
+    double       t;
+    int          index;
+    ChartSample  sample;
+};
+thread_local std::vector<SampleMemo> g_sampleMemo;
+} // namespace
+
+ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, int depth) {
+    ChartSample out{};
+    if (depth > 8) {
+        return out;   // reference chain guard, a chart cannot nest deeper than this
+    }
+    if (depth == 0) {
+        // A top-level query starts a fresh instant: anything cached belongs to
+        // the previous chart or the previous time and must not be reused.
+        g_sampleMemo.clear();
+    }
+    for (const SampleMemo& m : g_sampleMemo) {
+        if (m.chart == &chart && m.index == windowIndex && m.t == tMs) {
+            return m.sample;
+        }
+    }
+
+    // Statements speak only for the windows they target; an empty list means
+    // the main window (index 0).
+    const auto TargetsWindow = [windowIndex](const std::vector<int>& ws) {
+        if (ws.empty()) {
+            return windowIndex == 0;
+        }
+        for (const int w : ws) {
+            if (w == windowIndex) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Clocks are applied from the lowest priority up, so a higher priority clock
+    // overwrites whatever the lower ones produced. Equal priorities keep the
+    // declaration order: the clock written later wins.
+    std::vector<const Clock*> ordered;
+    ordered.reserve(chart.clocks.size());
+    for (const Clock& c : chart.clocks) {
+        ordered.push_back(&c);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const Clock* a, const Clock* b) { return a->priority < b->priority; });
+
+    for (const Clock* cp : ordered) {
+        const Clock& c = *cp;
+        double local = tMs;
+        if (c.number != 0) {
+            // A sub clock only exists inside its window. Statements that run past
+            // the window are cut there, they never play.
+            if (tMs < c.startMs || tMs >= c.endMs) {
+                continue;
+            }
+            local = ClockLocalMs(c, tMs, chart.bpm);
+        }
+
+        // A group owns a timeline of its own: eased group progress picks a master
+        // time, which is mapped back into this clock's local time. Every member
+        // is looked up there, so members of different lengths move as one gesture.
+        auto GroupLocal = [&](const Group& g) -> double {
+            const double span = g.endMs - g.startMs;
+            if (span <= 0.0) {
+                return local;
+            }
+            const double f = EaseProgress(g.mod, (tMs - g.startMs) / span);
+            const double master = g.startMs + f * span;
+            if (c.number == 0) {
+                // Master clock: master time and local time are the same axis, and
+                // easing may push it before 0 (that is the overshoot).
+                return master - c.startMs;
+            }
+            return ClockLocalMs(c, master, chart.bpm);
+        };
+
+        // Position: inside a segment follow the Bezier curve, otherwise hold the
+        // last point that was reached.
+        bool wrotePosition = false;
+        for (const MoveSegment& m : c.moves) {
+            if (!TargetsWindow(m.windows)) {
+                continue;
+            }
+            const LocalFrame frame =
+                (!m.hasTransform && m.reference >= 0)
+                    ? FrameOf(chart, tMs, m.reference, depth)
+                    : LocalFrame{};
+            // Places a written point (screen px, as converted at parse time).
+            // With <transform> the origin slides from the start system to the
+            // end system as the curve advances, so the path starts where the
+            // start frame says and lands where the end frame says.
+            const auto Place = [&](double x, double y, double u) -> POINT {
+                if (m.hasTransform) {
+                    CoordOrigin a = OriginOf(chart, tMs, m.fromCoord, depth);
+                    CoordOrigin b = OriginOf(chart, tMs, m.toCoord, depth);
+                    if (!a.ok) {
+                        a = b;
+                    }
+                    if (!b.ok) {
+                        b = a;
+                    }
+                    if (a.ok) {
+                        const double f = std::clamp(u, 0.0, 1.0);
+                        CoordOrigin mixed;
+                        mixed.ok = true;
+                        mixed.x = a.x + (b.x - a.x) * f;
+                        mixed.y = a.y + (b.y - a.y) * f;
+                        x = InSystemX(chart, mixed, x);
+                        y = InSystemY(chart, mixed, y);
+                    }
+                } else if (frame.ok) {
+                    x = LocalToScreenX(chart, frame, x);
+                    y = LocalToScreenY(chart, frame, y);
+                }
+                POINT p{};
+                p.x = static_cast<LONG>(std::llround(x));
+                p.y = static_cast<LONG>(std::llround(y));
+                out.hasExactCenter = true;
+                out.exactCenterX = x;
+                out.exactCenterY = y;
+                return p;
+            };
+            const Group* g = (m.group != 0) ? chart.FindGroup(m.group) : nullptr;
+            double lt = local;
+            if (g) {
+                if (tMs < g->startMs) {
+                    continue;   // the group has not begun
+                }
+                out.hasPosition = true;
+                wrotePosition = true;
+                if (tMs >= g->endMs) {
+                    const POINT p = Place(static_cast<double>(m.points.back().x),
+                                          static_cast<double>(m.points.back().y), 1.0);
+                    out.center = p;
+                    continue;
+                }
+                lt = GroupLocal(*g);   // may run past the segment on purpose
+            } else {
+                if (local < m.startMs) {
+                    break;
+                }
+                out.hasPosition = true;
+                wrotePosition = true;
+                if (local >= m.endMs) {
+                    const POINT p = Place(static_cast<double>(m.points.back().x),
+                                          static_cast<double>(m.points.back().y), 1.0);
+                    out.center = p;
+                    continue;
+                }
+            }
+            const double span = m.endMs - m.startMs;
+            double u = (span > 0.0) ? (lt - m.startMs) / span : 1.0;
+            if (g) {
+                // Only a statement that fills the whole group may run past its own
+                // ends (that is the overshoot); a shorter member holds its endpoint.
+                const bool whole = std::fabs(m.masterStartMs - g->startMs) < 0.5 &&
+                                   std::fabs(m.masterEndMs - g->endMs) < 0.5;
+                if (!whole) {
+                    u = std::clamp(u, 0.0, 1.0);
+                }
+            }
+            double x = 0.0;
+            double y = 0.0;
+            EvaluateBezier(m.points, u, x, y);
+            wrotePosition = true;
+            out.center = Place(x, y, u);
+        }
+
+        // Size: linear between the two declared sizes, held afterwards.
+        for (const SizeSegment& s : c.sizes) {
+            if (!TargetsWindow(s.windows)) {
+                continue;
+            }
+            const LocalFrame frame =
+                (s.reference >= 0) ? FrameOf(chart, tMs, s.reference, depth) : LocalFrame{};
+            const Group* g = (s.group != 0) ? chart.FindGroup(s.group) : nullptr;
+            auto EmitSize = [&](double w, double h) {
+                if (frame.ok) {
+                    w = LocalToScreenW(chart, frame, w);
+                    h = LocalToScreenH(chart, frame, h);
+                }
+                out.hasExactSize = true;
+                out.exactSizeW = w;
+                out.exactSizeH = h;
+                out.size.cx = static_cast<LONG>(std::llround(w));
+                out.size.cy = static_cast<LONG>(std::llround(h));
+            };
+            double lt = local;
+            if (g) {
+                if (tMs < g->startMs) {
+                    continue;
+                }
+                out.hasSize = true;
+                if (tMs >= g->endMs) {
+                    EmitSize(static_cast<double>(s.to.cx), static_cast<double>(s.to.cy));
+                    continue;
+                }
+                lt = GroupLocal(*g);
+            } else {
+                if (local < s.startMs) {
+                    break;
+                }
+                out.hasSize = true;
+                if (local >= s.endMs) {
+                    EmitSize(static_cast<double>(s.to.cx), static_cast<double>(s.to.cy));
+                    continue;
+                }
+            }
+            const double span = s.endMs - s.startMs;
+            double u = (span > 0.0) ? (lt - s.startMs) / span : 1.0;
+            if (g) {
+                const bool whole = std::fabs(s.masterStartMs - g->startMs) < 0.5 &&
+                                   std::fabs(s.masterEndMs - g->endMs) < 0.5;
+                if (!whole) {
+                    u = std::clamp(u, 0.0, 1.0);
+                }
+            }
+            double w = static_cast<double>(s.from.cx) +
+                       (static_cast<double>(s.to.cx) - s.from.cx) * u;
+            double h = static_cast<double>(s.from.cy) +
+                       (static_cast<double>(s.to.cy) - s.from.cy) * u;
+            EmitSize(w, h);
+        }
+        // Mirror this clock's centre into the per-axis fields only when this clock
+        // actually produced a position; a later clock that only tweaks bpm must not
+        // wipe what an animateParameter track put into x / y.
+        if (wrotePosition) {
+            out.hasX = true;
+            out.hasY = true;
+            out.x = out.hasExactCenter ? out.exactCenterX : static_cast<double>(out.center.x);
+            out.y = out.hasExactCenter ? out.exactCenterY : static_cast<double>(out.center.y);
+        }
+
+        // animateParameter tracks override the property they animate, but only
+        // while they are running; outside their span move/size speak again.
+        for (const WindowParamSegment& p : c.winParams) {
+            if (p.window != windowIndex) {
+                continue;
+            }
+            const Group* pg = (p.group != 0) ? chart.FindGroup(p.group) : nullptr;
+            double lt = local;
+            if (pg) {
+                if (tMs < pg->startMs) {
+                    continue;
+                }
+                lt = (tMs < pg->endMs) ? GroupLocal(*pg) : p.endMs;
+            } else {
+                if (local < p.startMs || local >= p.endMs) {
+                    continue;
+                }
+            }
+            const double span = p.endMs - p.startMs;
+            double u = (span > 0.0) ? (lt - p.startMs) / span : 1.0;
+            u = std::clamp(u, 0.0, 1.0);
+            double value = p.from + (p.to - p.from) * u;
+            if (p.hasTransform && (p.prop == WindowParamProp::X ||
+                                   p.prop == WindowParamProp::Y)) {
+                CoordOrigin a = OriginOf(chart, tMs, p.fromCoord, depth);
+                CoordOrigin b = OriginOf(chart, tMs, p.toCoord, depth);
+                if (!a.ok) {
+                    a = b;
+                }
+                if (!b.ok) {
+                    b = a;
+                }
+                if (a.ok) {
+                    CoordOrigin mixed;
+                    mixed.ok = true;
+                    mixed.x = a.x + (b.x - a.x) * u;
+                    mixed.y = a.y + (b.y - a.y) * u;
+                    value = (p.prop == WindowParamProp::X) ? InSystemX(chart, mixed, value)
+                                                           : InSystemY(chart, mixed, value);
+                }
+            } else if (p.reference >= 0) {
+                const LocalFrame frame = FrameOf(chart, tMs, p.reference, depth);
+                if (frame.ok) {
+                    if (p.prop == WindowParamProp::X) {
+                        value = LocalToScreenX(chart, frame, value);
+                    } else if (p.prop == WindowParamProp::Y) {
+                        value = LocalToScreenY(chart, frame, value);
+                    } else if (p.prop == WindowParamProp::Width) {
+                        value = LocalToScreenW(chart, frame, value);
+                    } else {
+                        value = LocalToScreenH(chart, frame, value);
+                    }
+                }
+            }
+            if (p.prop == WindowParamProp::X || p.prop == WindowParamProp::Y) {
+                if (p.prop == WindowParamProp::X) {
+                    out.hasX = true;
+                    out.x = value;
+                } else {
+                    out.hasY = true;
+                    out.y = value;
+                }
+            } else {
+                out.hasSize = true;
+                if (p.prop == WindowParamProp::Width) {
+                    out.size.cx = static_cast<LONG>(std::llround(value));
+                } else {
+                    out.size.cy = static_cast<LONG>(std::llround(value));
+                }
+            }
+        }
+
+    }
+
+    // transform(…) { A } { B }: two trajectories of the same windows written in
+    // two coordinate systems. The result leaves A and enters B around
+    // `offset`, across a zone `overlay` wide, eased by the group's tangent.
+    for (const TransformSegment& tr : chart.transforms) {
+        if (!TargetsWindow(tr.windows)) {
+            continue;
+        }
+        const auto PositionOf = [&](const MoveSegment& m, double local) -> POINT {
+            const double span = m.endMs - m.startMs;
+            double u = (span > 0.0) ? (local - m.startMs) / span : 1.0;
+            u = std::clamp(u, 0.0, 1.0);
+            double x = 0.0;
+            double y = 0.0;
+            EvaluateBezier(m.points, u, x, y);
+            if (m.hasTransform) {
+                const CoordOrigin o = OriginOf(chart, tMs, m.fromCoord, depth);
+                if (o.ok) {
+                    x = InSystemX(chart, o, x);
+                    y = InSystemY(chart, o, y);
+                }
+            }
+            POINT p{};
+            p.x = static_cast<LONG>(std::llround(x));
+            p.y = static_cast<LONG>(std::llround(y));
+            return p;
+        };
+        double lo = std::min(tr.a.masterStartMs, tr.b.masterStartMs);
+        double hi = std::max(tr.a.masterEndMs, tr.b.masterEndMs);
+        const Group* g = (tr.group != 0) ? chart.FindGroup(tr.group) : nullptr;
+        if (g) {
+            lo = g->startMs;
+            hi = g->endMs;
+        }
+        const double span = hi - lo;
+        const double p = (span > 0.0) ? std::clamp((tMs - lo) / span, 0.0, 1.0) : 1.0;
+        double w = 0.0;
+        if (tr.overlay <= 1e-9) {
+            w = (p >= tr.offset) ? 1.0 : 0.0;
+        } else {
+            const double half = tr.overlay * 0.5;
+            w = std::clamp((p - (tr.offset - half)) / tr.overlay, 0.0, 1.0);
+        }
+        if (g) {
+            switch (g->mod) {
+            case GroupMod::TransformIn:
+            case GroupMod::TransformOut:
+            case GroupMod::TransformInOut:
+                w = EaseProgress(g->mod, w);
+                break;
+            default:
+                break;
+            }
+        }
+        // Each member is asked for its own local time; both are declared over the
+        // same master span, so one conversion per clock covers the pair.
+        double local = tMs;
+        const Clock* tc = nullptr;
+        for (const Clock& c : chart.clocks) {
+            if (c.number == tr.clock) {
+                tc = &c;
+                break;
+            }
+        }
+        if (tc) {
+            if (tc->number != 0) {
+                if (tMs < tc->startMs || tMs >= tc->endMs) {
+                    continue;
+                }
+                local = ClockLocalMs(*tc, tMs, chart.bpm);
+            }
+        }
+        const POINT pa = PositionOf(tr.a, local);
+        const POINT pb = PositionOf(tr.b, local);
+        const double x = static_cast<double>(pa.x) + (static_cast<double>(pb.x) - pa.x) * w;
+        const double y = static_cast<double>(pa.y) + (static_cast<double>(pb.y) - pa.y) * w;
+        out.hasPosition = true;
+        out.hasX = true;
+        out.hasY = true;
+        out.x = x;
+        out.y = y;
+        out.center.x = static_cast<LONG>(std::llround(x));
+        out.center.y = static_cast<LONG>(std::llround(y));
+    }
+
+    if (out.hasX && out.hasY) {
+        out.hasPosition = true;
+        out.center.x = static_cast<LONG>(std::llround(out.x));
+        out.center.y = static_cast<LONG>(std::llround(out.y));
+    }
+
+    for (SampleMemo& m : g_sampleMemo) {
+        if (m.chart == &chart && m.t != tMs) {
+            g_sampleMemo.clear();
+            break;
+        }
+    }
+    if (g_sampleMemo.size() < 64) {
+        g_sampleMemo.push_back(SampleMemo{ &chart, tMs, windowIndex, out });
+    }
+    return out;
+}
+
+ChartSample SampleChart(const Chart& chart, double tMs, int windowIndex) {
+    return SampleChartDepth(chart, tMs, windowIndex, 0);
+}
+
+ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex);
+
+namespace {
+
+double PxOfX(const Chart& chart, double v) {
+    return (chart.coords == CoordUnits::Percent) ? Screen().left + v * Screen().w : v;
+}
+
+double PxOfY(const Chart& chart, double v) {
+    return (chart.coords == CoordUnits::Percent) ? Screen().top + v * Screen().h : v;
+}
+
+} // namespace
+
+ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex, int depth) {
+    ObjectGeometry out;
+    const ChartObject* obj = chart.FindObject(objectIndex);
+    if (!obj) {
+        return out;
+    }
+    out.x = obj->x - obj->anchorX * obj->width;
+    out.y = obj->y - obj->anchorY * obj->height;
+    out.width = obj->width;
+    out.height = obj->height;
+    out.xPercent = obj->xPercent;
+    out.yPercent = obj->yPercent;
+    out.wPercent = obj->wPercent;
+    out.hPercent = obj->hPercent;
+    out.scale = obj->scale;
+    out.degree = obj->degree;
+    out.transparent = obj->transparent;
+    out.centerX = obj->centerX;
+    out.centerY = obj->centerY;
+    out.shapeWidth = obj->shapeWidth;
+    out.shapeHeight = obj->shapeHeight;
+    out.shapeWidthPercent = obj->hasShapeWidth ? obj->shapeWidthPercent : obj->wPercent;
+    out.shapeHeightPercent = obj->hasShapeHeight ? obj->shapeHeightPercent : obj->hPercent;
+    out.hasShapeWidth = obj->hasShapeWidth;
+    out.hasShapeHeight = obj->hasShapeHeight;
+    out.shapeRadius = obj->shapeRadius;
+    out.shapeRadiusPercent = obj->shapeRadiusPercent;
+    out.shapeRadiusSet = obj->hasShapeRadius;
+
+    // Where the object lives: an explicit system (screen / window / object) or
+    // the client box of the window that shows it (the original behaviour).
+    LocalFrame home{};
+    CoordOrigin base{};
+    if (obj->freeSpace) {
+        base = OriginOf(chart, tMs, obj->space, depth + 1);
+        if (!base.ok) {
+            base.ok = true;   // a broken reference falls back to the screen frame
+            base.x = Screen().left;
+            base.y = Screen().top;
+        }
+    } else {
+        home = FrameOf(chart, tMs, obj->window, depth + 1);
+    }
+
+    bool xPct = obj->xPercent;
+    bool yPct = obj->yPercent;
+    bool wPct = obj->wPercent;
+    bool hPct = obj->hPercent;
+    const auto SX = [&](double v, bool pct) {
+        if (obj->freeSpace) {
+            return InSystemX(chart, base, PxOfX(chart, v));
+        }
+        return home.ok ? home.left + (pct ? v * home.w : v) : PxOfX(chart, v);
+    };
+    const auto SY = [&](double v, bool pct) {
+        if (obj->freeSpace) {
+            return InSystemY(chart, base, PxOfY(chart, v));
+        }
+        return home.ok ? home.top + (pct ? v * home.h : v) : PxOfY(chart, v);
+    };
+    const auto SW = [&](double v, bool pct) {
+        if (obj->freeSpace) {
+            return pct ? v * Screen().w : v;
+        }
+        if (!home.ok) {
+            return pct ? v * Screen().w : v;
+        }
+        return pct ? v * home.w : v;
+    };
+    const auto SH = [&](double v, bool pct) {
+        if (obj->freeSpace) {
+            return pct ? v * Screen().h : v;
+        }
+        if (!home.ok) {
+            return pct ? v * Screen().h : v;
+        }
+        return pct ? v * home.h : v;
+    };
+
+    out.hasBox = true;
+    out.boxWidth = SW(out.width, wPct);
+    out.boxHeight = SH(out.height, hPct);
+    double sx = SX(out.x, xPct);
+    double sy = SY(out.y, yPct);
+
+    std::vector<const Clock*> ordered;
+    ordered.reserve(chart.clocks.size());
+    for (const Clock& c : chart.clocks) {
+        ordered.push_back(&c);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const Clock* a, const Clock* b) { return a->priority < b->priority; });
+
+    for (const Clock* cp : ordered) {
+        const Clock& c = *cp;
+        double local = tMs;
+        if (c.number != 0) {
+            if (tMs < c.startMs || tMs >= c.endMs) {
+                continue;
+            }
+            local = ClockLocalMs(c, tMs, chart.bpm);
+        }
+
+        auto GroupLocal = [&](const Group& g) -> double {
+            const double span = g.endMs - g.startMs;
+            if (span <= 0.0) {
+                return local;
+            }
+            const double f = EaseProgress(g.mod, (tMs - g.startMs) / span);
+            const double master = g.startMs + f * span;
+            if (c.number == 0) {
+                return master - c.startMs;
+            }
+            return ClockLocalMs(c, master, chart.bpm);
+        };
+
+        for (const ObjectParamSegment& p : c.objParams) {
+            if (p.object != objectIndex) {
+                continue;
+            }
+            const Group* pg = (p.group != 0) ? chart.FindGroup(p.group) : nullptr;
+            double lt = local;
+            if (pg) {
+                if (tMs < pg->startMs) {
+                    continue;
+                }
+                lt = (tMs < pg->endMs) ? GroupLocal(*pg) : p.endMs;
+            } else if (local < p.startMs || local >= p.endMs) {
+                continue;
+            }
+            const double span = p.endMs - p.startMs;
+            double u = (span > 0.0) ? (lt - p.startMs) / span : 1.0;
+            u = std::clamp(u, 0.0, 1.0);
+            const double value = p.from + (p.to - p.from) * u;
+
+            // A track can carry its own <transform>: x and y may then land in
+            // different systems, so each axis resolves its own origin here.
+            CoordOrigin mixed{};
+            if (p.hasTransform) {
+                CoordOrigin a = OriginOf(chart, tMs, p.fromCoord, depth + 1);
+                CoordOrigin b = OriginOf(chart, tMs, p.toCoord, depth + 1);
+                if (!a.ok) {
+                    a = b;
+                }
+                if (!b.ok) {
+                    b = a;
+                }
+                if (a.ok) {
+                    mixed.ok = true;
+                    mixed.x = a.x + (b.x - a.x) * u;
+                    mixed.y = a.y + (b.y - a.y) * u;
+                }
+            }
+
+            switch (p.prop) {
+            case ObjectParamProp::X:
+                out.xPercent = p.percent;
+                xPct = p.percent;
+                out.x = value - obj->anchorX * out.width;
+                sx = mixed.ok ? InSystemX(chart, mixed, PxOfX(chart, value)) -
+                                    obj->anchorX * SW(out.width, xPct)
+                              : SX(out.x, xPct);
+                break;
+            case ObjectParamProp::Y:
+                out.yPercent = p.percent;
+                yPct = p.percent;
+                out.y = value - obj->anchorY * out.height;
+                sy = mixed.ok ? InSystemY(chart, mixed, PxOfY(chart, value)) -
+                                    obj->anchorY * SH(out.height, yPct)
+                              : SY(out.y, yPct);
+                break;
+            case ObjectParamProp::Width: {
+                const double ax = out.x + obj->anchorX * out.width;
+                out.width = value;
+                wPct = p.percent;
+                out.wPercent = wPct;
+                out.x = ax - obj->anchorX * out.width;
+                out.boxWidth = SW(value, wPct);
+                sx = SX(out.x, xPct);
+                break;
+            }
+            case ObjectParamProp::Height: {
+                const double ay = out.y + obj->anchorY * out.height;
+                out.height = value;
+                hPct = p.percent;
+                out.hPercent = hPct;
+                out.y = ay - obj->anchorY * out.height;
+                out.boxHeight = SH(value, hPct);
+                sy = SY(out.y, yPct);
+                break;
+            }
+            case ObjectParamProp::Scale:
+                out.scale = value;
+                break;
+            case ObjectParamProp::Degree:
+                out.degree = value;
+                break;
+            case ObjectParamProp::Transparent:
+                out.transparent = std::clamp(value, 0.0, 1.0);
+                break;
+            case ObjectParamProp::ShapeWidth:
+                out.shapeWidth = value;
+                out.shapeWidthPercent = p.percent;
+                out.hasShapeWidth = true;
+                break;
+            case ObjectParamProp::ShapeHeight:
+                out.shapeHeight = value;
+                out.shapeHeightPercent = p.percent;
+                out.hasShapeHeight = true;
+                break;
+            case ObjectParamProp::ShapeRadius:
+                out.shapeRadius = value;
+                out.shapeRadiusPercent = p.percent;
+                out.shapeRadiusSet = true;
+                break;
+            }
+        }
+    }
+
+    // Uniform scale. The transform pivots around position.center, and the
+    // object is translated afterwards so position.anchor stays put.
+    const double scale = std::clamp(out.scale, 0.0, 1000.0);
+    out.scale = scale;
+    const double baseW = out.width;
+    const double baseH = out.height;
+    const double anchorX = out.x + obj->anchorX * baseW;
+    const double anchorY = out.y + obj->anchorY * baseH;
+    out.width = baseW * scale;
+    out.height = baseH * scale;
+    out.x = anchorX - obj->anchorX * out.width;
+    out.y = anchorY - obj->anchorY * out.height;
+    sx = SX(out.x, xPct);
+    sy = SY(out.y, yPct);
+    out.boxWidth = SW(out.width, wPct);
+    out.boxHeight = SH(out.height, hPct);
+
+    if (!out.hasShapeWidth) {
+        out.shapeWidth = out.width;
+        out.shapeWidthPercent = wPct;
+    } else {
+        out.shapeWidth *= scale;
+    }
+    if (!out.hasShapeHeight) {
+        out.shapeHeight = out.height;
+        out.shapeHeightPercent = hPct;
+    } else {
+        out.shapeHeight *= scale;
+    }
+    if (!out.shapeRadiusPercent) {
+        out.shapeRadius *= scale;
+    }
+
+    out.boxX = sx;
+    out.boxY = sy;
+    return out;
+}
+
+ObjectGeometry SampleObject(const Chart& chart, double tMs, int objectIndex) {
+    return SampleObjectDepth(chart, tMs, objectIndex, 0);
+}
+
+ObjectScreenBox ObjectScreenBoxDepth(const Chart& chart, double tMs, int objectIndex, int depth) {
+    ObjectScreenBox box;
+    const ObjectGeometry g = SampleObjectDepth(chart, tMs, objectIndex, depth);
+    if (!g.hasBox) {
+        return box;
+    }
+    box.ok = true;
+    box.x = g.boxX;
+    box.y = g.boxY;
+    box.width = g.boxWidth;
+    box.height = g.boxHeight;
+    return box;
+}
+
+ObjectScreenBox ObjectScreenBoxAt(const Chart& chart, double tMs, int objectIndex) {
+    return ObjectScreenBoxDepth(chart, tMs, objectIndex, 0);
+}
+
+
+std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex) {
+    std::vector<int> windows;
+    const ChartObject* obj = chart.FindObject(objectIndex);
+    if (!obj) {
+        return windows;
+    }
+    auto addDefault = [&]() {
+        if (obj->window >= 0) {
+            windows.push_back(obj->window);
+        } else {
+            for (const ChartWindow& w : chart.windows) {
+                windows.push_back(w.index);
+            }
+        }
+    };
+    bool anyShow = false;
+    for (const Clock& c : chart.clocks) {
+        for (const ObjectShowSegment& s : c.shows) {
+            if (s.object != objectIndex) {
+                continue;
+            }
+            anyShow = true;
+            if (tMs < s.masterStartMs || tMs >= s.masterEndMs) {
+                continue;
+            }
+            if (s.windows.empty()) {
+                addDefault();
+            } else {
+                windows.insert(windows.end(), s.windows.begin(), s.windows.end());
+            }
+        }
+    }
+    if (!anyShow) {
+        addDefault();   // no showObject: all stage windows unless a legacy home is set
+    }
+    std::sort(windows.begin(), windows.end());
+    windows.erase(std::unique(windows.begin(), windows.end()), windows.end());
+    return windows;
+}
+
+std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int windowIndex) {
+    std::vector<DrawnObject> out;
+    for (const ChartObject& o : chart.objects) {
+        const std::vector<int> windows = ObjectWindowsAt(chart, tMs, o.index);
+        if (std::find(windows.begin(), windows.end(), windowIndex) == windows.end()) {
+            continue;
+        }
+        const ObjectGeometry g = SampleObject(chart, tMs, o.index);
+        DrawnObject d;
+        d.index = o.index;
+        d.layer = o.layer;
+        if (o.freeSpace) {
+            const ObjectScreenBox box = ObjectScreenBoxDepth(chart, tMs, o.index, 0);
+            if (!box.ok) {
+                continue;
+            }
+            d.space = 1;
+            d.x = box.x;
+            d.y = box.y;
+            d.width = box.width;
+            d.height = box.height;
+            d.xPercent = false;
+            d.yPercent = false;
+            d.wPercent = false;
+            d.hPercent = false;
+        } else {
+            d.x = g.x;
+            d.y = g.y;
+            d.width = g.width;
+            d.height = g.height;
+            d.xPercent = g.xPercent;
+            d.yPercent = g.yPercent;
+            d.wPercent = g.wPercent;
+            d.hPercent = g.hPercent;
+        }
+        d.text = o.text;
+        d.shapeKind = static_cast<int>(o.shapeKind);
+        d.shapeRadius = g.shapeRadius;
+        d.shapeRadiusPercent = g.shapeRadiusPercent;
+        d.shapeRadiusSet = g.shapeRadiusSet;
+        d.degree = g.degree;
+        d.centerX = g.centerX;
+        d.centerY = g.centerY;
+        d.hasShapeWidth = g.hasShapeWidth;
+        d.hasShapeHeight = g.hasShapeHeight;
+        if (g.hasShapeWidth) {
+            d.shapeWidth = o.freeSpace && g.shapeWidthPercent
+                               ? g.shapeWidth * Screen().w
+                               : g.shapeWidth;
+            d.shapeWidthPercent = o.freeSpace ? false : g.shapeWidthPercent;
+        }
+        if (g.hasShapeHeight) {
+            d.shapeHeight = o.freeSpace && g.shapeHeightPercent
+                                ? g.shapeHeight * Screen().h
+                                : g.shapeHeight;
+            d.shapeHeightPercent = o.freeSpace ? false : g.shapeHeightPercent;
+        }
+        double alpha = 1.0;
+        if (const ChartColor* c = chart.FindColor(o.colorIndex)) {
+            d.colorR = c->r;
+            d.colorG = c->g;
+            d.colorB = c->b;
+            alpha = static_cast<double>(c->a) / 255.0;
+        }
+        d.colorA = alpha * (1.0 - std::clamp(g.transparent, 0.0, 1.0));
+
+        double textAlpha = 1.0;
+        if (const ChartColor* tc = chart.FindColor(o.textColorIndex)) {
+            d.textR = tc->r;
+            d.textG = tc->g;
+            d.textB = tc->b;
+            textAlpha = static_cast<double>(tc->a) / 255.0;
+        } else if (o.shapeKind == ObjectShapeKind::None && o.colorIndex >= 0) {
+            if (const ChartColor* base = chart.FindColor(o.colorIndex)) {
+                d.textR = base->r;
+                d.textG = base->g;
+                d.textB = base->b;
+                textAlpha = static_cast<double>(base->a) / 255.0;
+            }
+        }
+        d.textA = textAlpha * (1.0 - std::clamp(g.transparent, 0.0, 1.0));
+        out.push_back(std::move(d));
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const DrawnObject& a, const DrawnObject& b) {
+                         if (std::fabs(a.layer - b.layer) > 1e-9) {
+                             return a.layer < b.layer;
+                         }
+                         // Same layer keeps the historical order: the later
+                         // declaration draws on top.
+                         return a.index < b.index;
+                     });
+    return out;
+}
+
+} // namespace wmove
+
+
+

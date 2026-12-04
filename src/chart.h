@@ -314,15 +314,6 @@ enum class ObjectShapeKind : int {
     Rounded = 3,
 };
 
-// Which object syntax produced a chart. The two families deliberately do not
-// share an addObject / addColor parser: `legacy` keeps the historical flat
-// fields, `grouped` uses the six groups (size / position / fill / border /
-// text / shape). A chart file selects one with `Syntax: legacy|grouped`.
-enum class ChartSyntax : int {
-    Legacy = 0,
-    Grouped = 1,
-};
-
 // A colour resource is either one solid colour or a gradient. Gradient stops
 // keep their own alpha so a colour ramp can fade out independently of the
 // object's `transparent`.
@@ -357,13 +348,11 @@ struct ColorPaint {
     std::vector<ColorStop> stops;
 };
 
-// addColor(index: N, value: "#RRGGBB" [, alpha: 0.5])
 // addColor(index: N, type: pure, rgb: "#RRGGBB", transparent: 0)
 // addColor(index: N, type: gradient, gradientType: linear, direction: 90,
 //          colorGroup((0.0, "#1F1E33", 0), (1.0, "#FFE8A3", 0)))
-// A reusable colour resource. Objects refer to it by index. The legacy fields
-// `r/g/b/a` stay the authoritative value of a pure colour, so old compiled
-// tables and old charts keep working unchanged.
+// A reusable colour resource. Objects refer to it by index. `r/g/b/a` hold the
+// resolved colour of a pure colour; gradients fill `stops`.
 struct ChartColor {
     int      index = 0;     // 0..65535, unique within the whole chart
     size_t   line = 0;
@@ -379,7 +368,6 @@ struct ChartColor {
 };
 
 enum class FillKind : int {
-    Legacy = -1,   // old flat syntax: follow shape / color fields
     None = 0,
     Color = 1,
     Image = 2,
@@ -409,11 +397,12 @@ enum class TextDirection : int {
     Vertical = 1,
 };
 
-// addShape(index: N, type: rectangle | round | rounded [, radius: 24px])
+// Shape resources (`ChartShape` / `Chart.shapes`) are no longer declarable from
+// a chart: `shape` is the sixth parameter group of addObject. The table stays in
+// the compiled layout, always empty, so older tables still load.
 // `radius` only matters for `rounded`: a bare number is a fraction of the
 // shorter side (0.1 = 10%), a `px` value is absolute pixels, `pt` also means a
-// fraction. A shape is a resource so several objects can share one; future
-// kinds may add sides/points without changing addObject.
+// fraction.
 struct ChartShape {
     int              index = 0;
     size_t           line = 0;
@@ -422,32 +411,30 @@ struct ChartShape {
     bool             radiusPercent = true;   // true = fraction of min(w, h)
 };
 
-// addObject(index: N, x: …, y: …, width: …, height: …,
-//           [, text: "…"] [, shape: N | rectangle | round | rounded]
-//           [, color: N] [, textColor: N] [, transparent: 0.25] [, degree: 15] [, radius: 24px])
+// addObject(index: N,
+//           size: (width, height, degree, scale, fixed),
+//           position: (x, y, layer, anchor, center),
+//           fill: (type: none | color | img, color, path),
+//           border: (type: none | line, lineType, color, thick),
+//           text: (content, align, margin, direction, font, color),
+//           shape: (type: rect | round | rounded, radius, width, height))
 // An object of the score, like a shape on a PowerPoint slide. It belongs to the
 // screen, not to a window: no `window` argument is needed. Its geometry lives in
 // absolute screen coordinates, and the windows listed by showObject are only
-// viewports that clip a slice of it. `window` is an optional legacy default
-// viewport; omitted, the object appears in every stage window unless showObject
-// narrows it down. `space: view` goes back to the older behaviour where the
-// object is laid out in the client area of whichever window is showing it (and
-// follows that window when it moves or resizes); it therefore needs `window`.
-// Only self-generated stage windows can show objects — a borrowed desktop
-// window belongs to another process and cannot be painted into.
+// viewports that clip a slice of it. `window` is an optional default viewport;
+// omitted, the object appears in every stage window unless showObject narrows it
+// down. `space: view` lays the object out in the client area of whichever window
+// is showing it (and follows that window when it moves or resizes); it therefore
+// needs `window`. Only self-generated stage windows can show objects — a borrowed
+// desktop window belongs to another process and cannot be painted into.
 // Coordinates and sizes follow CoordUnits: in screen space `percent` is a
 // fraction of the virtual screen; in `space: view` it is a fraction of the
 // window client rectangle captured at t=0 (a fixed viewport, not a parent).
-// Objects are painted in ascending index order, so a bigger index covers a
-// smaller one.
+// Objects are painted by ascending layer, then ascending index.
 //
-// Style: `shape` fills the object box (a reference to addShape, or an inline
-// kind); `color` references addColor and paints the fill (or, on a text-only
-// object, the label); `textColor` references addColor for the label alone.
-// `transparent` is 0..1 (0 opaque, 1 invisible) and multiplies the colour's own
-// alpha; `degree` rotates fill and label clockwise around the box centre. Text
-// is optional when a shape is present, so a pure shape is valid. A filled object
-// defaults its label to near-white; textColor overrides that.
+// anchor is the point pinned to position (x, y); centre (spelled `center` in the
+// chart) is the pivot for degree / scale. Both are fractions of the object box.
+// Text is optional when a shape is present, so a pure shape is valid.
 struct ChartObject {
     int          index = 0;     // 0..65535, unique within the whole chart
     int          window = -1;   // optional default viewport; -1 = all stage windows
@@ -475,13 +462,11 @@ struct ChartObject {
     CoordSystem  space{};
     std::wstring text;
 
-    // Style. `colorIndex` -1 = the default near-white label colour. `shapeIndex`
-    // -1 with `shapeKind != None` means an inline shape keyword; otherwise the
-    // kind/radius come from the referenced addShape (with an optional per-object
-    // `radius` override). `transparent` 0..1, `degree` clockwise.
+    // Style. `colorIndex` / `textColorIndex` are -1 until the text group or the
+    // fill group names an addColor. `shapeKind` None means no fill shape at all
+    // (a text-only object). `transparent` 0..1, `degree` clockwise.
     int              colorIndex = -1;
     int              textColorIndex = -1;   // -1 = default (see painter rules)
-    int              shapeIndex = -1;
     ObjectShapeKind  shapeKind = ObjectShapeKind::None;
     double           shapeRadius = 0.0;
     bool             shapeRadiusPercent = true;
@@ -499,7 +484,7 @@ struct ChartObject {
     bool             hasShapeWidth = false;
     bool             hasShapeHeight = false;
 
-    // ---- Six-group model (Syntax: grouped) --------------------------------
+    // ---- The six parameter groups -------------------------------------------
     // Anchor and centre are both fractions of the object box: anchor is the
     // point pinned to position (x, y), centre is the pivot for scale / degree.
     // Anchor defaults to the top-left; centre defaults to the geometric centre.
@@ -508,7 +493,7 @@ struct ChartObject {
     double           centerX = 0.5;
     double           centerY = 0.5;
     bool             fixed = false;   // height follows width when only width is given
-    FillKind         fillKind = FillKind::Legacy;
+    FillKind         fillKind = FillKind::None;
     std::wstring     imagePath;       // fill.type:img, relative to the chart file
     BorderKind       borderKind = BorderKind::None;
     BorderLine       borderLine = BorderLine::Solid;
@@ -537,7 +522,6 @@ struct ChartObject {
 
 struct Chart {
     std::wstring sourcePath;
-    ChartSyntax  syntax = ChartSyntax::Legacy;
     std::wstring targetTitle;
     double       audioOffsetMs = 0.0;
     double       bpm = 0.0;
@@ -550,7 +534,7 @@ struct Chart {
     std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
     std::vector<ChartWindow> windows;   // addWindow declarations, in file order
     std::vector<ChartColor> colors;     // addColor declarations, in file order
-    std::vector<ChartShape> shapes;     // addShape declarations, in file order
+    std::vector<ChartShape> shapes;     // reserved, always empty (no addShape)
     std::vector<ChartObject> objects;   // addObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
 
@@ -617,9 +601,8 @@ struct DrawnObject {
     // client box); 1 = absolute screen pixels already resolved at this instant.
     int          space = 0;
     std::wstring text;
-    // Resolved style: the colour is already mixed with the object's own
-    // `transparent`, so the painter only needs the final alpha. `shapeKind`
-    // None means "text only" (legacy objects); otherwise the box is filled.
+    // Resolved style. `shapeKind` None means "text only"; otherwise the box is
+    // filled with `fillPaint` (or the image at `imagePath`).
     int              shapeKind = 0;   // ObjectShapeKind
     double           shapeRadius = 0.0;
     bool             shapeRadiusPercent = true;
@@ -631,23 +614,14 @@ struct DrawnObject {
     bool             shapeHeightPercent = true;
     bool             hasShapeWidth = false;
     bool             hasShapeHeight = false;
-    int              colorR = 232;
-    int              colorG = 235;
-    int              colorB = 246;
-    double           colorA = 1.0;
-    int              textR = 232;
-    int              textG = 235;
-    int              textB = 246;
-    double           textA = 1.0;
     double           degree = 0.0;
     double           centerX = 0.5;
     double           centerY = 0.5;
 
-    // Grouped-syntax extras. `fillPaint` already carries the object's own
-    // `transparent`; the border paint and the text paint are likewise final.
-    int              fillKind = static_cast<int>(FillKind::Legacy);
+    // Paints are final: alpha already includes the object's `transparent`.
+    int              fillKind = static_cast<int>(FillKind::None);
     ColorPaint       fillPaint;
-    ColorPaint       textPaint;
+    ColorPaint       textPaint;   // default = near white
     std::wstring     imagePath;
     int              borderKind = static_cast<int>(BorderKind::None);
     int              borderLine = static_cast<int>(BorderLine::Solid);
@@ -733,16 +707,13 @@ std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex
 std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int windowIndex);
 
 // Parses chart text. `error` receives a message that always carries the 1-based
-// line number. Returns false on any structural problem. `syntax` is the
-// fallback when the file has no `Syntax:` header; the header wins.
-bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error,
-                    ChartSyntax syntax = ChartSyntax::Legacy);
+// line number. Returns false on any structural problem.
+bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error);
 
 // Reads a file (UTF-8 with or without BOM, or the ANSI code page), then parses it.
 // On failure a "<name>.error.txt" file is written next to the chart; on success
 // a stale one is removed.
-bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error,
-                   ChartSyntax syntax = ChartSyntax::Legacy);
+bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error);
 
 // Collects the statements of every clock that exists at timeline position t (ms)
 // and lets later clocks override earlier ones. Statements longer than a clock's

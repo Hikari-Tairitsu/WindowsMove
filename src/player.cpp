@@ -301,21 +301,7 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
         if (bw <= 1.0 || bh <= 1.0) {
             continue;
         }
-        const bool grouped = o.fillKind >= 0;
-        if (!grouped && o.colorA <= 0.0001) {
-            continue;
-        }
 
-        const int alpha = static_cast<int>(
-            std::lround(std::clamp(o.colorA, 0.0, 1.0) * 255.0));
-        const gdip::SolidBrush legacyBrush(gdip::Color(
-            static_cast<BYTE>(alpha), static_cast<BYTE>(o.colorR),
-            static_cast<BYTE>(o.colorG), static_cast<BYTE>(o.colorB)));
-        const int textAlpha =
-            static_cast<int>(std::lround(std::clamp(o.textA, 0.0, 1.0) * 255.0));
-        const gdip::SolidBrush legacyTextBrush(gdip::Color(
-            static_cast<BYTE>(textAlpha), static_cast<BYTE>(o.textR),
-            static_cast<BYTE>(o.textG), static_cast<BYTE>(o.textB)));
         const gdip::RectF box(static_cast<float>(left), static_cast<float>(top),
                               static_cast<float>(bw), static_cast<float>(bh));
         double sw = o.hasShapeWidth ? axis(o.shapeWidth, w, o.shapeWidthPercent) : bw;
@@ -341,32 +327,25 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
             graphics.TranslateTransform(-cx, -cy);
         }
 
-        // Fill: the grouped model distinguishes none / colour / image, while
-        // the legacy model derives it from shapeKind + colorA.
-        bool needFill = (o.shapeKind != static_cast<int>(ObjectShapeKind::None));
-        if (grouped && o.fillKind == static_cast<int>(FillKind::None)) {
-            needFill = false;
-        }
-        if (needFill) {
-            if (grouped && o.fillKind == static_cast<int>(FillKind::Image) &&
-                !o.imagePath.empty()) {
-                std::shared_ptr<gdip::Image> image = LoadImageCached(o.imagePath);
-                if (image) {
-                    gdip::GraphicsState imageState = graphics.Save();
-                    graphics.SetClip(&shapePath, gdip::CombineModeIntersect);
-                    graphics.DrawImage(image.get(), shapeBox);
-                    graphics.Restore(imageState);
-                }
-            } else if (grouped && o.fillKind == static_cast<int>(FillKind::Color)) {
-                if (o.fillPaint.kind == ColorKind::Surround && !o.fillPaint.stops.empty()) {
-                    FillSurround(graphics, shapeBox, o.fillPaint, shapePath);
-                } else {
-                    std::unique_ptr<gdip::Brush> brush =
-                        MakePaintBrush(o.fillPaint, shapeBox);
-                    graphics.FillPath(brush.get(), &shapePath);
-                }
-            } else if (!grouped) {
-                graphics.FillPath(&legacyBrush, &shapePath);
+        // Fill: none / colour / image. The shape path may exist without a fill
+        // (outline only), which is why fillKind is checked on its own.
+        if (o.shapeKind != static_cast<int>(ObjectShapeKind::None) &&
+            o.fillKind == static_cast<int>(FillKind::Image) && !o.imagePath.empty()) {
+            std::shared_ptr<gdip::Image> image = LoadImageCached(o.imagePath);
+            if (image) {
+                gdip::GraphicsState imageState = graphics.Save();
+                graphics.SetClip(&shapePath, gdip::CombineModeIntersect);
+                graphics.DrawImage(image.get(), shapeBox);
+                graphics.Restore(imageState);
+            }
+        } else if (o.shapeKind != static_cast<int>(ObjectShapeKind::None) &&
+                   o.fillKind == static_cast<int>(FillKind::Color)) {
+            if (o.fillPaint.kind == ColorKind::Surround && !o.fillPaint.stops.empty()) {
+                FillSurround(graphics, shapeBox, o.fillPaint, shapePath);
+            } else {
+                std::unique_ptr<gdip::Brush> brush =
+                    MakePaintBrush(o.fillPaint, shapeBox);
+                graphics.FillPath(brush.get(), &shapePath);
             }
         }
 
@@ -440,15 +419,12 @@ void DrawStageObjects(HDC dc, const StageContent& content, const RECT& rc) {
                 }
             }
             gdip::Font font(family.get(), size, style, gdip::UnitPixel);
-            if (grouped && !o.textPaint.stops.empty()) {
+            if (!o.textPaint.stops.empty()) {
                 std::unique_ptr<gdip::Brush> brush = MakePaintBrush(o.textPaint, textBox);
                 graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format, brush.get());
-            } else if (grouped) {
+            } else {
                 gdip::SolidBrush brush(ToGdi(o.textPaint));
                 graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format, &brush);
-            } else if (textAlpha > 0) {
-                graphics.DrawString(o.text.c_str(), -1, &font, textBox, &format,
-                                    &legacyTextBrush);
             }
         }
 
@@ -849,6 +825,28 @@ bool WindowPlayer::HasObjects() const {
 
 namespace {
 
+bool SamePaint(const ColorPaint& p, const ColorPaint& q) {
+    if (p.kind != q.kind || p.r != q.r || p.g != q.g || p.b != q.b || p.a != q.a ||
+        p.stops.size() != q.stops.size()) {
+        return false;
+    }
+    const auto close = [](double x, double y) { return std::fabs(x - y) <= 1e-6; };
+    if (p.kind != ColorKind::Pure &&
+        (!close(p.direction, q.direction) || !close(p.controlX, q.controlX) ||
+         !close(p.controlY, q.controlY))) {
+        return false;
+    }
+    for (size_t i = 0; i < p.stops.size(); ++i) {
+        const ColorStop& s = p.stops[i];
+        const ColorStop& t = q.stops[i];
+        if (s.r != t.r || s.g != t.g || s.b != t.b || s.a != t.a ||
+            !close(s.ratio, t.ratio)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObject>& b) {
     if (a.size() != b.size()) {
         return false;
@@ -865,12 +863,16 @@ bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObjec
             p.hasShapeWidth != q.hasShapeWidth || p.hasShapeHeight != q.hasShapeHeight ||
             p.shapeWidthPercent != q.shapeWidthPercent ||
             p.shapeHeightPercent != q.shapeHeightPercent ||
-            p.colorR != q.colorR || p.colorG != q.colorG || p.colorB != q.colorB ||
-            p.textR != q.textR || p.textG != q.textG || p.textB != q.textB ||
+            p.fillKind != q.fillKind || p.imagePath != q.imagePath ||
+            p.borderKind != q.borderKind || p.borderLine != q.borderLine ||
+            p.borderThickPercent != q.borderThickPercent ||
+            !SamePaint(p.fillPaint, q.fillPaint) ||
+            !SamePaint(p.textPaint, q.textPaint) ||
+            !SamePaint(p.borderPaint, q.borderPaint) ||
+            !close(p.borderThick, q.borderThick) ||
             !close(p.shapeRadius, q.shapeRadius) ||
             !close(p.shapeWidth, q.shapeWidth) || !close(p.shapeHeight, q.shapeHeight) ||
-            !close(p.colorA, q.colorA) ||
-            !close(p.textA, q.textA) || !close(p.degree, q.degree) ||
+            !close(p.degree, q.degree) ||
             !close(p.x, q.x) || !close(p.y, q.y) ||
             !close(p.width, q.width) || !close(p.height, q.height)) {
             return false;

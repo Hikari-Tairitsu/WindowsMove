@@ -43,7 +43,6 @@ constexpr int kIdList   = 2008;
 constexpr int kIdSpawn  = 2009;
 constexpr int kIdSpeedEdit = 2012;   // typed speed, 0.25x .. 4.00x
 constexpr int kIdProgEdit  = 2013;   // typed playhead, in seconds
-constexpr int kIdSyntax    = 2014;   // legacy / grouped object syntax
 constexpr int kIdSpeed  = 2010;
 constexpr int kIdProgress = 2011;
 
@@ -53,7 +52,6 @@ HWND g_btnReload = nullptr;
 HWND g_btnPlay   = nullptr;
 
 HWND g_btnCompile = nullptr;
-HWND g_syntax     = nullptr;
 HWND g_btnBind   = nullptr;
 HWND g_btnUnbind = nullptr;
 HWND g_btnSpawn  = nullptr;
@@ -71,7 +69,6 @@ bool g_progTyping  = false;   // same for the progress box
 HWND g_info      = nullptr;
 HWND g_status    = nullptr;
 HFONT g_font     = nullptr;
-wmove::ChartSyntax g_defaultSyntax = wmove::ChartSyntax::Legacy;
 
 wmove::Chart        g_chart;
 wmove::WindowPlayer g_player;
@@ -91,15 +88,6 @@ double              g_fps = 0.0;
 ULONGLONG           g_fpsSince = 0;
 
 void RefreshInfo(bool force);
-
-wmove::ChartSyntax CurrentSyntax() {
-    if (g_syntax == nullptr) {
-        return g_defaultSyntax;
-    }
-    return (SendMessageW(g_syntax, CB_GETCURSEL, 0, 0) == 1)
-               ? wmove::ChartSyntax::Grouped
-               : wmove::ChartSyntax::Legacy;
-}
 
 void SetStatus(const std::wstring& text) {
     if (g_status) {
@@ -502,7 +490,7 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
         }
         parsed = synth;
     } else {
-        if (!wmove::LoadChartFile(path, parsed, error, CurrentSyntax())) {
+        if (!wmove::LoadChartFile(path, parsed, error)) {
             SetStatus(L"谱面读取失败：" + error);
             return false;
         }
@@ -975,22 +963,10 @@ void CreateControls(HWND parent) {
     g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 200, 30, kIdPlay);
     g_btnCompile = make(L"BUTTON", L"编译为 .wmb", BS_PUSHBUTTON, 16, 130, 200, 30,
                         kIdCompile);
-    g_syntax = CreateWindowExW(0, L"COMBOBOX", L"",
-                               WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                               16, 164, 200, 120, parent,
-                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSyntax)),
-                               inst, nullptr);
-    SendMessageW(g_syntax, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
-    SendMessageW(g_syntax, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"旧写法 legacy"));
-    SendMessageW(g_syntax, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"六组写法 grouped"));
-    SendMessageW(g_syntax, CB_SETCURSEL,
-                 g_defaultSyntax == wmove::ChartSyntax::Grouped ? 1 : 0, 0);
-    make(L"STATIC", L"对象写法（载入 / 编译时生效）", SS_LEFT, 232, 170, 272, 18, 0);
-
-    g_lblProgress = make(L"STATIC", L"进度：-- / --", SS_LEFT, 16, 198, 200, 18, 0);
+    g_lblProgress = make(L"STATIC", L"进度：-- / --", SS_LEFT, 16, 164, 200, 18, 0);
     g_progBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
                                 WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
-                                16, 218, 200, 26, parent,
+                                16, 184, 200, 26, parent,
                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdProgress)),
                                 inst, nullptr);
     SendMessageW(g_progBar, TBM_SETRANGE, TRUE, MAKELPARAM(0, 1000));
@@ -998,32 +974,32 @@ void CreateControls(HWND parent) {
     SendMessageW(g_progBar, TBM_SETPOS, TRUE, 0);
 
     g_progEdit = make(L"EDIT", L"0.00", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
-                      232, 220, 120, 24, kIdProgEdit);
+                      232, 186, 120, 24, kIdProgEdit);
     g_progOldProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(g_progEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
-    g_lblProgUnit = make(L"STATIC", L"秒", SS_LEFT, 358, 226, 24, 18, 0);
+    g_lblProgUnit = make(L"STATIC", L"秒", SS_LEFT, 358, 192, 24, 18, 0);
 
     g_list      = CreateWindowExW(0, L"COMBOBOX", L"",
                                   WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                  16, 254, 488, 200, parent,
+                                  16, 220, 488, 200, parent,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)),
                                   inst, nullptr);
     SendMessageW(g_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
-    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 288, 150, 30, kIdBind);
-    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 174, 288, 150, 30, kIdUnbind);
-    g_btnSpawn  = make(L"BUTTON", L"自行生成", BS_PUSHBUTTON, 332, 288, 172, 30, kIdSpawn);
+    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 254, 150, 30, kIdBind);
+    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 174, 254, 150, 30, kIdUnbind);
+    g_btnSpawn  = make(L"BUTTON", L"自行生成", BS_PUSHBUTTON, 332, 254, 172, 30, kIdSpawn);
 
     g_info = make(L"STATIC", L"", SS_LEFT, 232, 12, 272, 150, 0);
 
-    g_lblSpeed = make(L"STATIC", L"倍速", SS_LEFT, 16, 326, 40, 20, 0);
+    g_lblSpeed = make(L"STATIC", L"倍速", SS_LEFT, 16, 292, 40, 20, 0);
     g_speedEdit = make(L"EDIT", L"1.00", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
-                       58, 323, 64, 24, kIdSpeedEdit);
+                       58, 289, 64, 24, kIdSpeedEdit);
     g_speedOldProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(g_speedEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
-    make(L"STATIC", L"x　0.25 ~ 4.00", SS_LEFT, 128, 326, 150, 18, 0);
+    make(L"STATIC", L"x　0.25 ~ 4.00", SS_LEFT, 128, 292, 150, 18, 0);
     g_speedBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
                                  WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
-                                 16, 348, 488, 30, parent,
+                                 16, 314, 488, 30, parent,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSpeed)),
                                  inst, nullptr);
     SendMessageW(g_speedBar, TBM_SETRANGE, TRUE, MAKELPARAM(25, 400));
@@ -1032,7 +1008,7 @@ void CreateControls(HWND parent) {
 
     g_status = make(L"STATIC",
                     L"把 .txt 谱面拖进这个窗口，或点「载入谱面…」。",
-                    SS_LEFT, 16, 388, 488, 64, 0);
+                    SS_LEFT, 16, 354, 488, 64, 0);
 }
 
 LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1074,14 +1050,6 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case kIdSpawn:
                     SpawnSelected();
                     return 0;
-                case kIdSyntax:
-                    if (HIWORD(wp) == CBN_SELCHANGE && !g_chartPath.empty()) {
-                        const size_t n = g_chartPath.size();
-                        if (!(n > 4 && _wcsicmp(g_chartPath.c_str() + n - 4, L".wmb") == 0)) {
-                            LoadChartFromFile(g_chartPath, false);
-                        }
-                    }
-                    return 0;
                 default:
                     break;
             }
@@ -1119,14 +1087,6 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void SetSpeedScale(double scale) { ApplySpeed(scale); }
 
-void SetDefaultSyntax(wmove::ChartSyntax syntax) {
-    g_defaultSyntax = syntax;
-    if (g_syntax) {
-        SendMessageW(g_syntax, CB_SETCURSEL,
-                     syntax == wmove::ChartSyntax::Grouped ? 1 : 0, 0);
-    }
-}
-
 bool LoadChart(const std::wstring& path, bool playNow) {
     return LoadChartFromFile(path, playNow);
 }
@@ -1150,7 +1110,7 @@ bool Init(HINSTANCE instance) {
     wc.lpszClassName = kPanelClass;
     RegisterClassExW(&wc);
 
-    RECT want{ 0, 0, 520, 462 };
+    RECT want{ 0, 0, 520, 424 };
     AdjustWindowRectEx(&want, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                        FALSE, 0);
 
