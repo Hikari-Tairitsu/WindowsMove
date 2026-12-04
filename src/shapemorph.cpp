@@ -33,6 +33,10 @@ constexpr int    kGrid = 128;           // field resolution
 constexpr double kGridPad = 0.04;      // field margin around the box
 constexpr double kCornerCos = 0.9063;  // cos(25 deg): a turn sharper than this is a corner
 
+// Defined with the field tracer, needed here to line both sides up at the same
+// place before their corners are compared.
+double RayStart(const std::vector<Pt>& c);
+
 void PushUnique(std::vector<Pt>& list, Pt p) {
     if (!list.empty()) {
         const Pt& back = list.back();
@@ -293,27 +297,299 @@ bool Resample(const std::vector<Pt>& c, int count, std::vector<Pt>& out) {
     return true;
 }
 
-// The cyclic shift that puts B's vertices closest to A's. A star and the same
-// star rotated by half a spike must pair spike to spike, not spike to valley.
-size_t BestShift(const std::vector<Pt>& a, const std::vector<Pt>& b) {
-    const size_t n = a.size();
-    size_t best = 0;
-    double bestCost = -1.0;
-    for (size_t k = 0; k < n; ++k) {
-        double cost = 0.0;
-        for (size_t j = 0; j < n; ++j) {
-            const Pt& p = a[j];
-            const Pt& q = b[(j + k) % n];
-            const double dx = p.x - q.x;
-            const double dy = p.y - q.y;
-            cost += dx * dx + dy * dy;
+// ---------------------------------------------------------------------------
+// Align: correspondence by matching corners, then sliding vertices along it.
+//
+// Both outlines are walked from the same place -- where the +x ray from the area
+// centroid leaves the shape -- and their corners are matched monotonically: a
+// corner either pairs with a corner on the other side, or is skipped and lands
+// on the other side's edge. Skipping is the point. A cross has twelve corners, a
+// block arrow seven; a rigid "shift one point list against the other" can only
+// rotate them against each other and leaves the cross's two upright arms folding
+// sideways through the body. Matching, skipping and then spreading points along
+// the edges in between lets the arms collapse into the arrow's outline instead.
+// ---------------------------------------------------------------------------
+
+struct Loop {
+    std::vector<Pt>     pts;
+    std::vector<double> cum;     // pts.size() + 1; back() is the perimeter
+    std::vector<double> corner;  // arc position of each corner, u in [0, 1)
+};
+
+double Frac(double v) {
+    v -= std::floor(v);
+    return v < 0.0 ? v + 1.0 : v;
+}
+
+// Rotates a polygon so that vertex 0 is the first one at or after the ray exit,
+// then records perimeter and corner positions. Two shapes lined up this way have
+// comparable arc positions; without it a star's first vertex and a heptagon's are
+// unrelated points and "0.2 of the way round" means two different things.
+bool MakeLoop(std::vector<Pt> poly, Loop& out) {
+    if (poly.size() < 3) {
+        return false;
+    }
+    const double s0 = RayStart(poly);
+    const std::vector<double> cum = Cumulate(poly);
+    size_t cut = 0;
+    if (s0 > 0.0) {
+        while (cut < poly.size() && cum[cut] < s0) {
+            ++cut;
         }
-        if (bestCost < 0.0 || cost < bestCost) {
-            bestCost = cost;
-            best = k;
+        cut %= poly.size();
+    }
+    out.pts.assign(poly.begin() + static_cast<ptrdiff_t>(cut), poly.end());
+    out.pts.insert(out.pts.end(), poly.begin(), poly.begin() + static_cast<ptrdiff_t>(cut));
+    out.cum = Cumulate(out.pts);
+    const double perim = out.cum.back();
+    if (perim <= 1e-9) {
+        return false;
+    }
+    out.corner.clear();
+    const size_t n = out.pts.size();
+    for (size_t i = 0; i < n; ++i) {
+        const Pt& prev = out.pts[(i + n - 1) % n];
+        const Pt& self = out.pts[i];
+        const Pt& next = out.pts[(i + 1) % n];
+        const double ax = self.x - prev.x;
+        const double ay = self.y - prev.y;
+        const double bx = next.x - self.x;
+        const double by = next.y - self.y;
+        const double la = std::hypot(ax, ay);
+        const double lb = std::hypot(bx, by);
+        if (la <= 1e-12 || lb <= 1e-12) {
+            continue;
+        }
+        if ((ax * bx + ay * by) / (la * lb) < kCornerCos) {
+            out.corner.push_back(out.cum[i] / perim);
         }
     }
-    return best;
+    return true;
+}
+
+// Piecewise linear over a knot list sorted by its first member.
+double EvalKnots(const std::vector<std::pair<double, double>>& knots, double key) {
+    if (knots.empty()) {
+        return key;
+    }
+    if (key <= knots.front().first) {
+        return knots.front().second;
+    }
+    for (size_t i = 1; i < knots.size(); ++i) {
+        if (key <= knots[i].first) {
+            const double span = knots[i].first - knots[i - 1].first;
+            if (span <= 1e-12) {
+                return knots[i].second;
+            }
+            const double f = (key - knots[i - 1].first) / span;
+            return knots[i - 1].second + (knots[i].second - knots[i - 1].second) * f;
+        }
+    }
+    return knots.back().second;
+}
+
+// One skip costs about as much as putting two corners 1.5% of the perimeter
+// apart on top of each other, so the matcher skips when the outline says the
+// corners are unrelated.
+constexpr double kSkipCost = 0.015;
+// How much the two corners' distance in the box counts next to their distance
+// along the outline. Arc position alone keeps the walk monotone; the box term is
+// what stops a corner at the bottom of a cross pairing with the head tip of an
+// arrow just because both happen to sit at the same fraction of the way round.
+constexpr double kCornerDistance = 0.6;
+
+// Monotone matching of two ascending corner lists that both start at 0 and end
+// at 1. Returns the paired indices.
+std::vector<std::pair<int, int>> MatchCorners(const std::vector<double>& au,
+                                              const std::vector<double>& bv,
+                                              const std::vector<Pt>& ca,
+                                              const std::vector<Pt>& cb) {
+    const int na = static_cast<int>(au.size());
+    const int nb = static_cast<int>(bv.size());
+    const double kFar = 1e29;
+    std::vector<double> dp(static_cast<size_t>(na) * static_cast<size_t>(nb), kFar);
+    std::vector<uint8_t> back(dp.size(), 0);   // 0 = pair, 1 = skip A, 2 = skip B
+
+    const auto at = [nb](int i, int j) { return static_cast<size_t>(i) * static_cast<size_t>(nb) +
+                                               static_cast<size_t>(j); };
+    dp[0] = 0.0;
+    for (int i = 0; i < na; ++i) {
+        for (int j = 0; j < nb; ++j) {
+            const double cur = dp[at(i, j)];
+            if (cur >= kFar) {
+                continue;
+            }
+            if (i + 1 < na && j + 1 < nb) {
+                const double du = std::fabs(au[static_cast<size_t>(i) + 1] -
+                                            bv[static_cast<size_t>(j) + 1]);
+                const double apart = Dist(ca[static_cast<size_t>(i) + 1],
+                                          cb[static_cast<size_t>(j) + 1]);
+                const double cost = cur + du + kCornerDistance * apart;
+                if (cost < dp[at(i + 1, j + 1)]) {
+                    dp[at(i + 1, j + 1)] = cost;
+                    back[at(i + 1, j + 1)] = 0;
+                }
+            }
+            if (i + 1 < na && cur + kSkipCost < dp[at(i + 1, j)]) {
+                dp[at(i + 1, j)] = cur + kSkipCost;
+                back[at(i + 1, j)] = 1;
+            }
+            if (j + 1 < nb && cur + kSkipCost < dp[at(i, j + 1)]) {
+                dp[at(i, j + 1)] = cur + kSkipCost;
+                back[at(i, j + 1)] = 2;
+            }
+        }
+    }
+
+    std::vector<std::pair<int, int>> pairs;
+    int i = na - 1;
+    int j = nb - 1;
+    while (i > 0 || j > 0) {
+        const uint8_t step = back[at(i, j)];
+        if (i > 0 && j > 0 && step == 0) {
+            pairs.push_back({i, j});
+            --i;
+            --j;
+        } else if (i > 0 && (j == 0 || step == 1)) {
+            --i;
+        } else if (j > 0) {
+            --j;
+        } else {
+            --i;
+        }
+    }
+    std::reverse(pairs.begin(), pairs.end());
+    if (pairs.empty() || pairs.front().first != 0 || pairs.front().second != 0) {
+        pairs.insert(pairs.begin(), {0, 0});
+    }
+    if (pairs.back().first != na - 1 || pairs.back().second != nb - 1) {
+        pairs.push_back({na - 1, nb - 1});
+    }
+    return pairs;
+}
+
+// Walks both loops with the same parameter and returns the paired points. Every
+// corner of either side is a knot, so a corner that was skipped still maps to a
+// well defined spot on the other side's edge; between knots the parameter runs
+// evenly with arc length.
+bool Correspond(const Loop& a, const Loop& b, std::vector<Pt>& pa, std::vector<Pt>& pb) {
+    if (a.corner.size() < 2 || b.corner.size() < 2) {
+        // Nothing to match on one side (a circle, a smooth blob): fall back to
+        // evenly spaced points from the shared start, which is what the arc
+        // length parameter already gives.
+        return Resample(a.pts, kResample, pa) && Resample(b.pts, kResample, pb);
+    }
+    const size_t na = a.corner.size();
+    const size_t nb = b.corner.size();
+
+    // Anchor: the corner pair that already sits closest on the circle. Both
+    // lists are unwrapped from it, so the matcher only has to deal with 0..1.
+    size_t ai = 0;
+    size_t bj = 0;
+    double best = 2.0;
+    for (size_t i = 0; i < na; ++i) {
+        for (size_t j = 0; j < nb; ++j) {
+            double gap = std::fabs(a.corner[i] - b.corner[j]);
+            gap = std::min(gap, 1.0 - gap);
+            if (gap < best) {
+                best = gap;
+                ai = i;
+                bj = j;
+            }
+        }
+    }
+    std::vector<double> au(na + 1, 1.0);
+    std::vector<double> bv(nb + 1, 1.0);
+    for (size_t i = 0; i < na; ++i) {
+        au[i] = Frac(a.corner[(ai + i) % na] - a.corner[ai]);
+    }
+    for (size_t j = 0; j < nb; ++j) {
+        bv[j] = Frac(b.corner[(bj + j) % nb] - b.corner[bj]);
+    }
+    au[0] = 0.0;
+    bv[0] = 0.0;
+
+    const double perimA = a.cum.back();
+    const double perimB = b.cum.back();
+    std::vector<Pt> ca(na + 1);
+    std::vector<Pt> cb(nb + 1);
+    for (size_t i = 0; i <= na; ++i) {
+        const size_t k = (i < na) ? (ai + i) % na : ai;
+        ca[i] = PointAt(a.pts, a.cum, a.corner[k] * perimA);
+    }
+    for (size_t j = 0; j <= nb; ++j) {
+        const size_t k = (j < nb) ? (bj + j) % nb : bj;
+        cb[j] = PointAt(b.pts, b.cum, b.corner[k] * perimB);
+    }
+
+    const std::vector<std::pair<int, int>> pairs = MatchCorners(au, bv, ca, cb);
+    std::vector<bool> hitA(na + 1, false);
+    std::vector<bool> hitB(nb + 1, false);
+    std::vector<std::pair<double, double>> base;
+    base.reserve(pairs.size());
+    for (const std::pair<int, int>& p : pairs) {
+        hitA[static_cast<size_t>(p.first)] = true;
+        hitB[static_cast<size_t>(p.second)] = true;
+        base.push_back({au[static_cast<size_t>(p.first)], bv[static_cast<size_t>(p.second)]});
+    }
+    std::vector<std::pair<double, double>> flipped;
+    flipped.reserve(base.size());
+    for (const std::pair<double, double>& k : base) {
+        flipped.push_back({k.second, k.first});
+    }
+    std::sort(flipped.begin(), flipped.end());
+
+    std::vector<std::pair<double, double>> knots = base;
+    for (size_t i = 0; i < na; ++i) {
+        if (!hitA[i]) {
+            knots.push_back({au[i], EvalKnots(base, au[i])});
+        }
+    }
+    for (size_t j = 0; j < nb; ++j) {
+        if (!hitB[j]) {
+            knots.push_back({EvalKnots(flipped, bv[j]), bv[j]});
+        }
+    }
+    std::sort(knots.begin(), knots.end());
+    knots.erase(std::unique(knots.begin(), knots.end(),
+                            [](const std::pair<double, double>& x,
+                               const std::pair<double, double>& y) {
+                                return std::fabs(x.first - y.first) <= 1e-9;
+                            }),
+                knots.end());
+
+    // Sample: every knot, plus enough points between them that the whole loop
+    // lands near kResample points.
+    const double step = 1.0 / static_cast<double>(kResample);
+    std::vector<double> us;
+    us.reserve(static_cast<size_t>(kResample) * 2);
+    us.push_back(0.0);
+    for (size_t k = 1; k < knots.size(); ++k) {
+        const double u0 = knots[k - 1].first;
+        const double u1 = knots[k].first;
+        int n = static_cast<int>(std::ceil((u1 - u0) / step));
+        if (n < 1) {
+            n = 1;
+        }
+        for (int s = 1; s < n; ++s) {
+            us.push_back(u0 + (u1 - u0) * static_cast<double>(s) / static_cast<double>(n));
+        }
+        us.push_back(u1);
+    }
+    us.pop_back();   // 1.0 is the same point as 0.0
+
+    const double perimA2 = a.cum.back();
+    const double perimB2 = b.cum.back();
+    pa.clear();
+    pb.clear();
+    pa.reserve(us.size());
+    pb.reserve(us.size());
+    for (const double u : us) {
+        const double v = EvalKnots(knots, u);
+        pa.push_back(PointAt(a.pts, a.cum, Frac(u + a.corner[ai]) * perimA2));
+        pb.push_back(PointAt(b.pts, b.cum, Frac(v + b.corner[bj]) * perimB2));
+    }
+    return pa.size() >= 3;
 }
 
 void EmitPolygon(std::vector<platform::PathOp>& out, const std::vector<Pt>& pts) {
@@ -361,20 +637,27 @@ bool BuildAlign(const std::vector<platform::PathOp>& from,
 
     std::vector<platform::PathOp> built;
     for (size_t i = 0; i < orderA.size(); ++i) {
-        std::vector<Pt> pa;
-        std::vector<Pt> pb;
-        if (!Resample(a[orderA[i]], kResample, pa) || !Resample(b[orderB[i]], kResample, pb)) {
+        std::vector<Pt> polyA = a[orderA[i]];
+        std::vector<Pt> polyB = b[orderB[i]];
+        if ((SignedArea(polyA) < 0.0) != (SignedArea(polyB) < 0.0)) {
+            std::reverse(polyB.begin(), polyB.end());
+        }
+        Loop la;
+        Loop lb;
+        if (!MakeLoop(std::move(polyA), la) || !MakeLoop(std::move(polyB), lb)) {
             why = L"有一条子路径围不出面积，没法插值";
             return false;
         }
-        if ((SignedArea(pa) < 0.0) != (SignedArea(pb) < 0.0)) {
-            std::reverse(pb.begin(), pb.end());
+        std::vector<Pt> pa;
+        std::vector<Pt> pb;
+        if (!Correspond(la, lb, pa, pb) || pa.size() != pb.size()) {
+            why = L"两条子路径之间配不出对应点";
+            return false;
         }
-        const size_t shift = BestShift(pa, pb);
         std::vector<Pt> mixed(pa.size());
         for (size_t j = 0; j < pa.size(); ++j) {
-            const Pt& q = pb[(j + shift) % pb.size()];
-            mixed[j] = Pt{pa[j].x + (q.x - pa[j].x) * t, pa[j].y + (q.y - pa[j].y) * t};
+            mixed[j] = Pt{pa[j].x + (pb[j].x - pa[j].x) * t,
+                          pa[j].y + (pb[j].y - pa[j].y) * t};
         }
         EmitPolygon(built, mixed);
     }
