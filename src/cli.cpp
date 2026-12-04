@@ -8,6 +8,7 @@
 #include "cli.h"
 
 #include "compiled.h"
+#include "framesource.h"
 #include "platform/file.h"
 #include "platform/system.h"
 #include "platform/window.h"
@@ -202,6 +203,11 @@ int RunDiff(const std::wstring& file) {
     }
     const double step = 4.0;
     const wmove::CompiledChart compiled = wmove::CompileChart(chart, step);
+    // Compare the two playback modes themselves, not the free functions: the two
+    // sources share one object assembler, so a difference here is a difference the
+    // player would actually show.
+    const wmove::ChartSource program(&chart);
+    const wmove::TableSource tableSource(&compiled);
 
     double worstPos = 0.0;
     double worstSize = 0.0;
@@ -213,8 +219,8 @@ int RunDiff(const std::wstring& file) {
     size_t checked = 0;
     for (double t = 0.0; t <= chart.durationMs; t += step) {
         for (int idx : chart.NeededWindows()) {
-            wmove::ChartSample direct = wmove::SampleChart(chart, t, idx);
-            wmove::ChartSample table = wmove::SampleCompiled(compiled, t, idx);
+            wmove::ChartSample direct = program.Sample(t, idx);
+            wmove::ChartSample table = tableSource.Sample(t, idx);
             ++checked;
             if (direct.hasPosition || direct.hasX || direct.hasY) {
                 double cx = direct.hasPosition ? direct.center.x : (direct.hasX ? direct.x : 0.0);
@@ -234,8 +240,8 @@ int RunDiff(const std::wstring& file) {
                 worstSize = std::fmax(worstSize, d);
             }
             if (chart.ObjectCount() > 0) {
-                const std::vector<wmove::DrawnObject> a = wmove::ObjectsForWindow(chart, t, idx);
-                const std::vector<wmove::DrawnObject> b = wmove::ObjectsForWindow(compiled, t, idx);
+                const std::vector<wmove::DrawnObject> a = program.ObjectsAt(t, idx);
+                const std::vector<wmove::DrawnObject> b = tableSource.ObjectsAt(t, idx);
                 double d = (a.size() == b.size()) ? 0.0 : 1000000.0;
                 std::wstring why;
                 if (a.size() != b.size()) {
@@ -310,6 +316,16 @@ int RunDiff(const std::wstring& file) {
     printf("[OK] diff ");
     WriteStdout(file);
     printf("\n");
+    printf("modes   : %ls (parse once, evaluate per frame) vs %ls (compiled table)\n",
+           program.ModeName(), tableSource.ModeName());
+    printf("table   : duration %.2f s vs %.2f s   loop %s vs %s\n",
+           program.DurationMs() / 1000.0, tableSource.DurationMs() / 1000.0,
+           program.Looping() ? "on" : "off", tableSource.Looping() ? "on" : "off");
+    if (std::fabs(program.DurationMs() - tableSource.DurationMs()) > 1.0 ||
+        program.Looping() != tableSource.Looping()) {
+        printf("why     : 两种模式对时长或循环的判断不一致，编译期没有把时间轴完整记下来\n");
+        return 2;
+    }
     printf("checked : %zu samples over %zu windows at %.0f ms\n", checked,
            chart.NeededWindows().size(), step);
     printf("position: max deviation %.2f px", worstPos);

@@ -2372,6 +2372,99 @@ int RunSelfTest() {
         wmove::platform::RemoveFile(libPath);
     }
 
+    // Program mode and table mode are one language with two time tables: the text
+    // is evaluated per frame on one side and looked up on the other. The object
+    // assembler is shared, so any gap here is a bug in the compile step, not a
+    // difference the author asked for.
+    {
+        const wchar_t* modesChart =
+            L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
+            L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+            L"createWindow(index: 1, x: 0.5, y: 0.5, width: 0.3, height: 0.2, layer: 1)\n"
+            L"createColor(index: 0, type: pure, rgb: \"#224466\")\n"
+            L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
+            L"createObject(index: 0, size: (width: 0.3, height: 0.25), "
+            L"position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), "
+            L"text: (content: \"star\"), shape: 0)\n"
+            L"createObject(index: 1, window: 0, space: view, size: (width: 0.8, height: 0.2), "
+            L"position: (x: 0.1, y: 0.6), text: (content: \"view\"))\n"
+            L"bindWindow(index: 0, target: self)\n"
+            L"bindWindow(index: 1, target: self)\n"
+            L"movePosition(0, 2000, 0.5, 0.5, 0.6, 0.5)\n";
+        wmove::Chart modes;
+        std::wstring modesErr;
+        if (!wmove::ParseChartText(modesChart, modes, modesErr)) {
+            printf("[FAIL] modes: ");
+            WriteStdout(modesErr);
+            printf("\n");
+            ++failures;
+        } else {
+            const wmove::CompiledChart modesCompiled = wmove::CompileChart(modes);
+            const wmove::ChartSource program(&modes);
+            const wmove::TableSource table(&modesCompiled);
+
+            double worstPos = 0.0;
+            double worstObj = 0.0;
+            bool sameCount = true;
+            bool samePath = true;
+            for (double t = 0.0; t <= modes.durationMs; t += 13.0) {
+                for (const int idx : modes.NeededWindows()) {
+                    const wmove::ChartSample a = program.Sample(t, idx);
+                    const wmove::ChartSample b = table.Sample(t, idx);
+                    if (a.hasPosition && b.hasPosition) {
+                        worstPos = std::fmax(worstPos, std::fabs(a.center.x - b.center.x));
+                        worstPos = std::fmax(worstPos, std::fabs(a.center.y - b.center.y));
+                    } else if (a.hasPosition != b.hasPosition) {
+                        worstPos = 1e9;
+                    }
+                    const auto oa = program.ObjectsAt(t, idx);
+                    const auto ob = table.ObjectsAt(t, idx);
+                    if (oa.size() != ob.size()) {
+                        sameCount = false;
+                        continue;
+                    }
+                    for (size_t k = 0; k < oa.size(); ++k) {
+                        worstObj = std::fmax(worstObj, std::fabs(oa[k].x - ob[k].x));
+                        worstObj = std::fmax(worstObj, std::fabs(oa[k].y - ob[k].y));
+                        worstObj = std::fmax(worstObj, std::fabs(oa[k].width - ob[k].width));
+                        worstObj = std::fmax(worstObj, std::fabs(oa[k].height - ob[k].height));
+                        if (oa[k].shapePath.size() != ob[k].shapePath.size()) {
+                            samePath = false;
+                        }
+                        if (oa[k].index != ob[k].index || oa[k].text != ob[k].text ||
+                            oa[k].fillPaint.a != ob[k].fillPaint.a) {
+                            worstObj = 1e9;
+                        }
+                    }
+                }
+            }
+
+            // Stacking order is the same question asked of either mode.
+            const std::vector<int> stackA = program.Stack({1, 0});
+            const std::vector<int> stackB = table.Stack({1, 0});
+            const bool stackOk = stackA.size() == 2 && stackA == stackB && stackA[0] == 0 &&
+                                 stackA[1] == 1;
+
+            if (!sameCount) {
+                printf("[FAIL] modes: the two modes disagree on how many objects are visible\n");
+                ++failures;
+            } else if (!samePath) {
+                printf("[FAIL] modes: the compiled table lost an arbitrary outline\n");
+                ++failures;
+            } else if (worstPos > 1.0 || worstObj > 1e-3) {
+                printf("[FAIL] modes: program vs table drifted (position %.2f, object %.4f)\n",
+                       worstPos, worstObj);
+                ++failures;
+            } else if (!stackOk) {
+                printf("[FAIL] modes: stacking order differs between the two modes\n");
+                ++failures;
+            } else {
+                printf("[OK] modes: program and table agree (%.2f px, %.4f units, order %d,%d)\n",
+                       worstPos, worstObj, stackA[0], stackA[1]);
+            }
+        }
+    }
+
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;
 }

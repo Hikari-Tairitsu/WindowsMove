@@ -5,6 +5,7 @@
 
 #include "chart.h"
 #include "compiled.h"
+#include "framesource.h"
 #include "platform/stage.h"
 #include "platform/types.h"
 #include "platform/window.h"
@@ -53,7 +54,7 @@ public:
                platform::WindowId keepAbove = platform::kNoWindow);
     void Stop();
 
-    bool Active() const { return chart_ != nullptr || compiled_ != nullptr; }
+    bool Active() const { return source_ != nullptr; }
     // Pause freezes the clock where it is; Resume continues from that instant
     // instead of restarting the score. Stop is still the one that rewinds.
     bool Paused() const { return paused_; }
@@ -112,8 +113,10 @@ private:
     double RealPositionMs() const;
     double AudioOffsetMs() const;
 
-    const Chart*          chart_ = nullptr;
-    const CompiledChart*  compiled_ = nullptr;
+    // The mode the player is running right now. Program mode wraps the Chart the
+    // caller still owns; table mode wraps compiledStore_, which the player keeps a
+    // copy of so a .wmb does not depend on whoever loaded it.
+    std::unique_ptr<FrameSource> source_;
     CompiledChart         compiledStore_;
     std::vector<WindowState> wins_;
     double                startSeconds_ = 0.0;

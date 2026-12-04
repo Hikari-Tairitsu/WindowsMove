@@ -1,23 +1,29 @@
 ﻿# WindowsMove
 
-用「谱面」驱动窗口运动的 Win32 小工具：像音游读 `.aff` 一样读一个 `.txt`，按里面写好的时间轴把**任意一个真实窗口**一步步移过去、缩放到目标尺寸。纯 C++20 + Win32 API，无第三方依赖。
+用「谱面」驱动窗口运动的 Win32 小工具：像音游读 `.aff` 一样读一个 `.wmc`，按里面写好的时间轴把**任意一个真实窗口**一步步移过去、缩放到目标尺寸。纯 C++20 + Win32 API，无第三方依赖。
 
 ## 编译与运行
 
 ```bat
 build.bat                                     :: 生成 bin\WindowsMove.exe（VS 2026 / v145 / x64）
 bin\WindowsMove.exe                           :: 打开面板，加载谱面后播放
-bin\WindowsMove.exe --check charts\basic\hello.txt   :: 只解析 + 采样，不动窗口
-bin\WindowsMove.exe --compile charts\basic\hello.txt :: 编译成 charts\basic\hello.wmb（给播放器读的轨迹表）
+bin\WindowsMove.exe --check charts\basic\hello.wmc   :: 只解析 + 采样，不动窗口
+bin\WindowsMove.exe --compile charts\basic\hello.wmc :: 编译成 charts\basic\hello.wmb（给播放器读的轨迹表）
 bin\WindowsMove.exe --play charts\basic\hello.wmb    :: 直接播放编译文件
+bin\WindowsMove.exe --diff charts\basic\hello.wmc    :: 两种播放模式互相对撞，量偏差
 bin\WindowsMove.exe --selftest                :: 自测
 ```
 
 Release 用 `MSBuild WindowsMove.sln /p:Configuration=Release /p:Platform=x64`。
 
-## 两段式：先编译，再播放
+## 两种播放模式：同一份语言，两套时间表
 
-谱面是给人写的，播放器要的是「某一毫秒，某个窗口在哪、多大」。所以播放前先把 `.txt` 整份编译成轨迹表（`.wmb`，二进制、不给人看），播放阶段只做查表 + 插值，不在帧里解析文本、求缓动或解算参考窗口。`--play` 一个 `.txt` 时程序也会先现编一份表再播，所以两条路径的播放行为完全一致；用 `--diff` 可以在不动窗口的情况下量出「直接采样 vs 查表」的最大偏差。
+谱面是给人写的，播放器要的是「某一毫秒，某个窗口在哪、多大」。这句话有两条实现路径，行为必须一致：
+
+- **program 模式**（`.wmc`）：文本只解析一次，缓动、参考窗口解算、对象参数每帧现算。编辑期用它——改完文本点「重载」就生效，插件和 `animateParameter` 全程有效。
+- **table 模式**（`.wmb`）：整份时间轴在编译期冻结成轨迹表，播放阶段只做查表 + 插值。不解析、不求值、不碰插件，拿到哪台机器上都一样，适合发布。
+
+两者共用同一份对象装配逻辑（`src\framesource.cpp`），差别只在数字从哪来。`--diff` 会同时构造两个 source 逐点对撞，量出位置、尺寸、对象几何的偏差；`--selftest` 里也有一条 `modes` 专门守这个不变量。
 
 ## 一个最小谱面
 

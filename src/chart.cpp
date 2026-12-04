@@ -1,5 +1,6 @@
 #include "chart.h"
 
+#include "framesource.h"
 #include "platform/file.h"
 #include "platform/system.h"
 #include "platform/window.h"
@@ -7649,130 +7650,117 @@ std::vector<int> ObjectWindowsAt(const Chart& chart, double tMs, int objectIndex
 }
 
 std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int windowIndex) {
+    // Alpha scaled by the object's `transparent`, resolved once per object and
+    // handed to the assembler as a lookup instead of a paint routine.
+    const PaintLookup paint = [&chart](int colorIndex, double transparent, ColorPaint& dst) {
+        const ChartColor* c = chart.FindColor(colorIndex);
+        if (c == nullptr) {
+            return false;
+        }
+        const double keep = 1.0 - std::clamp(transparent, 0.0, 1.0);
+        dst.kind = c->kind;
+        dst.r = c->r;
+        dst.g = c->g;
+        dst.b = c->b;
+        dst.a = static_cast<uint8_t>(std::lround(static_cast<double>(c->a) * keep));
+        dst.direction = c->direction;
+        dst.controlX = c->controlX;
+        dst.controlY = c->controlY;
+        dst.stops = c->stops;
+        for (ColorStop& s : dst.stops) {
+            s.a = static_cast<uint8_t>(std::lround(static_cast<double>(s.a) * keep));
+        }
+        return true;
+    };
+
     std::vector<DrawnObject> out;
+    out.reserve(chart.objects.size());
     for (const ChartObject& o : chart.objects) {
         const std::vector<int> windows = ObjectWindowsAt(chart, tMs, o.index);
         if (std::find(windows.begin(), windows.end(), windowIndex) == windows.end()) {
             continue;
         }
         const ObjectGeometry g = SampleObject(chart, tMs, o.index);
-        DrawnObject d;
-        d.index = o.index;
-        d.layer = o.layer;
+
+        ObjectFrame f;
         if (o.freeSpace) {
             const ObjectScreenBox box = ObjectScreenBoxDepth(chart, tMs, o.index, 0);
             if (!box.ok) {
                 continue;
             }
-            d.space = 1;
-            d.x = box.x;
-            d.y = box.y;
-            d.width = box.width;
-            d.height = box.height;
-            d.xPercent = false;
-            d.yPercent = false;
-            d.wPercent = false;
-            d.hPercent = false;
+            f.space = 1;
+            f.x = box.x;
+            f.y = box.y;
+            f.width = box.width;
+            f.height = box.height;
         } else {
-            d.x = g.x;
-            d.y = g.y;
-            d.width = g.width;
-            d.height = g.height;
-            d.xPercent = g.xPercent;
-            d.yPercent = g.yPercent;
-            d.wPercent = g.wPercent;
-            d.hPercent = g.hPercent;
+            f.x = g.x;
+            f.y = g.y;
+            f.width = g.width;
+            f.height = g.height;
+            f.xPercent = g.xPercent;
+            f.yPercent = g.yPercent;
+            f.wPercent = g.wPercent;
+            f.hPercent = g.hPercent;
         }
-        d.text = o.text;
-        d.shapeKind = static_cast<int>(o.shapeKind);
-        d.shapeRadius = g.shapeRadius;
-        d.shapeRadiusPercent = g.shapeRadiusPercent;
-        d.shapeRadiusSet = g.shapeRadiusSet;
-        if (o.shapeKind == ObjectShapeKind::Path && o.shapeIndex >= 0) {
-            if (const ChartShape* shape = chart.FindShape(o.shapeIndex)) {
-                d.shapePath = shape->path;
-            }
-        }
-        d.degree = g.degree;
-        d.centerX = g.centerX;
-        d.centerY = g.centerY;
-        d.hasShapeWidth = g.hasShapeWidth;
-        d.hasShapeHeight = g.hasShapeHeight;
+        f.shapeRadius = g.shapeRadius;
+        f.shapeRadiusPercent = g.shapeRadiusPercent;
+        f.shapeRadiusSet = g.shapeRadiusSet;
+        f.hasShapeWidth = g.hasShapeWidth;
+        f.hasShapeHeight = g.hasShapeHeight;
         if (g.hasShapeWidth) {
-            d.shapeWidth = o.freeSpace && g.shapeWidthPercent
-                               ? g.shapeWidth * Screen().w
-                               : g.shapeWidth;
-            d.shapeWidthPercent = o.freeSpace ? false : g.shapeWidthPercent;
+            // A screen-space object's percent shape width is a fraction of the
+            // virtual screen, resolved here so the painter never guesses.
+            f.shapeWidth = (o.freeSpace && g.shapeWidthPercent) ? g.shapeWidth * Screen().w
+                                                               : g.shapeWidth;
+            f.shapeWidthPercent = o.freeSpace ? false : g.shapeWidthPercent;
         }
         if (g.hasShapeHeight) {
-            d.shapeHeight = o.freeSpace && g.shapeHeightPercent
-                                ? g.shapeHeight * Screen().h
-                                : g.shapeHeight;
-            d.shapeHeightPercent = o.freeSpace ? false : g.shapeHeightPercent;
+            f.shapeHeight = (o.freeSpace && g.shapeHeightPercent) ? g.shapeHeight * Screen().h
+                                                                 : g.shapeHeight;
+            f.shapeHeightPercent = o.freeSpace ? false : g.shapeHeightPercent;
         }
-        const double transparent = std::clamp(g.transparent, 0.0, 1.0);
-        auto makePaint = [&](int colorIndex, ColorPaint& paint) -> bool {
-            const ChartColor* c = chart.FindColor(colorIndex);
-            if (!c) {
-                return false;
+        f.degree = g.degree;
+        f.centerX = g.centerX;
+        f.centerY = g.centerY;
+        f.transparent = g.transparent;
+        if (o.shapeKind == ObjectShapeKind::Path && o.shapeIndex >= 0) {
+            if (const ChartShape* shape = chart.FindShape(o.shapeIndex)) {
+                f.path = &shape->path;
             }
-            paint.kind = c->kind;
-            paint.r = c->r;
-            paint.g = c->g;
-            paint.b = c->b;
-            paint.a = static_cast<uint8_t>(std::lround(static_cast<double>(c->a) *
-                                                      (1.0 - transparent)));
-            paint.direction = c->direction;
-            paint.controlX = c->controlX;
-            paint.controlY = c->controlY;
-            paint.stops = c->stops;
-            for (ColorStop& s : paint.stops) {
-                s.a = static_cast<uint8_t>(
-                    std::lround(static_cast<double>(s.a) * (1.0 - transparent)));
-            }
-            return true;
-        };
-        d.fillKind = static_cast<int>(o.fillKind);
-        d.imagePath = o.imagePath;
-        if (o.fillKind == FillKind::Color && o.colorIndex >= 0) {
-            makePaint(o.colorIndex, d.fillPaint);
         }
-        d.borderKind = static_cast<int>(o.borderKind);
-        d.borderLine = static_cast<int>(o.borderLine);
-        d.borderThick = o.borderThick;
-        d.borderThickPercent = o.borderThickPercent;
-        if (o.borderKind == BorderKind::Line && o.borderColorIndex >= 0) {
-            makePaint(o.borderColorIndex, d.borderPaint);
-        }
-        d.fontFamily = o.fontFamily;
-        d.fontSize = o.fontSize;
-        d.fontSizePercent = o.fontSizePercent;
-        d.hasFontSize = o.hasFontSize;
-        d.fontWeight = o.fontWeight;
-        d.italic = o.italic;
-        d.textAlign = static_cast<int>(o.textAlign);
-        d.textDirection = static_cast<int>(o.textDirection);
-        d.marginTop = o.marginTop;
-        d.marginRight = o.marginRight;
-        d.marginBottom = o.marginBottom;
-        d.marginLeft = o.marginLeft;
-        d.marginPercent = o.marginPercent;
-        if (o.textColorIndex >= 0) {
-            makePaint(o.textColorIndex, d.textPaint);
-        } else if (o.fillKind == FillKind::Color && o.colorIndex >= 0) {
-            d.textPaint = d.fillPaint;
-        }
-        out.push_back(std::move(d));
+
+        ObjectStyle st;
+        st.index = o.index;
+        st.layer = o.layer;
+        st.text = o.text;
+        st.shapeKind = static_cast<int>(o.shapeKind);
+        st.imagePath = o.imagePath;
+        st.fillKind = static_cast<int>(o.fillKind);
+        st.color = o.colorIndex;
+        st.textColor = o.textColorIndex;
+        st.borderKind = static_cast<int>(o.borderKind);
+        st.borderLine = static_cast<int>(o.borderLine);
+        st.borderColor = o.borderColorIndex;
+        st.borderThick = o.borderThick;
+        st.borderThickPercent = o.borderThickPercent;
+        st.fontFamily = o.fontFamily;
+        st.fontSize = o.fontSize;
+        st.fontSizePercent = o.fontSizePercent;
+        st.hasFontSize = o.hasFontSize;
+        st.fontWeight = o.fontWeight;
+        st.italic = o.italic;
+        st.textAlign = static_cast<int>(o.textAlign);
+        st.textDirection = static_cast<int>(o.textDirection);
+        st.marginTop = o.marginTop;
+        st.marginRight = o.marginRight;
+        st.marginBottom = o.marginBottom;
+        st.marginLeft = o.marginLeft;
+        st.marginPercent = o.marginPercent;
+
+        out.push_back(AssembleDrawnObject(st, f, paint));
     }
-    std::stable_sort(out.begin(), out.end(),
-                     [](const DrawnObject& a, const DrawnObject& b) {
-                         if (std::fabs(a.layer - b.layer) > 1e-9) {
-                             return a.layer < b.layer;
-                         }
-                         // Same layer keeps the historical order: the later
-                         // declaration draws on top.
-                         return a.index < b.index;
-                     });
+    SortDrawn(out);
     return out;
 }
 

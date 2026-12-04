@@ -498,11 +498,13 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
             SetStatus(L"谱面读取失败：" + error);
             return false;
         }
-        // Two-stage pipeline even for live .txt: parse once, resolve the whole
-        // timeline into the table, then play the table. Text stays authoritative
-        // for the panel; the player never evaluates a curve per frame.
-        g_compiled = wmove::CompileChart(parsed, 4.0);
-        g_compiledActive = true;
+        // Program mode: the text is parsed once and every frame evaluates the
+        // curves, the easing and the objects' parameters. A .wmc is the file the
+        // author is editing, so playback must show what the text says right now;
+        // compiling in the middle would hide the difference. 「编译」 still turns
+        // it into a .wmb for table mode.
+        g_compiledActive = false;
+        g_compiled = wmove::CompiledChart{};
     }
 
     g_chart = parsed;
@@ -530,7 +532,7 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
                    FileNameOf(path).c_str(), g_compiled.windows.size(), g_compiled.stepMs,
                    g_compiled.durationMs / 1000.0, g_compiled.loop ? L"开" : L"关");
     } else {
-        swprintf_s(buf, L"已载入 %s：移动段 %zu，尺寸段 %zu，计时器 %zu，%.2f s，时间 %s，坐标 %s。",
+        swprintf_s(buf, L"已载入 %s：移动段 %zu，尺寸段 %zu，计时器 %zu，%.2f s，时间 %s，坐标 %s。播放走 program 模式（每帧求值，改文本重载即生效）。",
                    FileNameOf(path).c_str(),
                    g_chart.MoveCount(),
                    g_chart.SizeCount(),

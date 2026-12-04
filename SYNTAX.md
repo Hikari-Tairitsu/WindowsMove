@@ -976,14 +976,16 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 
 ---
 
-## 10. 编译中间文件：`.txt` → `.wmb`
+## 10. 编译中间文件：`.wmc` → `.wmb`
 
-谱面文本是给人写的，播放器要的是“某一毫秒，某个窗口在哪、多大”。这两件事不该在同一层做：
+谱面文本是给人写的，播放器要的是“某一毫秒，某个窗口在哪、多大”。这句话有两条实现路径，代码里是**同一种语言的两套时间表**：
 
-* 文本播放时每一帧都要重新解析、求缓动、找参考窗口，复杂谱面（比如三层公转那种 190 多段、每段都带 `<reference=N>`）会在帧里反复算，帧率撑不住；
-* 编译阶段把所有需要算的东西**一次算完**，播放变成查表 + 线性插值。
+* **program 模式**：文本只解析一次（得到 `Chart`），缓动、参考窗口解算、`animateParameter`、形状生成每帧现算。编辑期用它——改完文本点「重载」就生效，插件的改动也立刻可见，不需要中间编译一步；
+* **table 模式**：编译阶段把所有需要算的东西**一次算完**，播放变成查表 + 线性插值。不解析、不求值、不碰插件，结果与机器无关，适合发布。
 
-所以现在的流水线是：**解析 txt → 编译成轨迹表 → 播放表**。中间文件后缀 `.wmb`，不是给人看的，只求播放器取得最快。
+两个模式在代码里是两个 `FrameSource` 实现（`ChartSource` / `TableSource`，见 `src\framesource.h`），共用同一份对象装配逻辑，所以差别只在“数字从哪来”。**它们必须一致**：`--diff` 同时构造两个 source 逐点对撞，`--selftest` 里有一条 `modes` 专门守这个不变量。
+
+中间文件后缀 `.wmb`，不是给人看的，只求播放器取得最快。
 
 ### 10.1 编译时被“烘平”的东西
 
@@ -1016,28 +1018,28 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 ### 10.3 命令行
 
 ```
-WindowsMove.exe --compile charts\orbit-demo.txt            # 生成 charts\orbit-demo.wmb
-WindowsMove.exe --compile charts\orbit-demo.txt out\x.wmb  # 指定输出路径
+WindowsMove.exe --compile charts\orbit-demo.wmc            # 生成 charts\orbit-demo.wmb
+WindowsMove.exe --compile charts\orbit-demo.wmc out\x.wmb  # 指定输出路径
 WindowsMove.exe --check   charts\orbit-demo.wmb            # 只读编译文件并打印结构（--check 认后缀）
-WindowsMove.exe --diff    charts\orbit-demo.txt            # 编译一遍，再逐 4 ms 对比“直接采样 vs 查表”
-WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译文件
-WindowsMove.exe --check   charts\window\object-grouped.txt  # 六组对象谱面
+WindowsMove.exe --diff    charts\orbit-demo.wmc            # 两种模式逐 4 ms 对撞
+WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译文件（table 模式）
+WindowsMove.exe --check   charts\window\object-grouped.wmc  # 六组对象谱面
 ```
 
-`--diff` 是验收手段：不打开任何窗口，直接报两个采样源的最大偏差（位置、尺寸各一条）。`object-grouped.txt` 是 0.00 px，`animate-demo.txt` 最差 0.50 px（参数动画段的插值），都在 1 px 判定线以内。
+`--diff` 是验收手段：不打开任何窗口，把 program 模式（解析一次、每帧求值）和 table 模式（查表）逐 4 ms 对撞，报位置、尺寸、对象几何三条最大偏差，外加时长 / 循环是否一致。`object-grouped.wmc` 是 0.00 px，`animate-demo` 最差 0.50 px（参数动画段的插值），都在 1 px 判定线以内。
 
 `--compile` 输出会打印窗口数、行数、步长、时长、循环、以及“编译文件多大 / 原文本多大”。
 
-面板上也有同样的入口：载入一份 `.txt` 之后，点 **「编译为 .wmb」**（在「播放」下面那行），
+面板上也有同样的入口：载入一份 `.wmc` 之后，点 **「编译为 .wmb」**（在「播放」下面那行），
 它把当前这份谱面编译成同目录同名的 `.wmb`，状态栏会回报“几个窗口、多少行、多长”。
-载入的是 `.wmb` 时这个按钮是灰的——编译文件不需要再编译，改文本后重新载入 `.txt` 就行。
+载入的是 `.wmb` 时这个按钮是灰的——编译文件不需要再编译，改文本后重新载入 `.wmc` 就行。
 
 ### 10.4 播放器与面板
 
-* `.txt` 和 `.wmb` 都能直接拖进面板或 `--play`；
-* 载入 `.txt` 时，面板仍然显示文本谱面的详情（段数、计时器、时长），但**播放走的是内存里刚编译出来的表**；
-* 载入 `.wmb` 时，面板显示编译文件信息（窗口数、步长、时长、是否循环），播放直接读表，不再碰解析器；
-* 两种情况下窗口绑定、层级、倍速、暂停/继续行为完全一致；
+* `.wmc` 和 `.wmb` 都能直接拖进面板或 `--play`；
+* 载入 `.wmc` 走 **program 模式**：面板显示文本谱面的详情（段数、计时器、时长），播放每帧现算，改文本点「重载」即生效；
+* 载入 `.wmb` 走 **table 模式**：面板显示编译文件信息（窗口数、步长、时长、是否循环），播放直接查表，不再碰解析器；
+* 两种模式下窗口绑定、层级、倍速、暂停/继续行为完全一致；
 * 面板的「编译为 .wmb」与命令行 `--compile` 走同一个编译函数，产物完全一样；
 * 面板上没有语法开关：对象只认六组写法，载入旧写法谱面会直接报错并指出第几行的哪个参数不认识。
 
