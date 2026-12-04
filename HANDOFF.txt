@@ -2593,4 +2593,16 @@ animateParameter(t1, t2, object: obj(N), parameter: object.shape.blend,
 - 截图：grab4.ps1 这次抓到的三张是同一位图（md5 一样），说明 stage 的首帧
   被 PrintWindow 缓存了，窗口被挡时不会再收到 WM_PAINT。要抓中间帧得先把
   stage 窗口提到前台再抓，或者给播放器加一个 --seek=<ms> 之类的开关。
+
+【第二轮测试补记（2026-12-05，同一天）】
+- 造了一张 stress.wmc：四个 morph 并排（star→ngon、cross→arrow 带
+  blend: 0.35 静止值、带洞方块→9 边形走 field、六边形→三角星 align 且
+  blend: 1 静止），Loop:on，来回各 1.2 s。--check / --diff 全过：
+  outline 0.0004，2.4 s 的谱面 --diff 4.2 s、--compile 2.2 s、
+  .wmb 537 KB（align 三段 21-26 KB，field 一段 268 KB）。
+- 七条负例逐条打了真实报错：type 拼错、from 是 rect、from 未声明、
+  blend 越界、给普通参数写 type、同一形状两种 type、morph 被两个对象共用
+  —— 全部 exit 1 且指到行。
+- 顺手把两条报错写得更有用：type 的提示带上别名（align（linear）），
+  from / to 没有轮廓时点名是哪一侧、并说明 rect / round 不行。
 - SYNTAX.pdf 仍是 add* 时代的旧版，没跟着改。

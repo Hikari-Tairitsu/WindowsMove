@@ -3477,7 +3477,11 @@ bool ResolveMorph(Chart& chart, ChartShape& shape, size_t line, std::wstring& er
         return false;
     }
     if (from->path.empty() || to->path.empty()) {
-        error = AtLine(line, L"morph 的 from / to 是空形状，没有可插值的轮廓");
+        const ChartShape& bad = from->path.empty() ? *from : *to;
+        error = AtLine(line, L"morph 的 " + std::wstring(from->path.empty() ? L"from: " : L"to: ") +
+                                 std::to_wstring(bad.index) +
+                                 L" 没有轮廓可以插值（rect / round 这类基本形状不行，"
+                                 L"要用 path / points / 生成函数）");
         return false;
     }
     shape.morph.a = from->path;
@@ -5290,7 +5294,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }
                     if (!shapemorph::ParseMethod(UnquoteText(value), morphMethod)) {
-                        error = AtLine(call.line, L"animateParameter 的 type 只能是 align / "
+                        error = AtLine(call.line, L"animateParameter 的 type 只能是 align（linear）/ "
                                                       L"field（sdf）/ auto");
                         return false;
                     }
