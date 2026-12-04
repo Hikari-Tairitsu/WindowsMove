@@ -2421,3 +2421,21 @@ src\framesource.cpp (新)  AssembleDrawnObject / SortDrawn / FrameSource::Stack 
 - shapegen 的 Param 里 TakeFraction/TakeCount 还没有「参数种类」的自描述，
   --check 也就还没有「这个参数是离散的」这种提前提示；现在靠 .wmb 轨道里的
   拓扑变化事后看。
+【.wmb 里形状段存了什么（v12 实测）】
+SaveCompiled 的布局（src\compiled.cpp）：u32 形状数；每条记录
+  i32 index / i32 kind / f64 radius / i32 radiusPercent /
+  u32 path 数 + 每条 (i32 cmd + 3×f64)            ← v11 的静态轮廓
+  u32 轨道帧数 + 每帧 (f64 timeMs / u64 topology / i32 hardCut /
+                       u32 op 数 + 每条 (i32 cmd + 3×f64))   ← v12
+- 一个 op = 52 字节（4 字节 cmd + 3 点 × 16 字节），一帧的头 = 24 字节。
+  5 尖星 11 op，一帧 596 字节。
+- 不存生成函数名、不存参数名、不存参数值——存的是算完的轮廓。所以 table 档
+  播 .wmb 时不需要那个插件，换机器、缺 dll 都能播。
+- 对象表只存 i32 shapeSlot 指向形状表；radius 仍是符号值（可能是盒子的比例），
+  由画的时候再乘。
+实测 charts\demo\shape-morph.wmc：6 个形状，轨道共 2616 帧 / 31132 op，
+  形状段末尾在 1721176 字节处，其中 1681648 字节是轨道（约 1.6 MB），整文件
+  2179940 字节；把同一谱面里所有 object.shape.* 删掉再编，只有 117532 字节，18 倍差。
+- shape 0（star.inner 连续）602 帧；shape 1（ngon.sides 3→8）只有 7 帧、6 个
+  hardCut——整数参数不占空间，这就是离散参数的好处。
+- shape 5（ngon 6 边，只动 degree）轨道 0 帧，只留静态 path。
