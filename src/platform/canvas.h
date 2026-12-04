@@ -46,11 +46,33 @@ struct Paint {
     std::vector<GradStop> stops;               // empty = plain `color`
 };
 
+// An arbitrary outline: a list of commands in the shape's own coordinate space
+// (the core layer hands them over already scaled to pixels). Holes are simply
+// further subpaths opened with another Move, the way SVG does it.
+enum class PathCmd {
+    Move,
+    Line,
+    Quad,     // p[0] control, p[1] end
+    Cubic,    // p[0] p[1] controls, p[2] end
+    Close,
+};
+
+struct PathPoint {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+struct PathOp {
+    PathCmd   cmd = PathCmd::Line;
+    PathPoint p[3];
+};
+
 enum class ShapeKind {
     None,      // no outline or fill at all
     Rectangle,
     Ellipse,
     Rounded,   // rectangle with `radius` corners
+    Path,      // fill `path`, which already sits inside `box`
 };
 
 struct Shape {
@@ -59,6 +81,7 @@ struct Shape {
     double    radius = 0.0;        // corners / stipple circle, px or fraction
     bool      radiusPercent = false;
     bool      radiusSet = false;
+    std::vector<PathOp> path;      // only for ShapeKind::Path, in pixels
 };
 
 enum class LineStyle {

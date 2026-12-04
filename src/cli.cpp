@@ -208,6 +208,7 @@ int RunDiff(const std::wstring& file) {
     double worstObj = 0.0;
     double worstAt = 0.0;
     double worstObjAt = 0.0;
+    std::wstring worstWhy;
     int worstIndex = -1;
     size_t checked = 0;
     for (double t = 0.0; t <= chart.durationMs; t += step) {
@@ -236,41 +237,72 @@ int RunDiff(const std::wstring& file) {
                 const std::vector<wmove::DrawnObject> a = wmove::ObjectsForWindow(chart, t, idx);
                 const std::vector<wmove::DrawnObject> b = wmove::ObjectsForWindow(compiled, t, idx);
                 double d = (a.size() == b.size()) ? 0.0 : 1000000.0;
+                std::wstring why;
+                if (a.size() != b.size()) {
+                    why = L"对象数量不同，谱面 " + std::to_wstring(a.size()) + L" 个，编译表 " +
+                          std::to_wstring(b.size()) + L" 个";
+                }
                 for (size_t k = 0; k < a.size() && k < b.size(); ++k) {
                     if (a[k].index != b[k].index || a[k].text != b[k].text) {
                         d = 1000000.0;
+                        why = L"第 " + std::to_wstring(k) + L" 个对象的编号或文字不同";
                         break;
                     }
                     d = std::fmax(d, std::fabs(a[k].x - b[k].x));
                     d = std::fmax(d, std::fabs(a[k].y - b[k].y));
                     d = std::fmax(d, std::fabs(a[k].width - b[k].width));
                     d = std::fmax(d, std::fabs(a[k].height - b[k].height));
-                    if (a[k].shapeKind != b[k].shapeKind || a[k].degree != b[k].degree ||
-                        a[k].shapeRadius != b[k].shapeRadius ||
-                        a[k].shapeRadiusPercent != b[k].shapeRadiusPercent ||
-                        a[k].shapeRadiusSet != b[k].shapeRadiusSet ||
-                        a[k].hasShapeWidth != b[k].hasShapeWidth ||
-                        a[k].hasShapeHeight != b[k].hasShapeHeight ||
-                        a[k].shapeWidthPercent != b[k].shapeWidthPercent ||
-                        a[k].shapeHeightPercent != b[k].shapeHeightPercent ||
-                        std::fabs(a[k].shapeWidth - b[k].shapeWidth) > 1e-9 ||
-                        std::fabs(a[k].shapeHeight - b[k].shapeHeight) > 1e-9 ||
-                        a[k].fillKind != b[k].fillKind || a[k].imagePath != b[k].imagePath ||
-                        std::fabs(a[k].fillPaint.a - b[k].fillPaint.a) > 1e-9 ||
-                        a[k].fillPaint.r != b[k].fillPaint.r ||
-                        a[k].fillPaint.g != b[k].fillPaint.g ||
-                        a[k].fillPaint.b != b[k].fillPaint.b ||
-                        std::fabs(a[k].textPaint.a - b[k].textPaint.a) > 1e-9 ||
-                        a[k].textPaint.r != b[k].textPaint.r ||
-                        a[k].textPaint.g != b[k].textPaint.g ||
-                        a[k].textPaint.b != b[k].textPaint.b) {
+                    const wchar_t* field = nullptr;
+                    if (a[k].shapeKind != b[k].shapeKind) {
+                        field = L"shapeKind";
+                    } else if (a[k].degree != b[k].degree) {
+                        field = L"degree";
+                    } else if (a[k].shapeRadius != b[k].shapeRadius) {
+                        field = L"shapeRadius";
+                    } else if (a[k].shapeRadiusPercent != b[k].shapeRadiusPercent) {
+                        field = L"shapeRadiusPercent";
+                    } else if (a[k].shapeRadiusSet != b[k].shapeRadiusSet) {
+                        field = L"shapeRadiusSet";
+                    } else if (a[k].hasShapeWidth != b[k].hasShapeWidth) {
+                        field = L"hasShapeWidth";
+                    } else if (a[k].hasShapeHeight != b[k].hasShapeHeight) {
+                        field = L"hasShapeHeight";
+                    } else if (a[k].hasShapeWidth && a[k].shapeWidthPercent != b[k].shapeWidthPercent) {
+                        // The unit only means something when a shape-only width
+                        // was written; otherwise each side leaves its default.
+                        field = L"shapeWidthPercent";
+                    } else if (a[k].hasShapeHeight &&
+                               a[k].shapeHeightPercent != b[k].shapeHeightPercent) {
+                        field = L"shapeHeightPercent";
+                    } else if (std::fabs(a[k].shapeWidth - b[k].shapeWidth) > 1e-9) {
+                        field = L"shapeWidth";
+                    } else if (std::fabs(a[k].shapeHeight - b[k].shapeHeight) > 1e-9) {
+                        field = L"shapeHeight";
+                    } else if (a[k].fillKind != b[k].fillKind) {
+                        field = L"fillKind";
+                    } else if (a[k].imagePath != b[k].imagePath) {
+                        field = L"imagePath";
+                    } else if (std::fabs(a[k].fillPaint.a - b[k].fillPaint.a) > 1e-9 ||
+                               a[k].fillPaint.r != b[k].fillPaint.r ||
+                               a[k].fillPaint.g != b[k].fillPaint.g ||
+                               a[k].fillPaint.b != b[k].fillPaint.b) {
+                        field = L"fillPaint";
+                    } else if (std::fabs(a[k].textPaint.a - b[k].textPaint.a) > 1e-9 ||
+                               a[k].textPaint.r != b[k].textPaint.r ||
+                               a[k].textPaint.g != b[k].textPaint.g ||
+                               a[k].textPaint.b != b[k].textPaint.b) {
+                        field = L"textPaint";
+                    }
+                    if (field != nullptr) {
                         d = 1000000.0;
+                        why = L"对象 " + std::to_wstring(a[k].index) + L" 的 " + field + L" 不同";
                         break;
                     }
                 }
                 if (d > worstObj) {
                     worstObj = d;
                     worstObjAt = t;
+                    worstWhy = why;
                 }
             }
         }
@@ -288,6 +320,11 @@ int RunDiff(const std::wstring& file) {
     if (chart.ObjectCount() > 0) {
         printf("objects : max deviation %.4f (declaration units, at %.0f ms)\n", worstObj,
                worstObjAt);
+    }
+    if (!worstWhy.empty()) {
+        printf("why     : ");
+        WriteStdout(worstWhy);
+        printf("\n");
     }
     return (worstPos <= 1.0 && worstSize <= 1.0 && worstObj <= 1e-3) ? 0 : 2;
 }

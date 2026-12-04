@@ -55,6 +55,63 @@ void BuildShapePath(const Shape& shape, gdip::GraphicsPath& path) {
     const gdip::RectF box = ToRect(shape.box);
     const float shorter = std::min(box.Width, box.Height);
     switch (shape.kind) {
+    case ShapeKind::Path: {
+        // Ops arrive in pixels; a subpath starts at Move and is closed by Close.
+        gdip::PointF current(0.0f, 0.0f);
+        bool open = false;
+        for (const PathOp& op : shape.path) {
+            const gdip::PointF p0(static_cast<gdip::REAL>(op.p[0].x),
+                                  static_cast<gdip::REAL>(op.p[0].y));
+            const gdip::PointF p1(static_cast<gdip::REAL>(op.p[1].x),
+                                  static_cast<gdip::REAL>(op.p[1].y));
+            const gdip::PointF p2(static_cast<gdip::REAL>(op.p[2].x),
+                                  static_cast<gdip::REAL>(op.p[2].y));
+            switch (op.cmd) {
+            case PathCmd::Move:
+                if (open) {
+                    path.CloseFigure();
+                }
+                path.StartFigure();
+                current = p0;
+                open = true;
+                break;
+            case PathCmd::Line:
+                if (!open) {
+                    path.StartFigure();
+                    open = true;
+                }
+                path.AddLine(current, p0);
+                current = p0;
+                break;
+            case PathCmd::Quad:
+                if (!open) {
+                    path.StartFigure();
+                    open = true;
+                }
+                path.AddBezier(current, p0, p1, p1);
+                current = p1;
+                break;
+            case PathCmd::Cubic:
+                if (!open) {
+                    path.StartFigure();
+                    open = true;
+                }
+                path.AddBezier(current, p0, p1, p2);
+                current = p2;
+                break;
+            case PathCmd::Close:
+                if (open) {
+                    path.CloseFigure();
+                    open = false;
+                }
+                break;
+            }
+        }
+        if (open) {
+            path.CloseFigure();
+        }
+        break;
+    }
     case ShapeKind::Rectangle:
         path.AddRectangle(box);
         break;

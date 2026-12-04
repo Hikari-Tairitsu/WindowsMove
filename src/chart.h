@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "platform/canvas.h"
 #include "platform/types.h"
 
 namespace wmove {
@@ -303,12 +304,14 @@ struct WindowBinding {
 // Shape kinds understood by the painter. `round` is an ellipse inscribed in the
 // object box; when an explicit radius is given it becomes a circle of that
 // radius (centred in the shape box). `rounded` is a rectangle with a corner
-// radius. `none` means "no fill" (text-only object, the legacy behaviour).
+// radius. `path` is an arbitrary outline built from commands in 0..1 box space.
+// `none` means "no fill" (text-only object, the legacy behaviour).
 enum class ObjectShapeKind : int {
     None = 0,
     Rectangle = 1,
     Round = 2,
     Rounded = 3,
+    Path = 4,
 };
 
 // A colour resource is either one solid colour or a gradient. Gradient stops
@@ -401,12 +404,18 @@ enum class TextDirection : int {
 // `radius` only matters for `rounded`: a bare number is a fraction of the
 // shorter side (0.1 = 10%), a `px` value is absolute pixels, `pt` also means a
 // fraction.
+// `kind: path` keeps the outline in `path`: commands whose points are fractions
+// of the shape box (0,0 top-left .. 1,1 bottom-right), so any scale animation
+// stretches the outline together with the box. The first subpath is the fill,
+// every extra `Move` opens a hole. `polygon` and the parametric generators all
+// compile down to this, so the painter only ever sees one representation.
 struct ChartShape {
     int              index = 0;
     size_t           line = 0;
     ObjectShapeKind  kind = ObjectShapeKind::Rectangle;
     double           radius = 0.0;
     bool             radiusPercent = true;   // true = fraction of min(w, h)
+    std::vector<platform::PathOp> path;      // kind == Path, 0..1 space
 };
 
 // createObject(index: N,
@@ -620,6 +629,9 @@ struct DrawnObject {
     bool             shapeHeightPercent = true;
     bool             hasShapeWidth = false;
     bool             hasShapeHeight = false;
+    // Arbitrary outline (shapeKind == Path), still in 0..1 box space; the painter
+    // scales it to the box it is about to fill.
+    std::vector<platform::PathOp> shapePath;
     double           degree = 0.0;
     double           centerX = 0.5;
     double           centerY = 0.5;

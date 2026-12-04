@@ -10,7 +10,7 @@ namespace wmove {
 namespace {
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 10;
+constexpr uint32_t kVersion = 11;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -100,6 +100,15 @@ const CompiledWindow* CompiledChart::WindowAt(int windowIndex) const {
     return slot < 0 ? nullptr : &windows[static_cast<size_t>(slot)];
 }
 
+const CompiledShape* CompiledChart::FindShape(int index) const {
+    for (const CompiledShape& shape : shapes) {
+        if (shape.index == index) {
+            return &shape;
+        }
+    }
+    return nullptr;
+}
+
 CompiledChart CompileChart(const Chart& chart, double stepMs) {
     CompiledChart out;
     out.durationMs = chart.durationMs;
@@ -135,6 +144,7 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         cs.kind = static_cast<int>(s.kind);
         cs.radius = s.radius;
         cs.radiusPercent = s.radiusPercent;
+        cs.path = s.path;
         out.shapes.push_back(cs);
     }
 
@@ -249,6 +259,11 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         co.shapeRadius = o->shapeRadius;
         co.shapeRadiusPercent = o->shapeRadiusPercent;
         co.shapeRadiusSet = o->hasShapeRadius;
+        // An arbitrary outline lives in the shape table; the object keeps only
+        // its number, so a shared createShape is stored once.
+        if (o->shapeKind == ObjectShapeKind::Path && o->shapeIndex >= 0) {
+            co.shapeSlot = o->shapeIndex;
+        }
         co.transparent = o->transparent;
         co.degree = o->degree;
         co.scale = o->scale;
@@ -456,6 +471,15 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutI32(out, s.kind);
         PutF64(out, s.radius);
         PutI32(out, s.radiusPercent ? 1 : 0);
+        // v11: outline, one record per command, three fixed points each.
+        PutU32(out, static_cast<uint32_t>(s.path.size()));
+        for (const platform::PathOp& op : s.path) {
+            PutI32(out, static_cast<int>(op.cmd));
+            for (const platform::PathPoint& p : op.p) {
+                PutF64(out, p.x);
+                PutF64(out, p.y);
+            }
+        }
     }
 
     // Global object table: base geometry, show spans and animation rows.
@@ -531,6 +555,8 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutF64(out, o.marginBottom);
         PutF64(out, o.marginLeft);
         PutI32(out, o.marginPercent ? 1 : 0);
+        // v11: which shape of the table supplied an arbitrary outline (-1 none).
+        PutI32(out, o.shapeSlot);
     }
 
     FILE* fp = nullptr;
@@ -769,6 +795,30 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 return false;
             }
             shape.radiusPercent = percent != 0;
+            if (version >= 11) {
+                uint32_t ops = 0;
+                if (!Reader(in, pos, ops) || ops > 65536) {
+                    error = L"编译文件的形状表损坏";
+                    return false;
+                }
+                shape.path.reserve(ops);
+                for (uint32_t k = 0; k < ops; ++k) {
+                    int32_t cmd = 0;
+                    platform::PathOp op;
+                    if (!ReaderI32(in, pos, cmd)) {
+                        error = L"编译文件的形状表损坏";
+                        return false;
+                    }
+                    op.cmd = static_cast<platform::PathCmd>(cmd);
+                    for (platform::PathPoint& p : op.p) {
+                        if (!ReaderF64(in, pos, p.x) || !ReaderF64(in, pos, p.y)) {
+                            error = L"编译文件的形状表损坏";
+                            return false;
+                        }
+                    }
+                    shape.path.push_back(op);
+                }
+            }
             c.shapes.push_back(shape);
         }
     }
@@ -924,6 +974,12 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 o.fontWeight = (fontMask & 4) != 0 ? 1 : 0;
                 o.italic = (fontMask & 8) != 0;
                 o.marginPercent = marginPercent != 0;
+            }
+            if (version >= 11) {
+                if (!ReaderI32(in, pos, o.shapeSlot)) {
+                    error = L"编译文件的对象表损坏";
+                    return false;
+                }
             }
             c.objectTable.push_back(std::move(o));
         }
@@ -1164,6 +1220,14 @@ std::vector<DrawnObject> ObjectsForWindow(const CompiledChart& chart, double ms,
         d.shapeRadius = shapeRadius;
         d.shapeRadiusPercent = o.shapeRadiusPercent;
         d.shapeRadiusSet = o.shapeRadiusSet;
+        if (o.shapeSlot >= 0) {
+            // The outline is shared by every object that borrowed this shape, so
+            // it is copied here once per frame rather than re-parsed.
+            const CompiledShape* shape = chart.FindShape(o.shapeSlot);
+            if (shape != nullptr) {
+                d.shapePath = shape->path;
+            }
+        }
         d.hasShapeWidth = o.hasShapeWidth;
         d.hasShapeHeight = o.hasShapeHeight;
         d.shapeWidth = o.hasShapeWidth ? shapeWidth : 0.0;

@@ -2219,6 +2219,135 @@ int RunSelfTest() {
                 printf("[OK] module shape: core::tile borrowed as one shape, used twice\n");
             }
 
+            // An arbitrary outline: the three written forms all compile to one
+            // path table, so only the path itself needs checking here.
+            wmove::Chart anyShape;
+            const std::wstring anySource =
+                L"Units:ms\n"
+                L"Duration:1000\n"
+                L"CoordUnits:percent\n"
+                L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                L"createShape(index: 0, type: polygon, points: ((0, 0), (1, 0.2), (0.5, 1)))\n"
+                L"createShape(index: 1, type: path,"
+                L" path: \"M0,0 L1,0 C1,1 0,1 0,0 Z M0.3,0.3 L0.7,0.3 L0.7,0.7 Z\")\n"
+                L"createShape(index: 2, type: star, points: 5, inner: 0.4)\n"
+                L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), shape: 0)\n"
+                L"createObject(index: 1, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.4, y: 0.1), fill: (type: color, color: 0), shape: 1)\n"
+                L"createObject(index: 2, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.7, y: 0.1), fill: (type: color, color: 0), shape: 2)\n"
+                L"createObject(index: 3, size: (width: 0.2, height: 0.2),"
+                L" position: (x: 0.7, y: 0.5), fill: (type: color, color: 0),"
+                L" shape: (type: ngon, sides: 6))\n";
+            if (!wmove::ParseChartText(anySource, anyShape, error)) {
+                printf("[FAIL] any shape: ");
+                WriteStdout(error);
+                printf("\n");
+                ++failures;
+            } else {
+                const auto& poly = anyShape.shapes[0].path;
+                const auto& curved = anyShape.shapes[1].path;
+                const auto& star = anyShape.shapes[2].path;
+                // polygon: Move + 2 Line + Close
+                const bool polyOk = anyShape.shapes[0].kind == wmove::ObjectShapeKind::Path &&
+                                    poly.size() == 4 && poly[0].cmd == wmove::platform::PathCmd::Move &&
+                                    poly[1].cmd == wmove::platform::PathCmd::Line &&
+                                    std::fabs(poly[2].p[0].y - 1.0) < 1e-9 &&
+                                    poly[3].cmd == wmove::platform::PathCmd::Close;
+                // path: two subpaths, one cubic, a hole opened by the second Move
+                int moves = 0;
+                int cubics = 0;
+                for (const auto& op : curved) {
+                    if (op.cmd == wmove::platform::PathCmd::Move) ++moves;
+                    if (op.cmd == wmove::platform::PathCmd::Cubic) ++cubics;
+                }
+                const bool pathOk = anyShape.shapes[1].kind == wmove::ObjectShapeKind::Path &&
+                                    moves == 2 && cubics == 1;
+                // star: 5 spikes -> 10 vertices -> Move + 9 Line + Close
+                const bool starOk = anyShape.shapes[2].kind == wmove::ObjectShapeKind::Path &&
+                                    star.size() == 11;
+                const bool inlineOk = anyShape.shapes.size() == 4 &&
+                                      anyShape.shapes[3].path.size() == 7;
+                if (!polyOk || !pathOk || !starOk || !inlineOk) {
+                    printf("[FAIL] any shape: polygon %d ops, path %zu ops (%d moves, %d cubics),"
+                           " star %zu ops, shapes %zu\n",
+                           static_cast<int>(poly.size()), curved.size(), moves, cubics,
+                           star.size(), anyShape.shapes.size());
+                    ++failures;
+                } else {
+                    printf("[OK] any shape: polygon / path (with hole) / generator / inline\n");
+                }
+
+                // Compilation keeps one shared outline and the object only a number.
+                wmove::CompiledChart anyCompiled = wmove::CompileChart(anyShape);
+                const bool slotOk = anyCompiled.objectTable.size() == 4 &&
+                                    anyCompiled.objectTable[0].shapeSlot == 0 &&
+                                    anyCompiled.objectTable[1].shapeSlot == 1 &&
+                                    anyCompiled.shapes.size() == 4 &&
+                                    anyCompiled.shapes[1].path.size() == curved.size();
+                const std::wstring tempDir2 = wmove::platform::TempDirectory();
+                bool fileOk = false;
+                if (slotOk && !tempDir2.empty()) {
+                    std::wstring path = tempDir2 + L"wmove-any-shape-selftest.wmb";
+                    std::wstring fileErr;
+                    if (wmove::SaveCompiled(anyCompiled, path, fileErr)) {
+                        wmove::CompiledChart loaded;
+                        if (wmove::LoadCompiled(path, loaded, fileErr)) {
+                            fileOk = loaded.shapes.size() == 4 &&
+                                     loaded.shapes[1].path.size() == curved.size() &&
+                                     loaded.shapes[1].path[2].cmd ==
+                                         wmove::platform::PathCmd::Cubic &&
+                                     loaded.objectTable.size() == 4 &&
+                                     loaded.objectTable[1].shapeSlot == 1;
+                        }
+                    }
+                    wmove::platform::RemoveFile(path);
+                }
+                if (!slotOk) {
+                    printf("[FAIL] any shape: compiled table lost the shape slots\n");
+                    ++failures;
+                } else if (!fileOk) {
+                    printf("[FAIL] any shape: v11 save/load roundtrip lost the outline\n");
+                    ++failures;
+                } else {
+                    printf("[OK] any shape: v11 keeps outline in the shape table only\n");
+                }
+            }
+
+            // Broken path data and unknown generators must say what is wrong.
+            wmove::Chart badPath;
+            std::wstring badPathErr;
+            const bool pathRejected =
+                !wmove::ParseChartText(
+                    L"Units:ms\nDuration:1000\n"
+                    L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                    L"createShape(index: 0, type: path, path: \"L1,0 L1,1\")\n"
+                    L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
+                    L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), shape: 0)\n",
+                    badPath, badPathErr) &&
+                badPathErr.find(L"M") != std::wstring::npos;
+            wmove::Chart badGen;
+            std::wstring badGenErr;
+            const bool genRejected =
+                !wmove::ParseChartText(
+                    L"Units:ms\nDuration:1000\n"
+                    L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                    L"createShape(index: 0, type: blob)\n"
+                    L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
+                    L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), shape: 0)\n",
+                    badGen, badGenErr) &&
+                badGenErr.find(L"star") != std::wstring::npos;
+            if (!pathRejected) {
+                printf("[FAIL] any shape: a path not starting with M was accepted\n");
+                ++failures;
+            } else if (!genRejected) {
+                printf("[FAIL] any shape: unknown generator not reported with the known list\n");
+                ++failures;
+            } else {
+                printf("[OK] any shape: bad path and unknown generator are explained\n");
+            }
+
             // An undeclared number is an error, not a silent rectangle.
             wmove::Chart missingShape;
             const std::wstring missingSource =

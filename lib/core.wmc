@@ -20,6 +20,16 @@
 #define pill=createShape(type: rounded, radius: 0.5)
 #define disc=createShape(type: round)
 
+# 任意形状：polygon 读 points 顶点表，path 读路径命令，其余交给生成函数。
+#define triangle=createShape(type: polygon, points: ((0, 1), (0.5, 0), (1, 1)))
+#define diamond=createShape(type: polygon, points: ((0.5, 0), (1, 0.5), (0.5, 1), (0, 0.5)))
+#define ring=createShape(type: path,
+                 path: "M0.5,0 L1,0.5 L0.5,1 L0,0.5 Z M0.5,0.3 L0.7,0.5 L0.5,0.7 L0.3,0.5 Z")
+#define star5=createShape(type: star, points: 5, inner: 0.42)
+#define hexagon=createShape(type: ngon, sides: 6)
+#define arrow=createShape(type: arrow, shaft: 0.42, head: 0.36)
+#define plus=createShape(type: cross, arm: 0.32)
+
 #define backdrop=createObject(size: (width: 1, height: 1),
                     position: (x: 0, y: 0, layer: -10),
                     fill: (type: color, color: ink),

@@ -4,6 +4,8 @@
 #include "platform/system.h"
 #include "platform/window.h"
 #include "preproc.h"
+#include "shapegen.h"
+#include "shapepath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +17,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace wmove {
@@ -1716,6 +1719,87 @@ std::wstring UnquoteText(std::wstring s) {
     return s;
 }
 
+// Turns the non-basic shape forms into one outline. `polygon` reads `points`,
+// `path` reads path data, and anything else is offered to the generator plug-ins
+// (star, ngon, arrow, cross ...). Basic rectangle / round / rounded never reach
+// here: the callers keep their own radius handling.
+//
+// The result is always ObjectShapeKind::Path in 0..1 box space, so the painter,
+// the compiled format and the animation path all have exactly one case to know.
+bool BuildShapeOutline(const std::wstring& type, const std::wstring& pathText, bool hasPath,
+                       const std::wstring& pointsText, bool hasPoints,
+                       const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                       ObjectShapeKind& kind, std::vector<platform::PathOp>& out,
+                       std::wstring& why) {
+    if (hasPath && hasPoints) {
+        why = L"path 和 points 只能写一个";
+        return false;
+    }
+    if (hasPath) {
+        if (!params.empty()) {
+            why = L"写了 path 之后不能再带其它参数（“" + params.front().first + L"”）";
+            return false;
+        }
+        if (!ParsePathData(UnquoteText(pathText), out, why)) {
+            return false;
+        }
+        kind = ObjectShapeKind::Path;
+        return true;
+    }
+    if (hasPoints) {
+        if (!params.empty()) {
+            why = L"写了 points 之后不能再带其它参数（“" + params.front().first + L"”）";
+            return false;
+        }
+        if (!ParsePointList(pointsText, out, why)) {
+            return false;
+        }
+        kind = ObjectShapeKind::Path;
+        return true;
+    }
+
+    const std::wstring name = Lower(type);
+    if (name == L"polygon" || name == L"poly" || name == L"points") {
+        why = L"polygon 要写 points: ((0,0), (1,0), (0.5,1))";
+        return false;
+    }
+    if (name == L"path") {
+        why = L"path 形状要写 path: \"M0,0 L1,0 Z\"";
+        return false;
+    }
+    if (name.empty()) {
+        why = L"createShape 必须指定 type";
+        return false;
+    }
+    if (!shapegen::Has(name)) {
+        std::wstring known = L"rectangle / round / rounded / polygon / path";
+        for (const std::wstring& extra : shapegen::Types()) {
+            known += L" / " + extra;
+        }
+        why = L"不认识的形状 “" + type + L"”，可以用：" + known;
+        return false;
+    }
+
+    shapegen::Request request;
+    request.type = name;
+    for (const auto& param : params) {
+        request.params.push_back(shapegen::Param{param.first, param.second});
+    }
+    if (!shapegen::Build(request, out, why)) {
+        if (why.empty()) {
+            why = L"形状 “" + type + L"” 的参数不对";
+        }
+        return false;
+    }
+    kind = ObjectShapeKind::Path;
+    return true;
+}
+
+// `createShape` arguments, shared by a chart's own declaration, by a module object
+// materialised on first mention, and by a one-off inline `shape: (...)` group.
+bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
+                    ChartShape& shape, bool& hasIndex, std::wstring& why);
+
 bool ParseHexRgb(const std::wstring& text, uint8_t& r, uint8_t& g, uint8_t& b) {
     std::wstring t = UnquoteText(text);
     if (t.size() != 7 || t.front() != L'#') {
@@ -2443,40 +2527,64 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         }
     }
 
-    // shape group
+    // shape group. A one-off shape is parsed by the same code as `createShape`,
+    // so an inline `path:` / `points:` / `type: star` behaves exactly like a
+    // declared shape object: the outline moves into the chart's shape table and
+    // the object only remembers its number.
     if (shapeG.has) {
+        std::vector<std::wstring> shapeArgs;
+        bool shapeNone = false;
         for (const auto& kv : shapeG.fields) {
             const std::wstring& k = kv.first;
-            if (k == L"type") {
-                const std::wstring mode = Lower(kv.second);
-                if (mode == L"none" || mode == L"empty" || mode == L"no") {
-                    obj.shapeKind = ObjectShapeKind::None;
-                } else if (!ParseShapeKind(kv.second, obj.shapeKind)) {
-                    error = AtLine(call.line, L"shape.type 要写成 rectangle / round / rounded / none");
-                    return false;
-                }
-                hasShapeType = true;
-            } else if (k == L"radius" || k == L"corner") {
-                if (!ParseShapeRadius(kv.second, chartPercent, obj.shapeRadius,
-                                      obj.shapeRadiusPercent)) {
-                    error = AtLine(call.line, L"shape.radius 不是数字，或单位不对");
-                    return false;
-                }
-                if (obj.shapeRadius < 0.0) {
-                    error = AtLine(call.line, L"shape.radius 不能是负数");
-                    return false;
-                }
-                obj.hasShapeRadius = true;
-                hasShapeRadius = true;
-            } else if (k == L"width" || k == L"w") {
+            if (k == L"width" || k == L"w") {
                 if (!NeedLit(kv.second, litSW, L"shape.width 不是数字，或单位不对")) return false;
                 hasSW = true;
             } else if (k == L"height" || k == L"h") {
                 if (!NeedLit(kv.second, litSH, L"shape.height 不是数字，或单位不对")) return false;
                 hasSH = true;
+            } else if (k == L"type" &&
+                       (Lower(kv.second) == L"none" || Lower(kv.second) == L"empty" ||
+                        Lower(kv.second) == L"no")) {
+                shapeNone = true;
             } else {
-                error = AtLine(call.line, L"shape 不支持参数 “" + k + L"”");
+                shapeArgs.push_back(k + L": " + kv.second);
+            }
+        }
+        if (shapeNone && !shapeArgs.empty()) {
+            error = AtLine(call.line, L"shape.type: none 不能再带其它形状参数");
+            return false;
+        }
+        if (shapeNone) {
+            obj.shapeKind = ObjectShapeKind::None;
+            hasShapeType = true;
+        } else if (!shapeArgs.empty()) {
+            ChartShape inlineShape;
+            inlineShape.line = call.line;
+            bool hasIndexInline = false;
+            std::wstring shapeWhy;
+            if (!ParseShapeArgs(shapeArgs, chartPercent, inlineShape, hasIndexInline, shapeWhy)) {
+                error = AtLine(call.line, L"shape 有问题：" + shapeWhy);
                 return false;
+            }
+            if (inlineShape.kind == ObjectShapeKind::Path) {
+                int next = 0;
+                for (const ChartShape& existing : chart.shapes) {
+                    next = std::max(next, existing.index + 1);
+                }
+                inlineShape.index = next;
+                obj.shapeKind = ObjectShapeKind::Path;
+                obj.shapeIndex = next;
+                obj.hasShapeRadius = false;
+                chart.shapes.push_back(inlineShape);
+            } else {
+                obj.shapeKind = inlineShape.kind;
+                obj.shapeRadius = inlineShape.radius;
+                obj.shapeRadiusPercent = inlineShape.radiusPercent;
+                obj.hasShapeRadius = inlineShape.radius > 0.0;
+            }
+            hasShapeType = true;
+            if (obj.hasShapeRadius) {
+                hasShapeRadius = true;
             }
         }
     }
@@ -3064,9 +3172,19 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
 
 // `createShape(index: N, type: …[, radius: R])` — the one shape parser, shared by a
 // chart's own declaration and by a module object materialised on first mention.
+// `type` may also be `polygon` (with `points:`), `path` (with `path:"…"`), or the
+// name of a registered generator, whose parameters are passed through untouched.
 bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
                     ChartShape& shape, bool& hasIndex, std::wstring& why) {
     bool hasType = false;
+    bool basic = false;                 // rectangle / round / rounded
+    bool hasPath = false;
+    bool hasPoints = false;
+    std::wstring typeText;
+    std::wstring pathText;
+    std::wstring pointsText;
+    std::vector<std::pair<std::wstring, std::wstring>> params;
+
     for (const std::wstring& arg : args) {
         std::wstring name, value;
         if (arg.empty()) {
@@ -3084,11 +3202,17 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
             }
             hasIndex = true;
         } else if (key == L"type" || key == L"kind" || key == L"shape") {
-            if (!ParseShapeKind(value, shape.kind)) {
-                why = L"shape.type 要写成 rectangle / round / rounded";
+            hasType = true;
+            typeText = UnquoteText(value);
+            Trim(typeText);
+            ObjectShapeKind parsed = ObjectShapeKind::Rectangle;
+            if (ParseShapeKind(typeText, parsed)) {
+                shape.kind = parsed;
+                basic = true;
+            } else if (Lower(typeText) == L"none" || Lower(typeText) == L"empty") {
+                why = L"形状不能是 none；不要形状就别写 shape";
                 return false;
             }
-            hasType = true;
         } else if (key == L"radius" || key == L"corner") {
             if (!ParseShapeRadius(value, chartPercent, shape.radius, shape.radiusPercent)) {
                 why = L"shape.radius 不是数字，或单位不对";
@@ -3098,16 +3222,45 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
                 why = L"shape.radius 不能是负数";
                 return false;
             }
+        } else if (key == L"path" || key == L"d") {
+            pathText = value;
+            hasPath = true;
+        } else if (key == L"points" || key == L"vertices") {
+            pointsText = value;
+            hasPoints = true;
         } else {
-            why = L"createShape 不支持参数 “" + name + L"”";
-            return false;
+            params.push_back({key, value});
         }
     }
-    if (!hasType) {
-        why = L"createShape 必须指定 type（rectangle / round / rounded）";
+    if (!hasType && !hasPath && !hasPoints) {
+        why = L"createShape 必须指定 type（rectangle / round / rounded / polygon / path，"
+              L"或 star 这类生成函数）";
         return false;
     }
-    return true;
+    // `points` means a vertex list only for a polygon. A generator such as `star`
+    // uses the same word for its spike count, so it is handed over untouched.
+    if (hasPoints) {
+        const std::wstring n = Lower(typeText);
+        const bool polygonType =
+            n.empty() || n == L"polygon" || n == L"poly" || n == L"points";
+        if (!polygonType && shapegen::Has(n)) {
+            params.push_back({L"points", pointsText});
+            hasPoints = false;
+        }
+    }
+    if (basic) {
+        if (hasPath || hasPoints) {
+            why = L"type: " + typeText + L" 不需要 path 或 points，改成 type: polygon 或 type: path";
+            return false;
+        }
+        if (!params.empty()) {
+            why = L"createShape 不支持参数 “" + params.front().first + L"”";
+            return false;
+        }
+        return true;
+    }
+    return BuildShapeOutline(typeText, pathText, hasPath, pointsText, hasPoints, params,
+                             shape.kind, shape.path, why);
 }
 
 // A shape reference is the chart's own number or a module object. The first
@@ -7535,6 +7688,11 @@ std::vector<DrawnObject> ObjectsForWindow(const Chart& chart, double tMs, int wi
         d.shapeRadius = g.shapeRadius;
         d.shapeRadiusPercent = g.shapeRadiusPercent;
         d.shapeRadiusSet = g.shapeRadiusSet;
+        if (o.shapeKind == ObjectShapeKind::Path && o.shapeIndex >= 0) {
+            if (const ChartShape* shape = chart.FindShape(o.shapeIndex)) {
+                d.shapePath = shape->path;
+            }
+        }
         d.degree = g.degree;
         d.centerX = g.centerX;
         d.centerY = g.centerY;

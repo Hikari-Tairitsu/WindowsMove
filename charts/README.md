@@ -11,6 +11,7 @@
 | `basic\hello.wmc` | 最小谱面：只有 `movePosition` + `controlSize`，没有对象 |
 | `window\object-grouped.wmc` | 六组对象全要素：铺底、linear 90°、radial、surround、图片填充、旋转 + `center`、竖排双点划线、`template` + `override` |
 | `demo\modules.wmc` | 模块玩法：`#include <core>` + `using namespace core`，颜色与形状都从库里借 |
+| `demo\shapes-any.wmc` | 任意形状：顶点表、路径命令（带洞）、生成函数、行内写法与描边 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -61,6 +62,28 @@ createObject(index: 3, … shape: (type: round))         行内写，一次性�
 模块里一样写 `#define pill=createShape(type: rounded, radius: 0.5)`，谱面第一次提到
 `shape: pill` 时才分配编号，同一张谱面里再提还是同一个——和颜色一条规矩。
 对象自己写 `radius:` 会盖掉形状带来的半径。
+
+## 任意形状
+
+`rect` / `round` / `rounded` 之外还有三种写法，三者编译成同一张路径表（0~1 的盒子坐标），
+所以填充、渐变、描边、图片裁剪、缩放动画完全一致：
+
+```
+type: polygon, points: ((0.08, 0.96), (0.5, 0.06), (0.92, 0.96))        顶点表
+type: path, path: "M0.5,0 L1,0.5 L0.5,1 Z M0.5,0.32 …"                  路径命令，第二个 M 挖洞
+type: star, points: 5, inner: 0.42                                      生成函数（插件）
+```
+
+内置生成函数：`star`（`points` / `inner` / `start`）、`ngon`（`sides` / `rotate`）、
+`arrow`（`shaft` / `head`）、`cross`（`arm`）。库里也备了 `triangle` / `diamond` / `ring` /
+`star5` / `hexagon` / `arrow` / `plus`，直接 `shape: star5` 就能用。
+
+演示谱面：`charts\demo\shapes-any.wmc`（三种写法各来一遍，外加描边与外轮廓）。
+
+生成函数是插件：`src\shapegen.h` 是接口，`src\shapegen_gallery.cpp` 是参数解析与几何，
+`src\shapegen.cpp` 只管注册表。加一种新形状 = 在 gallery（或自己的 `.cpp`）里写一个
+`Builder` 再 `Registrar` 注册一行，编译器不认识它的名字也能用；从 `build.bat` 里去掉
+gallery，`star` 这些名字就报「不认识的形状」并列出可用名字。
 
 ## 旧示例
 

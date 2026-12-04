@@ -441,7 +441,7 @@ createObject(index: 1,
 * `border` 的线型：`solid`（实线）、`dashed`（虚线）、`dotted`（点线）、`dash_dot`（点划线）、`dash_dot_dot`（双点划线）。边框沿 `shape` 的轮廓描边，和填充可以同时存在。
 * `text.font` 可以简写成字符串 `font: "Microsoft YaHei UI"`，也可以写对象 `font: (family: …, size: …, weight: normal|bold, italic: false)`。`size` 不写就自动适配；`px` 是绝对像素，`pt` 按对象框高度取比例。
 * `text.color` 引用 `createColor`；不写时若对象有填充就继承填充色，纯文字默认近白色。`align: left|center|right` 默认 `center`；`margin` 可写 `0`、`(上下, 左右)`、`(上, 右, 下, 左)`；`direction: horizontal|vertical` 默认横排。
-* **形状规则**：`rect`（矩形）不接受 `radius`；`round`（圆 / 椭圆）只接受 `radius`，`radius > 0` 时按半径画正圆，没写半径时填满对象框的内接椭圆；`rounded` 的 `radius` 是圆角半径，clamp 到短边一半。`shape.width` / `shape.height` 只对 `rect` 与 `rounded` 有效。形状只有填充，没有描边（要描边用 `border`）。
+* **形状规则**：`rect`（矩形）不接受 `radius`；`round`（圆 / 椭圆）只接受 `radius`，`radius > 0` 时按半径画正圆，没写半径时填满对象框的内接椭圆；`rounded` 的 `radius` 是圆角半径，clamp 到短边一半。`shape.width` / `shape.height` 只对 `rect`、`rounded` 与任意轮廓有效。形状只有填充，没有描边（要描边用 `border`）。任意轮廓（`polygon` / `path` / 生成函数）见 5.4.3。
 * `transparent` 已经并进颜色资源（`createColor` 的 `transparent`）与 `border` / `text` 的 `color`，对象上不再单独出现。
 
 几个空间约定：
@@ -505,6 +505,63 @@ createColor(index: 4, colorTemplate: pure_red, override: (transparent: 0.2))
 | `ocean` | linear 90°，`#031E49` → `#0B6E99` → `#4CC9F0` → `#D6F7FF` |
 | `mono` | linear 90°，`#111111` → `#777777` → `#FFFFFF` |
 | `rainbow` | surround，红橙黄绿蓝紫各 1/6，首尾都是 `#FF3B30` |
+
+### 5.4.3 任意形状：顶点表、路径命令、生成函数
+
+`rect` / `round` / `rounded` 之外的形状都叫「任意轮廓」。写法和 `rect` 一样可以出现在三个地方：`createShape` 声明、库里的 `#define`、对象里行内的 `shape: (…)`。
+
+```
+# 1) 顶点表：闭合多边形
+createShape(index: 0, type: polygon, points: ((0.08, 0.96), (0.5, 0.06), (0.92, 0.96)))
+
+# 2) 路径命令流：第二个 M 开一个子路径，就是挖洞
+createShape(index: 1, type: path,
+    path: "M0.5,0.04 L0.96,0.5 L0.5,0.96 L0.04,0.5 Z M0.5,0.32 L0.68,0.5 L0.5,0.68 L0.32,0.5 Z")
+
+# 3) 生成函数：参数由谱面写，几何由插件算
+createShape(index: 2, type: star, points: 5, inner: 0.42)
+createShape(index: 3, type: ngon, sides: 6)
+```
+
+坐标一律是**形状盒子的比例**：`(0, 0)` 是盒子左上角、`(1, 1)` 是右下角。所以同一个形状换个尺寸、或者对 `size` / `object[1].scale` 做动画，轮廓会跟着一起伸缩，不用改形状本身。
+
+`points` 写成 `((x,y), (x,y), …)`，至少 3 个点，自动闭合。`path` 写 SVG 风格的命令串：
+
+| 命令 | 参数 | 含义 |
+| --- | --- | --- |
+| `M` / `m` | `x y` | 移动到（`m` 是相对上一个点的增量） |
+| `L` / `l` | `x y` | 直线到 |
+| `H` / `h`、`V` / `v` | `x` / `y` | 水平 / 垂直直线到 |
+| `Q` / `q` | `cx cy x y` | 二次贝塞尔 |
+| `C` / `c` | `c1x c1y c2x c2y x y` | 三次贝塞尔 |
+| `Z` / `z` | — | 闭合当前子路径 |
+
+* 必须从 `M` 开始；数字之间用空格或逗号都行，命令可以省略重复（`M0,0 1,0 1,1` 等于 `M0,0 L1,0 L1,1`）。
+* 多个 `M` 就是多个子路径。首个子路径是外形，后面的子路径默认**挖洞**（填充规则是 GDI+ 的 alternate），所以「圆环」「字母 O」这类空心形状直接写两条子路径即可。
+* 贝塞尔是原生支持的，不会被折线近似。
+* 报错会指到具体字符位置，例如 `path 必须以 M 开头（第 1 个字符）`。
+
+**生成函数**把参数换成几何，目前内置：
+
+| 类型 | 参数 | 形状 |
+| --- | --- | --- |
+| `star` | `points`（尖角数，默认 5）、`inner`（内半径比例，默认 0.38）、`start`（起始转角，0 = 尖角朝上） | 星形 |
+| `ngon` | `sides`（边数，默认 6）、`rotate` | 正多边形 |
+| `arrow` | `shaft`（杆高比例，默认 0.45）、`head`（箭头长比例，默认 0.36） | 朝右的箭头 |
+| `cross` | `arm`（臂宽比例，默认 0.34） | 十字 |
+
+生成函数是**插件**：编译器实现（`shapegen.cpp`）只有注册与调用，具体参数解析放在 `shapegen_gallery.cpp`；写一个新的形状族只要加一个 `Builder` 并 `Registrar` 注册，编译器本身一行都不用改：
+
+```cpp
+// 自己的 shapegen_xxx.cpp
+bool BuildGear(const wmove::shapegen::Request& req,
+               std::vector<wmove::platform::PathOp>& out, std::wstring& why);
+const wmove::shapegen::Registrar gGear(L"gear", &BuildGear);   // 之后就能写 type: gear
+```
+
+`Request` 提供 `Take` / `TakeFraction` / `TakeCount` / `Get`，参数名和取值范围由生成函数自己决定；没注册的名字会报错并列出所有可用名字。把 `shapegen_gallery.cpp` 从 `build.bat` 里去掉，`star` 等形状就从这个语言的词表里消失。
+
+**内部只有一种表示**：三种写法都编译成同一张路径表（`M/L/Q/C/Z` + 三点坐标），`.wmb` 里也只存这一份；同一个 `createShape` 被多个对象引用时，对象只记形状编号。所以填充、渐变、`border` 描边、`fill.type: img` 的裁剪、缩放动画对三种写法是完全一致的。
 
 ## 5.5 出场时间与窗口：`showObject(...)`
 
@@ -950,7 +1007,8 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题 / 匹配方式 / 是否自行生成，再跟它的采样行表；v7 的采样行是浮点，v3~v6 的整数行仍可读；
 * v8 在窗口表之后增加了颜色表（编号 + RGBA）和形状表（编号 + 类型 + 半径），对象行再增加颜色编号 / 文字颜色编号 / 形状类型 / 半径 / 透明度 / 角度；旧 v3~v7 文件按缺省样式读入，仍可播放；
 * v9 在对象行上再增加 `scale`、形状宽高与标志位；每行采样在原有 4 个几何浮点数后增加 `hasStyle` 和 `degree` / `transparent` / `shapeWidth` / `shapeHeight` / `shapeRadius`，样式参数动画因此也能查表播放。v3~v8 仍按旧布局读入；
-* v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。v10 起形状表恒为空（`createShape` 已取消，形状写在对象的 `shape` 组里），读入时照旧跳过；v3~v9 的表仍按旧布局读入；
+* v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。v10 的形状表按「编号 + 类型 + 半径」读入；v3~v9 的表仍按旧布局读入；
+* v11 给形状表每条记录追加轮廓：`op 数` + 每条一条 32 位命令码 + 三个固定点（每个点两个 64 位浮点，未用到的点为 0）；对象行末尾追加 `shapeSlot`（该对象借用的形状编号，`-1` = 没有，普通矩形 / 圆 / 圆角矩形仍只存在对象自己的字段里）。所以同一份轮廓在文件里只存一份，引用它的对象各记一个编号。v3~v10 的文件照旧能读，路径为空；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
 体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 35 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 211 KB（3 个窗口 × 2000 行，浮点采样行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。

@@ -70,11 +70,14 @@ struct CompiledColor {
 
 // A reusable shape (see ChartShape). Radius is kept symbolic because it may be
 // a fraction of the object box; the painter resolves it per object.
+// v11: `path` carries an arbitrary outline (kind 4) in 0..1 box space, so one
+// table entry serves every object that borrows it.
 struct CompiledShape {
     int index = 0;
     int kind = 1;              // ObjectShapeKind
     double radius = 0.0;
     bool radiusPercent = true;
+    std::vector<platform::PathOp> path;
 };
 
 // A display object of the score (see ChartObject). It belongs to the chart, not
@@ -104,6 +107,9 @@ struct CompiledObject {
     double       shapeRadius = 0.0;
     bool         shapeRadiusPercent = true;
     bool         shapeRadiusSet = false;
+    // v11: which createShape supplied the outline (kind 4). -1 = none, i.e. a
+    // basic rectangle / round / rounded that lives entirely in the fields above.
+    int          shapeSlot = -1;
     double       transparent = 0.0;
     double       degree = 0.0;
     double       scale = 1.0;
@@ -177,6 +183,7 @@ struct CompiledChart {
     bool Empty() const { return windows.empty() || durationMs <= 0.0; }
     int SlotOf(int windowIndex) const;
     const CompiledWindow* WindowAt(int windowIndex) const;
+    const CompiledShape* FindShape(int index) const;   // nullptr when absent
 };
 
 // Resolve the whole timeline. `stepMs` is the table resolution (default 4 ms,

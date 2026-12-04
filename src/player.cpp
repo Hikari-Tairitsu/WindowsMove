@@ -52,6 +52,7 @@ platform::ShapeKind ToShapeKind(int shapeKind) {
     case ObjectShapeKind::Rectangle: return platform::ShapeKind::Rectangle;
     case ObjectShapeKind::Round: return platform::ShapeKind::Ellipse;
     case ObjectShapeKind::Rounded: return platform::ShapeKind::Rounded;
+    case ObjectShapeKind::Path: return platform::ShapeKind::Path;
     default: return platform::ShapeKind::None;
     }
 }
@@ -135,6 +136,21 @@ struct WindowPlayer::StageHost final : platform::StagePainter {
             shape.radius = o.shapeRadius;
             shape.radiusPercent = o.shapeRadiusPercent;
             shape.radiusSet = o.shapeRadiusSet;
+
+            // Arbitrary outline: the stored commands are fractions of the shape
+            // box, so scaling is a multiply and every size/scale animation works
+            // without touching the outline itself.
+            if (shape.kind == platform::ShapeKind::Path && !o.shapePath.empty()) {
+                shape.path.reserve(o.shapePath.size());
+                for (const platform::PathOp& src : o.shapePath) {
+                    platform::PathOp op = src;
+                    for (platform::PathPoint& p : op.p) {
+                        p.x = shapeLeft + p.x * sw;
+                        p.y = shapeTop + p.y * sh;
+                    }
+                    shape.path.push_back(op);
+                }
+            }
 
             // `Round` with an explicit radius is a circle of that radius at the
             // centre, not the whole box: resolve it here so the canvas only has
