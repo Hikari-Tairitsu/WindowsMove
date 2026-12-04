@@ -1877,5 +1877,4 @@ stage 窗口的 WndProc、CreateWindowExW、SetWindowPos 也都写死在播放�
    WaitForFrame()（system_win32.cpp 里实现已有，还没接线）。
 2. 平台层目录粒度、形状表（ChartShape/Chart.shapes/FindShape 恒为空）是否删除、
    编译表是否升版本号 —— 待用户定。
-3. Codeberg 凭据过期，第 1、2 步的本地提交都还没 push；重新登录后
-   git push origin main 即可。
+3. 第 1、2 步的提交已推送（cc24bbb..5ec475e，含 c469975 / 6873405 / 5ec475e）。
