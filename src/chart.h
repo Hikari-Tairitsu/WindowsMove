@@ -219,7 +219,7 @@ struct ObjectParamSegment {
 };
 
 // One timer. Clock 0 is the master: it starts at 0, runs the whole chart and its
-// parameters are the baseline. Sub clocks are introduced by addClock and get
+// parameters are the baseline. Sub clocks are introduced by createClock and get
 // their own start / duration / bpm.
 //
 // A clock's local time runs at `bpm / master bpm`, so a clock with a higher bpm
@@ -269,7 +269,7 @@ struct TransformSegment {
     std::vector<int> windows;   // both members must target the same windows
 };
 
-// addWindow(index: N, x: …, y: …, width: …, height: …, layer: …)
+// createWindow(index: N, x: …, y: …, width: …, height: …, layer: …)
 // A window that the chart may drive, declared with its initial geometry and its
 // layer (a float z axis: bigger layer draws on top; equal layers are ordered by
 // index, smaller index on top). Units follow CoordUnits.
@@ -345,8 +345,8 @@ struct ColorPaint {
     std::vector<ColorStop> stops;
 };
 
-// addColor(index: N, type: pure, rgb: "#RRGGBB", transparent: 0)
-// addColor(index: N, type: gradient, gradientType: linear, direction: 90,
+// createColor(index: N, type: pure, rgb: "#RRGGBB", transparent: 0)
+// createColor(index: N, type: gradient, gradientType: linear, direction: 90,
 //          colorGroup((0.0, "#1F1E33", 0), (1.0, "#FFE8A3", 0)))
 // A reusable colour resource. Objects refer to it by index. `r/g/b/a` hold the
 // resolved colour of a pure colour; gradients fill `stops`.
@@ -394,10 +394,10 @@ enum class TextDirection : int {
     Vertical = 1,
 };
 
-// addShape(index: N, type: rectangle | round | rounded, radius: R) — a shape is
-// an object in its own right, so a chart can name one and every addObject that
+// createShape(index: N, type: rectangle | round | rounded, radius: R) — a shape is
+// an object in its own right, so a chart can name one and every createObject that
 // says `shape: N` (or `shape: core::pill`) shares it. `shape` is also still the
-// sixth parameter group of addObject, for one-off shapes.
+// sixth parameter group of createObject, for one-off shapes.
 // `radius` only matters for `rounded`: a bare number is a fraction of the
 // shorter side (0.1 = 10%), a `px` value is absolute pixels, `pt` also means a
 // fraction.
@@ -409,7 +409,7 @@ struct ChartShape {
     bool             radiusPercent = true;   // true = fraction of min(w, h)
 };
 
-// addObject(index: N,
+// createObject(index: N,
 //           size: (width, height, degree, scale, fixed),
 //           position: (x, y, layer, anchor, center),
 //           fill: (type: none | color | img, color, path),
@@ -461,7 +461,7 @@ struct ChartObject {
     std::wstring text;
 
     // Style. `colorIndex` / `textColorIndex` are -1 until the text group or the
-    // fill group names an addColor. `shapeKind` None means no fill shape at all
+    // fill group names an createColor. `shapeKind` None means no fill shape at all
     // (a text-only object). `transparent` 0..1, `degree` clockwise.
     int              colorIndex = -1;
     int              textColorIndex = -1;   // -1 = default (see painter rules)
@@ -469,7 +469,7 @@ struct ChartObject {
     double           shapeRadius = 0.0;
     bool             shapeRadiusPercent = true;
     bool             hasShapeRadius = false;   // radius was written on the object
-    int              shapeIndex = -1;          // the addShape it borrowed, -1 = inline
+    int              shapeIndex = -1;          // the createShape it borrowed, -1 = inline
     double           transparent = 0.0;
     double           degree = 0.0;
     // Uniform scale around the object-box centre. 1 = original size. Shape-only
@@ -531,10 +531,10 @@ struct Chart {
     std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
     std::vector<Group> groups;       // operation groups mentioned by =[group:N]
     std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
-    std::vector<ChartWindow> windows;   // addWindow declarations, in file order
-    std::vector<ChartColor> colors;     // addColor declarations, in file order
-    std::vector<ChartShape> shapes;     // addShape declarations, in file order
-    std::vector<ChartObject> objects;   // addObject declarations, in file order
+    std::vector<ChartWindow> windows;   // createWindow declarations, in file order
+    std::vector<ChartColor> colors;     // createColor declarations, in file order
+    std::vector<ChartShape> shapes;     // createShape declarations, in file order
+    std::vector<ChartObject> objects;   // createObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
 
     // Objects borrowed from a module (#define in an included library) get a

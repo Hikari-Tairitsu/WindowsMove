@@ -7,25 +7,25 @@
 # index 由真正要编译的谱面自己分配（color[0]、window[1] 那套编号只活在谱面里），
 # 所以库文件里不写 index。
 
-#define purple=addColor(type: pure, rgb: "#A78BFA", transparent: 0)
-#define ink=addColor(type: pure, rgb: "#0B1020", transparent: 0)
-#define sunset=addColor(colorTemplate: sunset)
-#define ocean=addColor(colorTemplate: ocean)
+#define purple=createColor(type: pure, rgb: "#A78BFA", transparent: 0)
+#define ink=createColor(type: pure, rgb: "#0B1020", transparent: 0)
+#define sunset=createColor(colorTemplate: sunset)
+#define ocean=createColor(colorTemplate: ocean)
 
-#define mainWindow=addWindow(x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)
+#define mainWindow=createWindow(x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)
 
-# 形状也是对象：#define 一个 addShape，谱面里用 shape: tile 引用，
+# 形状也是对象：#define 一个 createShape，谱面里用 shape: tile 引用，
 # 一处声明、多个对象共用。
-#define tile=addShape(type: rounded, radius: 0.08)
-#define pill=addShape(type: rounded, radius: 0.5)
-#define disc=addShape(type: round)
+#define tile=createShape(type: rounded, radius: 0.08)
+#define pill=createShape(type: rounded, radius: 0.5)
+#define disc=createShape(type: round)
 
-#define backdrop=addObject(size: (width: 1, height: 1),
+#define backdrop=createObject(size: (width: 1, height: 1),
                     position: (x: 0, y: 0, layer: -10),
                     fill: (type: color, color: ink),
                     shape: (type: rect), space: view)
 
-#define card=addObject(size: (width: 0.3, height: 0.2),
+#define card=createObject(size: (width: 0.3, height: 0.2),
                 position: (x: 0.05, y: 0.08, layer: -4),
                 fill: (type: color, color: sunset),
                 shape: tile, space: view)

@@ -32,44 +32,44 @@ bin\WindowsMove.exe --play  charts\window\object-grouped.wmc
 #module core                         这个文件是模块 core
 #include "util.wmc"                  同级目录里的文件
 #include <core>                      库搜索路径：<exe>\lib、<谱面>\lib、%WINDOWS_MOVE_PATH%
-#define purple=addColor(type: pure, rgb: "#A78BFA")
+#define purple=createColor(type: pure, rgb: "#A78BFA")
 using namespace core;                省掉 core:: 前缀
 using core::purple;                  只省掉这一个名字
 using core as c;                     给模块起别名，作用范围同 C++（块内有效）
 ```
 
 `#define 名字=生成函数(参数…)` 定义的是**模块里的一个对象**，不是文本宏：
-生成函数（`addColor` / `addWindow` / `addObject` …）决定它是什么。`color[0]`、`window[1]`
+生成函数（`createColor` / `createWindow` / `createObject` …）决定它是什么。`color[0]`、`window[1]`
 那套编号只属于谱面自己，库里不写 `index`。
 
 被 `#include` 的文件只允许 `#module` / `#include` / `#define` / `using`，写谱面语句会报错。
 
 ## 形状也是对象
 
-`shape` 不只是 `addObject` 的第六组参数，它自己就是一个能声明、能共享的对象：
+`shape` 不只是 `createObject` 的第六组参数，它自己就是一个能声明、能共享的对象：
 
 ```
-addShape(index: 0, type: rounded, radius: 0.08)    谱面自己声明，编号归谱面
-addObject(index: 1, … shape: 0)                     引用它
-addObject(index: 2, … shape: core::pill)            引用库里的形状
-addObject(index: 3, … shape: (type: round))         行内写，一次性形状
+createShape(index: 0, type: rounded, radius: 0.08)    谱面自己声明，编号归谱面
+createObject(index: 1, … shape: 0)                     引用它
+createObject(index: 2, … shape: core::pill)            引用库里的形状
+createObject(index: 3, … shape: (type: round))         行内写，一次性形状
 ```
 
 `type` 是 `rectangle` / `round` / `rounded`；`radius` 只对 `rounded` 有意义（`round` 带半径
 就是那个半径的圆），裸数字按 `CoordUnits` 走，`px` 是绝对像素，`pt` / `%` 是按短边比例。
 
-模块里一样写 `#define pill=addShape(type: rounded, radius: 0.5)`，谱面第一次提到
+模块里一样写 `#define pill=createShape(type: rounded, radius: 0.5)`，谱面第一次提到
 `shape: pill` 时才分配编号，同一张谱面里再提还是同一个——和颜色一条规矩。
 对象自己写 `radius:` 会盖掉形状带来的半径。
 
 ## 旧示例
 
 `archive\2026-12-04-pre-grouped\charts\` 里那 27 份是 pre-grouped 时代的写法。其中 9 份
-（`object-*.txt`、`units.txt`、`sweep-reveal.txt`）用了扁平对象参数 / `addShape` / `value:`，
+（`object-*.txt`、`units.txt`、`sweep-reveal.txt`）用了扁平对象参数 / `createShape` / `value:`，
 现在会直接报错，例如：
 
 ```
-[FAIL] 第 13 行：addColor：addColor 不支持参数 “value”
+[FAIL] 第 13 行：createColor：createColor 不支持参数 “value”
 ```
 
 另外 20 份不含对象语句（`orbit-demo` / `showcase-*` / `animate-demo` / `easing-demo` /

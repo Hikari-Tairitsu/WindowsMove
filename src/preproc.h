@@ -10,7 +10,7 @@
 //   #module core                     this file belongs to module `core`
 //   #include "util.wmc"               include, relative to the including file
 //   #include <core>                   include, searched on the library path
-//   #define purple=addColor(…)       declare an object named `purple`
+//   #define purple=createColor(…)       declare an object named `purple`
 //   using namespace core;            drop the `core::` prefix
 //   using core::purple;              drop it for exactly one name
 //   using core as c;                 alias a module
@@ -45,7 +45,7 @@ struct ObjectDef {
     std::wstring name;        // as written in the module: "purple"
     std::wstring fullName;    // canonical: "core::purple" (bare when module-less)
     std::wstring module;      // empty for objects defined by the entry chart
-    std::wstring generator;   // "addColor", "addObject", …
+    std::wstring generator;   // "createColor", "createObject", …
     std::wstring args;        // the text inside the parentheses, verbatim
     std::wstring file;        // where it was written, for messages
     std::size_t  line = 0;

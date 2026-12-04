@@ -13,7 +13,7 @@ namespace wmove {
 
 // One chart window and the real window it was bound to.
 struct WindowTarget {
-    int               index = 0;                    // addWindow / bindWindow index
+    int               index = 0;                    // createWindow / bindWindow index
     platform::WindowId hwnd = platform::kNoWindow;  // real top-level window
     // The chart said `bindWindow(target: self)`: the player spawns a stage
     // window for this index and destroys it when playback ends.

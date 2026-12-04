@@ -3,7 +3,7 @@
 # 谱面是一门语言：编译器只负责编译，预制对象放在库里（lib\core.wmc），
 # 用 #include 引进来，用 using 省略模块名。
 #
-# 注意：库里定义的是“对象”（#define purple=addColor(...)），不是文本宏。
+# 注意：库里定义的是“对象”（#define purple=createColor(...)），不是文本宏。
 
 #include <core>
 #include <core>          # 同一个文件只会展开一次
@@ -14,25 +14,25 @@ Units:ms
 CoordUnits:percent
 Duration:3000
 
-addWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)
+createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)
 bindWindow(index: 0, target: self)
 
 # 谱面自己的编号和库里的对象是两套东西：
 # 这里声明本地颜色 0；库里的 core::purple 没有编号，用到它的这一行
 # 才由编译器分配一个（这里是 1），同一张谱面里再提一次还是同一个。
-addColor(index: 0, type: pure, rgb: "#0B1020", transparent: 0)
+createColor(index: 0, type: pure, rgb: "#0B1020", transparent: 0)
 
 # 形状也是对象，谱面自己声明的形状有自己的编号
-addShape(index: 0, type: rounded, radius: 0.08)
+createShape(index: 0, type: rounded, radius: 0.08)
 
-addObject(index: 0,
+createObject(index: 0,
           size: (width: 1, height: 1),
           position: (x: 0, y: 0, layer: -10),
           fill: (type: color, color: 0),
           shape: (type: rect), space: view, window: 0)
 
 # using namespace core 之后可以直接写 purple
-addObject(index: 1,
+createObject(index: 1,
           size: (width: 0.3, height: 0.2),
           position: (x: 0.05, y: 0.08, layer: -4),
           fill: (type: color, color: purple),
@@ -40,14 +40,14 @@ addObject(index: 1,
           shape: 0, space: view, window: 0)
 
 # 也可以写全名；同一对象不会重复分配编号
-addObject(index: 2,
+createObject(index: 2,
           size: (width: 0.3, height: 0.2),
           position: (x: 0.4, y: 0.08, layer: -4),
           fill: (type: color, color: core::sunset),
           shape: core::pill, space: view, window: 0)
 
 # 行内写法仍然可用：一次性形状不必单独声明
-addObject(index: 3,
+createObject(index: 3,
           size: (width: 0.24, height: 0.2),
           position: (x: 0.72, y: 0.08, layer: -4),
           fill: (type: color, color: core::ocean),

@@ -96,7 +96,7 @@ struct CompiledObject {
     double       width = 0.0;
     double       height = 0.0;
     std::wstring text;
-    // Style: -1 = default. `shapeKind` is resolved from addShape or an inline
+    // Style: -1 = default. `shapeKind` is resolved from createShape or an inline
     // keyword at compile time, with the object's optional radius override.
     int          color = -1;       // index into CompiledChart::colors
     int          textColor = -1;    // -1 = derive from color / default
@@ -147,7 +147,7 @@ struct CompiledObject {
 struct CompiledWindow {
     int index = 0;
     double layer = 0.0;
-    bool hasRect = false;   // addWindow declared its initial geometry
+    bool hasRect = false;   // createWindow declared its initial geometry
     platform::Rect rect{};
     std::wstring bindingTitle;   // bindWindow target (empty = none)
     bool bindingExact = false;

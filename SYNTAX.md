@@ -60,7 +60,7 @@ Units:beat
 BPM:120
 CoordUnits:percent
 Duration:8s
-addWindow(index: 0, x: 96px, y: 0.22, width: 640px, height: 240px, layer: 0)
+createWindow(index: 0, x: 96px, y: 0.22, width: 640px, height: 240px, layer: 0)
 movePosition(0ms, 2s, 0.05, 0.22, 0.35, 0.22)=[group:1, 0bt, 4bt]
 ```
 
@@ -68,7 +68,7 @@ movePosition(0ms, 2s, 0.05, 0.22, 0.35, 0.22)=[group:1, 0bt, 4bt]
 
 几条规定：
 
-* 单位由**数字所在的位置**决定：`ms/s/m/bt` 只能写在时间槽（`Duration`、`AudioOffset`、`addClock` 的 `start/duration`、动作的 `t1/t2`、`showObject` 时间、组区间 `t1/t2`），`px/pt` 只能写在坐标槽（`x/y/width/height`、`position/size`、动作坐标、`animateParameter` 的几何值）。写错会报错。
+* 单位由**数字所在的位置**决定：`ms/s/m/bt` 只能写在时间槽（`Duration`、`AudioOffset`、`createClock` 的 `start/duration`、动作的 `t1/t2`、`showObject` 时间、组区间 `t1/t2`），`px/pt` 只能写在坐标槽（`x/y/width/height`、`position/size`、动作坐标、`animateParameter` 的几何值）。写错会报错。
 * `AudioOffset:` 即使谱面是 `Units:beat`，不带单位的数字仍按毫秒算；要写秒就写 `2s`。
 * 比例 `pt` 始终相对**虚拟桌面**：percent 谱面里 `100px` 会换算成 `100/屏宽`；px 谱面里 `0.5pt` 会换算成半个屏宽。只有 `space: view` 的对象的 `pt` 是相对显示窗口客户区。
 * `space: view` 的对象允许 `x/y/width/height` 各用各的单位，例如 `position: (32px, 0.1pt), size: (480px, 0.12pt)`；但它的动画 `from/to` 必须和该字段已有的单位一致，`px` 与 `pt` 不能直接插值。
@@ -157,13 +157,13 @@ parameter: clock[2].bpm
 | 键 | 别名 | 说明 |
 | --- | --- | --- |
 | 第 1、2 个位置参数 | — | 时间区间 `t1, t2`，`t2 > t1`，相对所在计时器 |
-| `object` | `obj` | **操控对象**：`window(N)`（也可以 `window(1, 2)` 一次给多个）、`clock(N)`、`obj(N)`（`addObject` 的对象），三选一；也接受数组写法 `window[0]` / `object[1]` / `clock[2]` |
+| `object` | `obj` | **操控对象**：`window(N)`（也可以 `window(1, 2)` 一次给多个）、`clock(N)`、`obj(N)`（`createObject` 的对象），三选一；也接受数组写法 `window[0]` / `object[1]` / `clock[2]` |
 | `parameter` | `param` / `prop` | **被控参数**：简单名 `x` / `y` / `width` / `height` / `bpm`（别名 `left` / `top` / `w` / `h` / `speed`），或带编号的点路径 `window[0].x` / `object[1].shape.radius` |
 | `value` | — | 初末值 `(初值, 末值)`；也可以拆成 `from: a, to: b` |
 
 规则：
 
-- `object: window(N)` 的 `N` 是 `addWindow` 声明的编号；**主窗口就是 0 号**，同样要先声明初始状态
+- `object: window(N)` 的 `N` 是 `createWindow` 声明的编号；**主窗口就是 0 号**，同样要先声明初始状态
 - `object: clock(N)` 只能配 `parameter: bpm`，并且要写在顶层（不能挂在 `<clock=N>` 里）；主计时器 0 是基准，不能改
 - `object: obj(N)` 改对象，值默认按对象该字段的单位（percent 就写比例），也能带 `px` / `pt` 覆盖；不能配 `bpm`；详见 5.6
 - 路径里写了 `[N]` 就已经指定了目标，此时不能再写 `object:` / `window:` / `clock:`；路径只写 `object.shape.radius` 这类不带编号的形式时，才靠 `object: object[N]` / `obj(N)` 选对象
@@ -187,18 +187,18 @@ animateParameter(0, 500, clock: 2, bpm: (120, 360))          旧写法，仍然�
 
 ---
 
-## 5. 窗口声明：`addWindow(index: N, x: …, y: …, width: …, height: …, layer: …, anchor: …)`
+## 5. 窗口声明：`createWindow(index: N, x: …, y: …, width: …, height: …, layer: …, anchor: …)`
 
-一个谱面现在是「一组窗口」而不是单个窗口。用 `addWindow` 声明它要驱动的窗口，每条声明给一个编号、一组初始位置/尺寸，以及必填的图层：
+一个谱面现在是「一组窗口」而不是单个窗口。用 `createWindow` 声明它要驱动的窗口，每条声明给一个编号、一组初始位置/尺寸，以及必填的图层：
 
 ```
-addWindow(index: 1, x: 0.10, y: 0.10, width: 0.30, height: 0.20, layer: 1.0)
-addWindow(index: 2, x: 0.55, y: 0.60, width: 0.20, height: 0.15, layer: 1.0)
-addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
+createWindow(index: 1, x: 0.10, y: 0.10, width: 0.30, height: 0.20, layer: 1.0)
+createWindow(index: 2, x: 0.55, y: 0.60, width: 0.20, height: 0.15, layer: 1.0)
+createWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 ```
 
 - `index` 取 0~255，谱面内唯一
-- **`0` 号就是 `Target:` 那个主窗口**，它被当成一条普通的 `addWindow`：写 `addWindow(index: 0, …)` 就表态了它的初始位置/尺寸/图层，播放开始时窗口会先被摆到这个状态；不写则沿用窗口当前的状态（但用 `animateParameter` 驱动它时必须写）
+- **`0` 号就是 `Target:` 那个主窗口**，它被当成一条普通的 `createWindow`：写 `createWindow(index: 0, …)` 就表态了它的初始位置/尺寸/图层，播放开始时窗口会先被摆到这个状态；不写则沿用窗口当前的状态（但用 `animateParameter` 驱动它时必须写）
 - `x` / `y` 是初始左上角（按 `CoordUnits` 解释，百分比就是虚拟桌面的 0~1）
 - `width` / `height` 是初始尺寸（同样按 `CoordUnits`），必须大于 0
 - `anchor` 可选，是这个窗口被 `reference=N` / `(window,N)` 参考时的**锚点**：默认 `center`（窗口中心，老行为），可写 `top-left`、`top`、`bottom`、`left`、`right`、`top-right`、`bottom-left`、`bottom-right`，或比例对 `(0.25, 0.75)`
@@ -209,7 +209,7 @@ addWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 - 操作面板始终留在这条链的**上方**（程序把链的顶端插在面板窗口之下），所以窗口动画再大也不会把面板盖住
 - 别扭的是窗口本身的 `WS_EX_TOPMOST`：置顶窗口单独排一条链（保持置顶带内的顺序），所以它一定在所有普通窗口之上，`layer` 管不到它。想让分层生效就别把参与动画的窗口设成置顶
 - 顺序只在开始播放和窗口集合变化时重排：期间如果用户点了别的窗口把它提到最前，程序不会每帧去抢，直到下次播放/重绑
-- `addWindow` 只做声明＋登记，不指定真实窗口；真实窗口用 `bindWindow` 绑定（见 5.2），没绑上的窗口就是**空窗口**
+- `createWindow` 只做声明＋登记，不指定真实窗口；真实窗口用 `bindWindow` 绑定（见 5.2），没绑上的窗口就是**空窗口**
 - 给 `index: 0` 声明一次也可以，用来给主窗口定初值/图层；不声明就当作「本来就是那个 `Target:` 窗口」
 - 不能挂在 `<clock=N>` / `<window=(…)>` 上，也不能带 `=[group:N]`
 - 同一个 `index` 声明两次会报错，并指出前一次的行号
@@ -250,18 +250,18 @@ controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       # 什么都不写 → 默认窗口
 - 块可以嵌套：内层不写 `clock` / `window` 就继承外层，写了就以内侧为准
 - 块里也允许再写一个标记覆盖某几行，例如块头是 `(1, 2)`，块内某行前写 `<window=(2)>` 就只打 2 号
 - 句法糖 `controlState` 展开出来的两条动作，共享同一个窗口列表
-- `addWindow` / `addClock` / `adjustClock` / `tangent` 这些声明类语句不能用 `<window=(…)>`，会报错
+- `createWindow` / `createClock` / `adjustClock` / `tangent` 这些声明类语句不能用 `<window=(…)>`，会报错
 - 编号必须是已经声明过的窗口（`0` 除外），否则报错并带行号
 
 ---
 
 ## 5.2 绑定真实窗口：`bindWindow(index: N, target: "标题", match: …)`
 
-`addWindow` 只说「谱面里有这个窗口」，`bindWindow` 才把它接到桌面上真实存在的窗口。程序完整读完 txt 后会先算出**需要几个窗口**（`addWindow` 声明过的、`bindWindow` 绑过的、以及所有排动作里点到的窗口取并集），再逐个找真实窗口：
+`createWindow` 只说「谱面里有这个窗口」，`bindWindow` 才把它接到桌面上真实存在的窗口。程序完整读完 txt 后会先算出**需要几个窗口**（`createWindow` 声明过的、`bindWindow` 绑过的、以及所有排动作里点到的窗口取并集），再逐个找真实窗口：
 
 ```
-addWindow(index: 0, x: 0.10, y: 0.15, width: 0.20, height: 0.15, layer: 0)
-addWindow(index: 1, x: 0.60, y: 0.15, width: 0.20, height: 0.15, layer: 1)
+createWindow(index: 0, x: 0.10, y: 0.15, width: 0.20, height: 0.15, layer: 0)
+createWindow(index: 1, x: 0.60, y: 0.15, width: 0.20, height: 0.15, layer: 1)
 
 bindWindow(index: 0, target: "无标题 - 记事本")            # 默认「包含」匹配
 bindWindow(index: 1, target: "记事本", match: fuzzy)
@@ -284,13 +284,13 @@ bindWindow(index: 2, target: "Visual Studio Code", match: exact)   # 标题必�
 | **自行生成** | `bindWindow(index: N, target: self)`，或面板「自行生成」 | 程序自己开一个深色小窗（标题 `WindowsMove #N`，窗口里画着编号），播放结束自动销毁 |
 | **空** | 什么都没写，或面板「解绑选中」 | 动作照常解析、`--check` 通过，但不显示 |
 
-`target: self` 是**无边框、不抢焦点、不进任务栏**的舞台窗，初始位置和大小取 `addWindow` 的声明；它和真窗口一样受 `layer` 层级、倍速、进度条、暂停/继续控制。写 `self`、`own`、`generated`、`自行生成`、`自绘` 都等价，不用加引号（加了也认）。
+`target: self` 是**无边框、不抢焦点、不进任务栏**的舞台窗，初始位置和大小取 `createWindow` 的声明；它和真窗口一样受 `layer` 层级、倍速、进度条、暂停/继续控制。写 `self`、`own`、`generated`、`自行生成`、`自绘` 都等价，不用加引号（加了也认）。
 
 舞台窗不是一块死板的灰方块：每个编号有自己的主题色（0 青、1 粉、2 琥珀、3 薄荷、4 紫、5 珊瑚、6 蓝、7 黄绿，循环使用），底子是上浅下深的竖向渐变，顶部有一道很淡的主题色辉光、四周一圈主题色描边和四个内嵌角标，中间是**和窗口短边成比例的超大编号**，编号下面一条主题色短横线。窗口被拉大拉小时字号会自己缩放（短边 2/5，限制在 22–160 px），所以缩到 100 px 高也认得出是几号。
 
 ```
-addWindow(index: 0, x: 0.30, y: 0.35, width: 0.20, height: 0.16, layer: 0)
-addWindow(index: 1, x: 0.55, y: 0.35, width: 0.14, height: 0.12, layer: 1)
+createWindow(index: 0, x: 0.30, y: 0.35, width: 0.20, height: 0.16, layer: 0)
+createWindow(index: 1, x: 0.55, y: 0.35, width: 0.14, height: 0.12, layer: 1)
 bindWindow(index: 0, target: self)
 bindWindow(index: 1, target: self)
 ```
@@ -360,19 +360,19 @@ bindWindow(index: 1, target: self)
 | 偏移可以正负任意 | 超出屏幕或被参考窗口挡住都无所谓，只是位置 |
 
 - 偏移量的单位**默认跟 `CoordUnits` 一致**：percent 就是屏幕宽高的比例（不是参考窗口的比例），px 就是像素；单个数字可以写 `100px` / `0.5pt` 覆盖全局（见 2.1）
-- 参考的是参考窗口的**锚点**：默认是中心（`movePosition` / `animateParameter` 的 x/y 本来就是中心坐标）；`addWindow(..., anchor: top-left)` 后改成左上角
+- 参考的是参考窗口的**锚点**：默认是中心（`movePosition` / `animateParameter` 的 x/y 本来就是中心坐标）；`createWindow(..., anchor: top-left)` 后改成左上角
 - `reference=screen` / `-1` 没有窗口偏移，锚点固定是虚拟屏左上角
 - **尺寸不受参考影响**：`controlSize`、`animateParameter` 的 width / height 仍然是绝对值，参考只改位置
 - 参考窗口的位置是**按当前时刻实时取的**：参考窗口自己在动、在缩放，被参考的窗口就跟着动；参考链最多 8 层，可以 A 参考 B、B 参考 C
-- `addWindow` 的初始状态与 `reference` 无关，永远是绝对坐标
+- `createWindow` 的初始状态与 `reference` 无关，永远是绝对坐标
 - 组（`=[group:N]`）与缓动照常作用在偏移曲线上
 
 规则：
 
 - 键名 `reference` 的别名是 `ref`
 - 作用域和 `clock` / `window` 完全一样：单条语句形式管下一行，`<…>{` 形式管整块，块可以嵌套，内层写了就覆盖外层，不写就继承
-- `reference` 只能给**排动作**的语句用（`movePosition` / `controlSize` / `controlState` / `animateParameter`）；写在 `addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上会报错
-- 被参考的窗口要存在（`0` 号可以直接用，其余要先 `addWindow` 声明）；`screen` / `-1` 不需要声明
+- `reference` 只能给**排动作**的语句用（`movePosition` / `controlSize` / `controlState` / `animateParameter`）；写在 `createWindow` / `createClock` / `adjustClock` / `tangent` / `bindWindow` 上会报错
+- 被参考的窗口要存在（`0` 号可以直接用，其余要先 `createWindow` 声明）；`screen` / `-1` 不需要声明
 - 不能参考自己：`reference=N` 的 N 不能出现在同一条语句的 `window=(…)` 里；只写 `<reference=0>` 又不写 window（默认就是 0 号）也会被拦下。`reference=screen` / `-1` 不受这条限制，它本来就不是某个窗口
 
 坐标偏移本身取负值完全合法，正好用来做环绕：`charts\orbit-demo.txt` 里小窗口绕着大窗口公转、大窗口本身又绕 0 号公转（偏移一路取正负）。普通示例见 `charts\window\reference-demo.txt`：0 号当母窗口慢慢漂，1 号以它的中心为原点在它附近游走，2 号始终待在它右侧 14% 屏宽的位置上下滑。注意 `reference=-1` 不是负号的窗口编号，而是 `screen` 的别名。
@@ -394,7 +394,7 @@ bindWindow(index: 1, target: self)
 | --- | --- | --- |
 | 屏幕 | `screen` / `window(-1)` | 虚拟屏幕左上角（和原来的绝对坐标一致，锚点固定） |
 | 某窗口 | `(window, N)` 或 `window(N)` | 第 N 号窗口此刻的锚点（默认中心，可用 `anchor` 改） |
-| 某对象 | `(object, N)` | 第 N 号对象的中心（对象要先 `addObject` 声明） |
+| 某对象 | `(object, N)` | 第 N 号对象的中心（对象要先 `createObject` 声明） |
 
 - `screen` 和 `window(-1)` 是同一个坐标系，写哪个都一样；它就是 5.1 里 `reference=screen` / `reference=-1` 的 transform 写法。
 - 括号里的坐标就是**相对这个原点**的偏移；`percent` 谱里偏移是屏幕宽高的比例，`px` 谱里是像素。
@@ -405,14 +405,14 @@ bindWindow(index: 1, target: self)
 
 ---
 
-## 5.4 显示对象：`addObject(...)`
+## 5.4 显示对象：`createObject(...)`
 
-对象像 PowerPoint 里的一个物件：它属于屏幕，不属于任何窗口。`addObject` 只声明它长什么样、放在哪，**什么时候、在哪个窗口露面由 `showObject` 决定**（5.5）；不写 `window` 就不会和某个窗口绑定。
+对象像 PowerPoint 里的一个物件：它属于屏幕，不属于任何窗口。`createObject` 只声明它长什么样、放在哪，**什么时候、在哪个窗口露面由 `showObject` 决定**（5.5）；不写 `window` 就不会和某个窗口绑定。
 
 对象的全部参数只有六组，外加 `index` / `window` / `space` 三个顶层键：
 
 ```
-addObject(index: 1,
+createObject(index: 1,
           size: (width: 0.3, height: 0.3, degree: 12, scale: 1),
           position: (x: 0.6, y: 0.5, layer: -2, anchor: (0.5, 0.5), center: (0.5, 0.5)),
           fill: (type: color, color: 2),
@@ -422,13 +422,13 @@ addObject(index: 1,
           shape: (type: rounded, radius: 0.1))
 ```
 
-`index` 必填，全谱唯一（0~65535）。`window` 是可选的老式“默认取景窗”：省略时对象不绑窗口，默认在每个舞台窗里都出现；写了就必须先 `addWindow` 声明。`space` 取 `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版，需要 `window`）；和 `<transform:(…)>` 二选一。
+`index` 必填，全谱唯一（0~65535）。`window` 是可选的老式“默认取景窗”：省略时对象不绑窗口，默认在每个舞台窗里都出现；写了就必须先 `createWindow` 声明。`space` 取 `screen`（默认，屏幕绝对坐标）或 `view`（按正在显示它的窗口客户区排版，需要 `window`）；和 `<transform:(…)>` 二选一。
 
 | 组 | 字段 | 说明 |
 | --- | --- | --- |
 | `size` | `width`、`height`、`degree`、`scale`、`fixed` | 盒子大小、旋转、缩放；`fixed: true` 时只写一个尺寸就复制给另一个 |
 | `position` | `x`、`y`、`layer`、`anchor`、`center` | `x/y` 必填；`layer` 默认 `-1`，和窗口共用层级；`anchor` 默认 `(0, 0)`，`center` 默认 `(0.5, 0.5)` |
-| `fill` | `type`、`color`、`path` | `type: none / color / img`；`color` 引用 `addColor` 编号；`img` 用 `path` |
+| `fill` | `type`、`color`、`path` | `type: none / color / img`；`color` 引用 `createColor` 编号；`img` 用 `path` |
 | `border` | `type`、`lineType`、`color`、`thick` | `type: none / line`；`line` 时 `color` 必填；`thick` 默认 `1px`，可写 `px` / `pt` |
 | `text` | `content`、`align`、`margin`、`direction`、`font`、`color` | 纯文字对象 `content` 必填 |
 | `shape` | `type`、`radius`、`width`、`height` | 填充形状；`width` / `height` 只改形状盒子，在对象框里居中 |
@@ -440,9 +440,9 @@ addObject(index: 1,
 * `fill: (type: img, path: "images/bg.png")`：相对路径相对**谱面文件所在目录**解析；绝对路径也能用，只是换个机器容易失效。找不到图不会报错——打一行 `[WARN] 图片不存在: <绝对路径>`，这个对象的填充当作空，边框、文字、轮廓照画；`.wmb` 里路径失效同样降级。同一路径只警告一次。
 * `border` 的线型：`solid`（实线）、`dashed`（虚线）、`dotted`（点线）、`dash_dot`（点划线）、`dash_dot_dot`（双点划线）。边框沿 `shape` 的轮廓描边，和填充可以同时存在。
 * `text.font` 可以简写成字符串 `font: "Microsoft YaHei UI"`，也可以写对象 `font: (family: …, size: …, weight: normal|bold, italic: false)`。`size` 不写就自动适配；`px` 是绝对像素，`pt` 按对象框高度取比例。
-* `text.color` 引用 `addColor`；不写时若对象有填充就继承填充色，纯文字默认近白色。`align: left|center|right` 默认 `center`；`margin` 可写 `0`、`(上下, 左右)`、`(上, 右, 下, 左)`；`direction: horizontal|vertical` 默认横排。
+* `text.color` 引用 `createColor`；不写时若对象有填充就继承填充色，纯文字默认近白色。`align: left|center|right` 默认 `center`；`margin` 可写 `0`、`(上下, 左右)`、`(上, 右, 下, 左)`；`direction: horizontal|vertical` 默认横排。
 * **形状规则**：`rect`（矩形）不接受 `radius`；`round`（圆 / 椭圆）只接受 `radius`，`radius > 0` 时按半径画正圆，没写半径时填满对象框的内接椭圆；`rounded` 的 `radius` 是圆角半径，clamp 到短边一半。`shape.width` / `shape.height` 只对 `rect` 与 `rounded` 有效。形状只有填充，没有描边（要描边用 `border`）。
-* `transparent` 已经并进颜色资源（`addColor` 的 `transparent`）与 `border` / `text` 的 `color`，对象上不再单独出现。
+* `transparent` 已经并进颜色资源（`createColor` 的 `transparent`）与 `border` / `text` 的 `color`，对象上不再单独出现。
 
 几个空间约定：
 
@@ -453,7 +453,7 @@ addObject(index: 1,
 * 文字在对象框里居中、单行；太长会先缩字号、再省略。有 `shape` 时形状先铺底、文字后画。
 * `scale` 是**统一缩放**：宽高按比例乘，锚点与支点按上面的规则补偿；文字字号跟着对象框一起缩放。动画可以把它当 `object[1].scale` 驱动。
 * **只有「自行生成」的舞台窗能显示对象**：绑定来的真实窗口属于别的进程，没法往里画，落在它身上的对象会被安静忽略（和空窗口一个待遇）。
-* **不写 `showObject` 的对象默认出现在每个舞台窗里**；如果 `addObject` 里写了 `window`，就只待在那个默认取景窗。`window` 只影响默认可见性，不改变屏幕坐标。
+* **不写 `showObject` 的对象默认出现在每个舞台窗里**；如果 `createObject` 里写了 `window`，就只待在那个默认取景窗。`window` 只影响默认可见性，不改变屏幕坐标。
 
 窗口里有对象在显示时，舞台窗不再画那个占位的大编号；这一帧没有对象可画时才回到「编号 + 角标」的样子。
 
@@ -462,8 +462,8 @@ addObject(index: 1,
 `template` 只允许写模板的扁平参数（`x` / `y` / `width` / `height` / `degree` / `scale` / `content` / `radius` / `color`）；要写六组就放进 `override`：
 
 ```
-addObject(index: 0, template: rect, x: 0.15, y: 0.15, width: 0.35, height: 0.3, color: 0)
-addObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, height: 0.1, color: 1,
+createObject(index: 0, template: rect, x: 0.15, y: 0.15, width: 0.35, height: 0.3, color: 0)
+createObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, height: 0.1, color: 1,
           override: (position: (x: 0.7, y: 0.3), size: (width: 0.12, height: 0.12)))
 ```
 
@@ -471,13 +471,13 @@ addObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, height: 0.1, co
 
 ### 5.4.2 颜色资源：纯色、渐变与 `colorTemplate`
 
-颜色是独立资源，`addColor` 声明，`fill` / `border` / `text` 用编号引用。这样多个对象能共用一套样式。完整示例 `charts\window\object-grouped.txt`。
+颜色是独立资源，`createColor` 声明，`fill` / `border` / `text` 用编号引用。这样多个对象能共用一套样式。完整示例 `charts\window\object-grouped.txt`。
 
 ```
-addColor(index: 0, type: pure, rgb: "#1F6FEB", transparent: 0)
-addColor(index: 1, type: gradient, gradientType: linear, direction: 90,
+createColor(index: 0, type: pure, rgb: "#1F6FEB", transparent: 0)
+createColor(index: 1, type: gradient, gradientType: linear, direction: 90,
          colorGroup((0.0, "#1F1E33", 0), (0.4, "#C2410C", 0), (1.0, "#FFE8A3", 0)))
-addColor(index: 2, type: gradient, gradientType: radial, controlPoint: (0.35, 0.35),
+createColor(index: 2, type: gradient, gradientType: radial, controlPoint: (0.35, 0.35),
          colorGroup((0.0, "#FFFFFF", 0), (1.0, "#1F6FEB", 0.2)))
 ```
 
@@ -493,8 +493,8 @@ addColor(index: 2, type: gradient, gradientType: radial, controlPoint: (0.35, 0.
 **`colorTemplate`** 是一组预制颜色，写法和对象模板一样，只允许模板参数，改默认用 `override`：
 
 ```
-addColor(index: 3, colorTemplate: sunset)
-addColor(index: 4, colorTemplate: pure_red, override: (transparent: 0.2))
+createColor(index: 3, colorTemplate: sunset)
+createColor(index: 4, colorTemplate: pure_red, override: (transparent: 0.2))
 ```
 
 | 预设 | 内容 |
@@ -517,7 +517,7 @@ showObject(4000, 9000, object: 2, window: (0, 2))
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | 第 1、2 个位置参数 | 是 | 出现区间 `t1, t2)`，`t2 > t1`，相对所在计时器 |
-| `object` | 是 | 对象编号（`addObject` 的 `index`） |
+| `object` | 是 | 对象编号（`createObject` 的 `index`） |
 | `window` | 否 | 在哪些窗口露面：单个编号或 `(A, B, …)`；缺省用对象自己的 `window`，对象也没写 `window` 就是所有舞台窗 |
 
 规则：
@@ -612,14 +612,14 @@ tangent(group: 2, mod: transform)
 - 它的参数是所有子计时器的**基准**
 - 它的参数不能改（`adjustClock` 动它会报错）
 
-子计时器用 `addClock` 引入：
+子计时器用 `createClock` 引入：
 
 ```
-addClock(number: 1)                                  # 从 0 开始，活到谱面结束，bpm 继承主
-addClock(number: 2, start: 1000)                     # 1000 ms 才出生
-addClock(number: 3, start: 2000, duration: 1500)     # 存在 2000~3500 ms
-addClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快一倍
-addClock(number: 5, start: 800, priority: 3)         # 和别的计时器抢同一时刻时，它最优先
+createClock(number: 1)                                  # 从 0 开始，活到谱面结束，bpm 继承主
+createClock(number: 2, start: 1000)                     # 1000 ms 才出生
+createClock(number: 3, start: 2000, duration: 1500)     # 存在 2000~3500 ms
+createClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快一倍
+createClock(number: 5, start: 800, priority: 3)         # 和别的计时器抢同一时刻时，它最优先
 ```
 
 | 参数 | 别名 | 默认 | 说明 |
@@ -675,8 +675,8 @@ BPM:120
 Duration:16
 Loop:on
 
-addClock(number: 1, bpm: 120)     # 大窗口：8 拍 / 圈，跟基准一样快
-addClock(number: 2, bpm: 360)     # 小窗口：8 拍 / 圈，但本地时间快 3 倍 → 快 3 倍
+createClock(number: 1, bpm: 120)     # 大窗口：8 拍 / 圈，跟基准一样快
+createClock(number: 2, bpm: 360)     # 小窗口：8 拍 / 圈，但本地时间快 3 倍 → 快 3 倍
 
 <clock=1, window=(1), reference=0>{
     movePosition(0, 0.333, 0.2000, 0.0000, 0.1950, 0.0550)   # 一圈拆 24 段，每段 1/3 拍
@@ -694,7 +694,7 @@ adjustClock(4, 12, number: 1, bpm: (120, 240))   # 第 4~12 拍转速翻倍
 要点：
 
 - 谱面里写的是**本地时间**（拍），所以「一圈 = 8 拍」是写死的节拍关系，跟真实秒数无关
-- 真实速度 = `bpm / 基准 bpm × 8 拍/圈`：改 `addClock` 的 bpm 就改转速，改 `adjustClock` 就现场变速
+- 真实速度 = `bpm / 基准 bpm × 8 拍/圈`：改 `createClock` 的 bpm 就改转速，改 `adjustClock` 就现场变速
 - 一圈仍要切成多段直线来画圆（`movePosition` 的点列表是贝塞尔，多控制点画不出圆），但段数只影响圆滑程度，**不影响转速**
 - 两个公转用不同 bpm 的计时器，角速度比就固定了；被参考的窗口转快了，绕它的窗口也跟着绕得更急
 - 用 `beat` 谱面时 `Duration:` 也按拍写，程序按 BPM 换成毫秒
@@ -717,7 +717,7 @@ controlSize(0, 1600, 0.3, 0.3, 0.36, 0.36)=[group:1]
 
 - 标记写在单条语句**末尾**，或写在块的收尾 `}` **后面**
 - 组号 1~64
-- 只能挂在 `movePosition` / `controlSize` 上；`addClock` / `adjustClock` 带标记会报错
+- 只能挂在 `movePosition` / `controlSize` 上；`createClock` / `adjustClock` 带标记会报错
 - 块标记只给块内**没打标记**的语句补上；语句自带的标记优先
 - 只有标记没有语句也报错
 
@@ -827,8 +827,8 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | 无量纲参数（`overlay` / `offset` / `layer` / `bpm` / `index`）带时间或坐标单位 | 报错 |
 | 不认识的函数 | 报错并给出正确写法提示 |
 | 无法解析的行 | 报错 |
-| `addClock` 的 `number` 不是 1~64 | 报错 |
-| `addClock` 用了 `number: 0` | 报错："0 是主计时器" |
+| `createClock` 的 `number` 不是 1~64 | 报错 |
+| `createClock` 用了 `number: 0` | 报错："0 是主计时器" |
 | `adjustClock` 改主计时器 | 报错："主计时器是基准" |
 | `adjustClock` 改 `start` / `duration` | 报错："存在时长和起始时间是身份" |
 | 同一计时器调整段重叠 | 报错 |
@@ -836,34 +836,34 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | 块内有 `Key:Value` | 报错（块本身可以嵌套） |
 | 语句超出计时器寿命 | **不报错**，截断 |
 | `=[group:N]` 组号超范围、NULL 语句 | 报错 |
-| 组标记挂在 `addClock` / `adjustClock` 上 | 报错 |
+| 组标记挂在 `createClock` / `adjustClock` 上 | 报错 |
 | 组标记写在块的 `{` 后面 | 报错："要写在 `}` 后面" |
 | `tangent` 指向不存在的组 / 同一组调两次 | 报错 |
 | `tangent` 写在 `<clock=N>` 里面 | 报错 |
 | `tangent` 的 `mod` 不认识 | 报错并列出可用家族 |
-| `addClock` 的 `priority` 不是数字或超出 ±100000 | 报错 |
+| `createClock` 的 `priority` 不是数字或超出 ±100000 | 报错 |
 | 组区间写成 `=[group:N, t1, t2]` 但 `t2 <= t1` | 报错 |
 | 同一个组两处写了不同区间 | 报错，指出前一次的行号 |
 | `controlState` 既没 `position:` 也没 `size:` | 报错 |
 | `controlState` 的 `size:` 不是 4 个数 | 报错 |
 | `controlState` 的 `position:` 数量不是偶数 / 少于两组 | 报错 |
 | `controlState` 写了不认识的关键字 | 报错，只认 position / size |
-| `addWindow` 的 `index` 不是 1~255 | 报错 |
+| `createWindow` 的 `index` 不是 1~255 | 报错 |
 | 同一个 `index` 声明两次 | 报错，指出前一次的行号 |
-| `addWindow` 少了 `layer` | 报错："必须指定 layer" |
-| `addWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
-| `addWindow` 的 `anchor` 写了不认识的名字 / 比例对越界 | 报错，列出可用锚点 |
-| `addWindow` 带 `=[group:N]` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
-| `addObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
-| `addObject` 写了 `window` 但没声明 / 既没有 `text.content` 也没有 `shape` / 宽高越界 | 报错 |
-| `addObject` 的 `fill.color` / `border.color` / `text.color` 指向没声明的颜色 | 报错 |
-| `addObject` 的 `size.scale` 不在 0~1000 / `shape.width`、`shape.height` 不是正数 | 报错 |
+| `createWindow` 少了 `layer` | 报错："必须指定 layer" |
+| `createWindow` 少了 `x` / `y` / `width` / `height` | 报错 |
+| `createWindow` 的 `anchor` 写了不认识的名字 / 比例对越界 | 报错，列出可用锚点 |
+| `createWindow` 带 `=[group:N]` 或挂 `<clock=N>` / `<window=(…)>` | 报错 |
+| `createObject` 的 `index` 在全谱里重复 | 报错，指出前一次的行号 |
+| `createObject` 写了 `window` 但没声明 / 既没有 `text.content` 也没有 `shape` / 宽高越界 | 报错 |
+| `createObject` 的 `fill.color` / `border.color` / `text.color` 指向没声明的颜色 | 报错 |
+| `createObject` 的 `size.scale` 不在 0~1000 / `shape.width`、`shape.height` 不是正数 | 报错 |
 | 六组里出现不认识的组名或组内键名 | 报错，指出是哪个组的哪个键 |
 | `rect` 写了 `radius`、`round` 写了 `shape.width` / `shape.height` | 报错 |
 | `border.type: line` 没给 `color`、`fill.type: img` 没给 `path` | 报错 |
-| `addColor` 的 `index` 重复、`pure` 缺 `rgb`、`gradient` 缺 `gradientType` / `colorGroup` 节点少于 2 或比例不递增 | 报错 |
-| `addColor` / `addWindow` 挂计时器 / 窗口 / 组标记 | 报错 |
-| `addObject` 的 `space` 不是 `screen` / `view`，或 `space: view` 和 `<transform:(…)>` / `<reference=N>` 同时写 | 报错 |
+| `createColor` 的 `index` 重复、`pure` 缺 `rgb`、`gradient` 缺 `gradientType` / `colorGroup` 节点少于 2 或比例不递增 | 报错 |
+| `createColor` / `createWindow` 挂计时器 / 窗口 / 组标记 | 报错 |
+| `createObject` 的 `space` 不是 `screen` / `view`，或 `space: view` 和 `<transform:(…)>` / `<reference=N>` 同时写 | 报错 |
 | `showObject` 指向没声明的对象 | 报错，带行号 |
 | `showObject` 的 `window` 列表为空 / 编号没声明 | 报错 |
 | `showObject` 的结束时间不大于开始时间 | 报错 |
@@ -880,20 +880,20 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 | `animateParameter` 的 `scale` / `degree` / `transparent` 带单位 | 报错："不能带单位" |
 | `animateParameter` 的 `parameter` 与 `x: (…)` 之类混写 | 报错"只能写一种" |
 | `animateParameter` 用 `parameter: x` 却漏了 `value: (from, to)` | 报错"要给初末值" |
-| `animateParameter` 驱动 0 号窗口但没写 `addWindow(index: 0, …)` | 报错，提示主窗口缺初始状态 |
+| `animateParameter` 驱动 0 号窗口但没写 `createWindow(index: 0, …)` | 报错，提示主窗口缺初始状态 |
 | `animateParameter` 指向窗口却写了 `bpm` | 报错 |
 | `animateParameter` 的 `bpm` 写成非数字/越界/改主计时器 | 报错 |
 | `animateParameter` 的值不是恰好两个数 | 报错："要写成 (初值, 末值) 两个数" |
 | `animateParameter` 同一参数时段重叠 | 报错，带行号 |
 | `animateParameter` 写了不认识的参数（如 `rotation`） | 报错并列出可用参数 |
 | `<window=(…)>` 写了没声明过的编号（`0` 除外） | 报错，带行号 |
-| `<window=(…)>` 挂在 `addClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
+| `<window=(…)>` 挂在 `createClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
 | 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window / reference / transform / overlay / offset / group" |
 | `<reference=N>` 的窗口没声明（`0` 之外，`screen` / `-1` 除外） | 报错，带行号 |
 | `<reference=N>` 的 N 不是 0~255 / `screen` / `-1` | 报错，指出范围 |
 | `<reference=N>` 的 N 同时出现在 `window=(…)` 里 | 报错："不能是这个语句自己动的窗口" |
 | 只写 `<reference=0>` 动默认 0 号窗口 | 报错："自己参考自己" |
-| `<reference=N>` 写在 `addWindow` / `addClock` / `adjustClock` / `tangent` / `bindWindow` 上 | 报错："只能给排动作的语句用" |
+| `<reference=N>` 写在 `createWindow` / `createClock` / `adjustClock` / `tangent` / `bindWindow` 上 | 报错："只能给排动作的语句用" |
 | `<transform:(…)>` 和 `<reference=N>` 写在一起 | 报错："只能二选一" |
 | `<transform:(…)>` 的坐标系不是 `screen` / `(window,N)` / `(object,N)` | 报错，指出写法 |
 | `<transform:(…)>` 里的窗口 / 对象没声明 | 报错，带行号 |
@@ -950,7 +950,7 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 * 文件头是 `WMB1` 魔数 + 版本号 + 时长 / 步长 / 是否循环 / 单位 / 坐标 / 计数 / 默认标题 / 窗口数，后面每窗口记录 `index`、`layer`、初始矩形、`bindWindow` 的标题 / 匹配方式 / 是否自行生成，再跟它的采样行表；v7 的采样行是浮点，v3~v6 的整数行仍可读；
 * v8 在窗口表之后增加了颜色表（编号 + RGBA）和形状表（编号 + 类型 + 半径），对象行再增加颜色编号 / 文字颜色编号 / 形状类型 / 半径 / 透明度 / 角度；旧 v3~v7 文件按缺省样式读入，仍可播放；
 * v9 在对象行上再增加 `scale`、形状宽高与标志位；每行采样在原有 4 个几何浮点数后增加 `hasStyle` 和 `degree` / `transparent` / `shapeWidth` / `shapeHeight` / `shapeRadius`，样式参数动画因此也能查表播放。v3~v8 仍按旧布局读入；
-* v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。v10 起形状表恒为空（`addShape` 已取消，形状写在对象的 `shape` 组里），读入时照旧跳过；v3~v9 的表仍按旧布局读入；
+* v10 给颜色表加了渐变字段（类型 / 方向 / 控制点 / 色标数 + 每个色标的比例与 RGBA），给对象行加了六组写法的样式块（`layer` / `anchor` / `center` / 填充类型与图片路径 / 边框线型 / 字体族与字号字重斜体 / 对齐 / 方向 / 内边距）。v10 起形状表恒为空（`createShape` 已取消，形状写在对象的 `shape` 组里），读入时照旧跳过；v3~v9 的表仍按旧布局读入；
 * 各字段手工小端写入，读入时会校验魔数、版本、尺寸上限，坏文件直接报错，不会带着垃圾数据去动窗口。
 
 体积换速度：`charts\basic\demo.txt` 1.3 KB 文本编译出约 35 KB 的表；`charts\orbit-demo.txt` 13.8 KB 编译出约 211 KB（3 个窗口 × 2000 行，浮点采样行）。这点体积对本地磁盘无所谓，换来的是播放阶段每帧零求值。
@@ -1062,7 +1062,7 @@ Duration: 6000
 Loop:    1
 
 # 0 号就是 Target 窗口，按标题把它绑上
-addWindow(index: 0, x: 0.20, y: 0.50, width: 0.20, height: 0.20, layer: 0)
+createWindow(index: 0, x: 0.20, y: 0.50, width: 0.20, height: 0.20, layer: 0)
 bindWindow(index: 0, target: "MoveTarget")
 
 # 主计时器上的开场：从左侧滑到中间，缓入缓出
@@ -1070,14 +1070,14 @@ movePosition(0, 1200, 0.20, 0.50, 0.50, 0.50)=[group:1]
 tangent(group: 1, mod: sine)
 
 # 子计时器 1：比主慢一半（bpm 60），在 1000 ms 出生
-addClock(number: 1, start: 1000, bpm: 60)
+createClock(number: 1, start: 1000, bpm: 60)
 <clock=1>{
     controlSize(0, 800, 0.25, 0.25, 0.35, 0.35)
     movePosition(0, 800, 0.50, 0.50, 0.60, 0.50)
 }
 
 # 子计时器 2：从 3000 ms 起把主计时器的速度拉到 2 倍，再回到原速
-addClock(number: 2, start: 3000)
+createClock(number: 2, start: 3000)
 adjustClock(0, 1000, number: 2, bpm: (120, 240))
 
 # 收尾：从右边弹回中间，bounce 落地

@@ -237,14 +237,14 @@ int RunSelfTest() {
         }
     }
 
-    // 7b) addClock + the <clock=N> marker: a sub clock only contributes while it
+    // 7b) createClock + the <clock=N> marker: a sub clock only contributes while it
     //     exists, and statements without a marker belong to the master (clock 0).
     {
         const wchar_t* clockChart =
             L"Units:ms\n"
             L"Duration:3000\n"
             L"movePosition(0, 3000, 100, 500, 900, 500)\n"
-            L"addClock(number: 2, start: 1000, duration: 1000)\n"
+            L"createClock(number: 2, start: 1000, duration: 1000)\n"
             L"<clock=2>\n"
             L"controlSize(0, 1000, 300, 200, 600, 400)\n";
         wmove::Chart c;
@@ -262,7 +262,7 @@ int RunSelfTest() {
                 during.size.cx != 450 || during.size.cy != 300 || during.center.x != 500) {
                 fail("sub clock should only contribute inside its window");
             } else {
-                printf("[OK] addClock + <clock=2>: size only inside 1000-2000 ms, "
+                printf("[OK] createClock + <clock=2>: size only inside 1000-2000 ms, "
                        "midpoint 450x300\n");
             }
         }
@@ -272,7 +272,7 @@ int RunSelfTest() {
     {
         const wchar_t* fastClock =
             L"Units:beat\nBPM:120\nDuration:4000\n"
-            L"addClock(number: 2, start: 0, bpm: 240)\n"
+            L"createClock(number: 2, start: 0, bpm: 240)\n"
             L"<clock=2>\n"
             L"movePosition(0, 4, 100, 500, 900, 500)\n";
         wmove::Chart c;
@@ -297,7 +297,7 @@ int RunSelfTest() {
     {
         const wchar_t* highChart =
             L"Units:ms\nDuration:1000\n"
-            L"addClock(number: 1, priority: 5)\n"
+            L"createClock(number: 1, priority: 5)\n"
             L"movePosition(0, 500, 100, 100, 300, 100)\n"
             L"<clock=1>\n"
             L"movePosition(0, 500, 500, 400, 700, 400)\n";
@@ -305,7 +305,7 @@ int RunSelfTest() {
         wmove::Chart low;
         const wchar_t* lowChart =
             L"Units:ms\nDuration:1000\n"
-            L"addClock(number: 1, priority: -5)\n"
+            L"createClock(number: 1, priority: -5)\n"
             L"movePosition(0, 500, 100, 100, 300, 100)\n"
             L"<clock=1>\n"
             L"movePosition(0, 500, 500, 400, 700, 400)\n";
@@ -335,8 +335,8 @@ int RunSelfTest() {
         {
             const wchar_t* bindChart =
                 L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.2, layer: 0)\n"
-                L"addWindow(index: 1, x: 0.5, y: 0.5, width: 0.2, height: 0.2, layer: 1)\n"
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.2, layer: 0)\n"
+                L"createWindow(index: 1, x: 0.5, y: 0.5, width: 0.2, height: 0.2, layer: 1)\n"
                 L"bindWindow(index: 0, target: \"MoveTarget\")\n"
                 L"bindWindow(index: 1, target: \"Note - Pad\", match: exact)\n"
                 L"controlSize(0, 2000, 0.2, 0.2, 0.4, 0.3)\n"
@@ -370,7 +370,7 @@ int RunSelfTest() {
         {
             const wchar_t* selfChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.1, height: 0.1, layer: 0)\n"
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.1, height: 0.1, layer: 0)\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
             wmove::Chart sc;
@@ -391,21 +391,21 @@ int RunSelfTest() {
             }
         }
 
-        // 13c) addObject — a text object hosted by a chart window.
+        // 13c) createObject — a text object hosted by a chart window.
         {
             const wchar_t* objChart =
                 L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.2, y: 0.2, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addObject(index: 1, window: 0, size: (width: 0.8, height: 0.2), "
+                L"createWindow(index: 0, x: 0.2, y: 0.2, width: 0.4, height: 0.3, layer: 0)\n"
+                L"createObject(index: 1, window: 0, size: (width: 0.8, height: 0.2), "
                 L"position: (x: 0.1, y: 0.1), text: (content: \"hello, world\"))\n"
-                L"addObject(index: 2, window: 0, space: view, size: (width: 0.8, height: 0.2), "
+                L"createObject(index: 2, window: 0, space: view, size: (width: 0.8, height: 0.2), "
                 L"position: (x: 0.1, y: 0.4), text: (content: \"view\"))\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 2000, 0.5, 0.5, 0.6, 0.5)\n";
             wmove::Chart oc;
             std::wstring err;
             if (!wmove::ParseChartText(objChart, oc, err)) {
-                printf("[FAIL] addObject: ");
+                printf("[FAIL] createObject: ");
                 WriteStdout(err);
                 printf("\n");
                 ++failures;
@@ -421,11 +421,11 @@ int RunSelfTest() {
                                     cc.objectTable[0].text == L"hello, world" &&
                                     cc.objectTable[0].window == 0;
                 if (!okObj || !okComp) {
-                    printf("[FAIL] addObject: parsed=%d compiled=%d\n", okObj ? 1 : 0,
+                    printf("[FAIL] createObject: parsed=%d compiled=%d\n", okObj ? 1 : 0,
                            okComp ? 1 : 0);
                     ++failures;
                 } else {
-                    printf("[OK] addObject: position/size/text parsed and compiled (%zu object)\n",
+                    printf("[OK] createObject: position/size/text parsed and compiled (%zu object)\n",
                            oc.objects.size());
                 }
             }
@@ -435,15 +435,15 @@ int RunSelfTest() {
         {
             const wchar_t* styleChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
-                L"addColor(index: 1, type: pure, rgb: \"#FF0000\", transparent: 0.5)\n"
-                L"addColor(index: 2, type: pure, rgb: \"#0A141E\", transparent: 0.25)\n"
-                L"addObject(index: 0, size: (width: 0.8, height: 0.3, degree: 30), "
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"createColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
+                L"createColor(index: 1, type: pure, rgb: \"#FF0000\", transparent: 0.5)\n"
+                L"createColor(index: 2, type: pure, rgb: \"#0A141E\", transparent: 0.25)\n"
+                L"createObject(index: 0, size: (width: 0.8, height: 0.3, degree: 30), "
                 L"position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), "
                 L"text: (content: \"style\", color: 1), "
                 L"shape: (type: rounded, radius: 0.2))\n"
-                L"addObject(index: 1, size: (width: 0.8, height: 0.3), "
+                L"createObject(index: 1, size: (width: 0.8, height: 0.3), "
                 L"position: (x: 0.1, y: 0.6), fill: (type: color, color: 1), "
                 L"text: (content: \"ellipse\"), shape: (type: round))\n"
                 L"bindWindow(index: 0, target: self)\n"
@@ -517,8 +517,8 @@ int RunSelfTest() {
 
             const wchar_t* badRadius =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addObject(index: 0, size: (width: 0.8, height: 0.3), position: (x: 0.1, y: 0.1), "
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"createObject(index: 0, size: (width: 0.8, height: 0.3), position: (x: 0.1, y: 0.1), "
                 L"fill: (type: none), shape: (type: rect, radius: 0.1), "
                 L"text: (content: \"x\"))\n"
                 L"bindWindow(index: 0, target: self)\n"
@@ -536,8 +536,8 @@ int RunSelfTest() {
 
             const wchar_t* badColor =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
-                L"addColor(index: 0, type: pure, transparent: 0)\n"
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"createColor(index: 0, type: pure, transparent: 0)\n"
                 L"bindWindow(index: 0, target: self)\n"
                 L"movePosition(0, 1000, 0.5, 0.5, 0.6, 0.5)\n";
             const bool colorRejected =
@@ -547,7 +547,7 @@ int RunSelfTest() {
                 printf("[FAIL] object style: pure colour without rgb was accepted\n");
                 ++failures;
             } else {
-                printf("[OK] object style: addColor pure requires rgb\n");
+                printf("[OK] object style: createColor pure requires rgb\n");
             }
         }
 
@@ -556,14 +556,14 @@ int RunSelfTest() {
         {
             const wchar_t* pathChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
                 L"bindWindow(index: 0, target: self)\n"
-                L"addColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
-                L"addObject(index: 0, window: 0, space: view, "
+                L"createColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
+                L"createObject(index: 0, window: 0, space: view, "
                 L"size: (width: 0.2pt, height: 0.4pt), "
                 L"position: (x: 0.1pt, y: 0.1pt), fill: (type: color, color: 0), "
                 L"text: (content: \"a\"), shape: (type: round, radius: 0.05pt))\n"
-                L"addObject(index: 1, window: 0, space: view, "
+                L"createObject(index: 1, window: 0, space: view, "
                 L"size: (width: 0.3pt, height: 0.3pt), "
                 L"position: (x: 0.5pt, y: 0.1pt), fill: (type: color, color: 0), "
                 L"text: (content: \"b\"), "
@@ -648,9 +648,9 @@ int RunSelfTest() {
         {
             const wchar_t* showChart =
                 L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
-                L"addWindow(index: 1, x: 0.5, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
-                L"addObject(index: 1, size: (width: 0.8, height: 0.2), position: (x: 0.1, y: 0.1), "
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
+                L"createWindow(index: 1, x: 0.5, y: 0.1, width: 0.3, height: 0.2, layer: 0)\n"
+                L"createObject(index: 1, size: (width: 0.8, height: 0.2), position: (x: 0.1, y: 0.1), "
                 L"text: (content: \"hi\"))\n"
                 L"showObject(0, 1000, object: 1, window: 0)\n"
                 L"showObject(1000, 2000, object: 1, window: (1))\n"
@@ -700,15 +700,15 @@ int RunSelfTest() {
         {
             const wchar_t* groupedChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
+                L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
                 L"bindWindow(index: 0, target: self)\n"
-                L"addColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
-                L"addColor(index: 1, colorTemplate: sunset)\n"
-                L"addColor(index: 2, type: gradient, gradientType: linear, direction: 90, "
+                L"createColor(index: 0, type: pure, rgb: \"#3366CC\", transparent: 0)\n"
+                L"createColor(index: 1, colorTemplate: sunset)\n"
+                L"createColor(index: 2, type: gradient, gradientType: linear, direction: 90, "
                 L"colorGroup((0.0, \"#000000\", 0), (1.0, \"#FFFFFF\", 1)))\n"
-                L"addObject(index: 0, template: rect, x: 0.05, y: 0.05, width: 0.3, "
+                L"createObject(index: 0, template: rect, x: 0.05, y: 0.05, width: 0.3, "
                 L"height: 0.2, color: 0)\n"
-                L"addObject(index: 1, size: (width: 0.2, height: 0.2), "
+                L"createObject(index: 1, size: (width: 0.2, height: 0.2), "
                 L"position: (x: 0.5, y: 0.5, layer: -5, anchor: (0.5, 0.5), "
                 L"center: (0.25, 0.25)), "
                 L"fill: (type: color, color: 2), "
@@ -716,7 +716,7 @@ int RunSelfTest() {
                 L"text: (content: \"六组\", align: left, margin: (0.01, 0.02), color: 0, "
                 L"font: (family: \"Segoe UI\", size: 0.1pt, weight: bold, italic: true)), "
                 L"shape: (type: rounded, radius: 0.1), space: view, window: 0)\n"
-                L"addObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, "
+                L"createObject(index: 2, template: round, x: 0.8, y: 0.3, width: 0.1, "
                 L"height: 0.1, color: 1, "
                 L"override: (position: (x: 0.7, y: 0.3), size: (width: 0.12, "
                 L"height: 0.12)))\n";
@@ -794,8 +794,8 @@ int RunSelfTest() {
         {
             const wchar_t* pairChart =
                 L"Units:ms\nDuration:4000\nCoordUnits:px\n"
-                L"addWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
-                L"addWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
+                L"createWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
+                L"createWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
                 L"tangent(group: 2, mod: transform)\n"
                 L"transform(overlay: 0.4, offset: 0.5, group: 2)\n"
                 L"{\n"
@@ -838,8 +838,8 @@ int RunSelfTest() {
         {
             const wchar_t* pairChart =
                 L"Units:ms\nDuration:4000\nCoordUnits:px\n"
-                L"addWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
-                L"addWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
+                L"createWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
+                L"createWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
                 L"tangent(group: 2, mod: transform)\n"
                 L"<window=(0), transform=(screen, window(1)), overlay=0.4, offset=0.5, group=2>{\n"
                 L"    movePosition(0, 4000, 300, 300, 900, 300)\n"
@@ -884,8 +884,8 @@ int RunSelfTest() {
         {
             const wchar_t* unitChart =
                 L"Units:beat\nBPM:120\nCoordUnits:percent\nDuration:2s\nAudioOffset:500\n"
-                L"addWindow(index: 0, x: 100px, y: 0.1, width: 640px, height: 0.2, layer: 0)\n"
-                L"addObject(index: 0, window: 0, space: view, "
+                L"createWindow(index: 0, x: 100px, y: 0.1, width: 640px, height: 0.2, layer: 0)\n"
+                L"createObject(index: 0, window: 0, space: view, "
                 L"size: (width: 480px, height: 0.12pt), "
                 L"position: (x: 32px, y: 0.1pt), text: (content: \"u\"))\n"
                 L"movePosition(0ms, 500ms, 0.1, 0.2, 100px, 300px)=[group:1, 0ms, 2s]\n"
@@ -941,7 +941,7 @@ int RunSelfTest() {
         {
             const wchar_t* mixChart =
                 L"Units:ms\nBPM:120\nCoordUnits:px\nDuration:4bt\n"
-                L"addWindow(index: 0, x: 0.1pt, y: 50px, width: 0.2pt, height: 100px, layer: 0)\n"
+                L"createWindow(index: 0, x: 0.1pt, y: 50px, width: 0.2pt, height: 100px, layer: 0)\n"
                 L"movePosition(0, 1bt, 10px, 20px, 100px, 120px)\n";
             wmove::Chart mc;
             std::wstring err;
@@ -977,9 +977,9 @@ int RunSelfTest() {
         {
             const wchar_t* freeChart =
                 L"Units:ms\nDuration:1000\n"
-                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
-                L"addWindow(index: 1, x: 500px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
-                L"addObject(index: 0, size: (width: 100px, height: 50px), "
+                L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"createWindow(index: 1, x: 500px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"createObject(index: 0, size: (width: 100px, height: 50px), "
                 L"position: (x: 50px, y: 50px), text: (content: \"x\"))\n";
             wmove::Chart fc;
             std::wstring err;
@@ -1013,7 +1013,7 @@ int RunSelfTest() {
         {
             const wchar_t* head =
                 L"Units:ms\nDuration:2000\n"
-                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n";
+                L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n";
             const wchar_t* a =
                 L"<window=(0), reference=screen>\n"
                 L"movePosition(0, 1000, 10px, 20px, 500px, 20px)\n";
@@ -1052,11 +1052,11 @@ int RunSelfTest() {
         {
             const wchar_t* t1 =
                 L"Units:ms\nDuration:1000\n"
-                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
                 L"movePosition(0, 1000, 0, 0, 100px, 0)<transform=(window(-1), screen)>\n";
             const wchar_t* t2 =
                 L"Units:ms\nDuration:1000\n"
-                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
                 L"movePosition(0, 1000, 0, 0, 100px, 0)<transform=(screen, screen)>\n";
             wmove::Chart c1;
             wmove::Chart c2;
@@ -1086,16 +1086,16 @@ int RunSelfTest() {
 
         {
             const wchar_t* tail =
-                L"addWindow(index: 1, x: 400px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
+                L"createWindow(index: 1, x: 400px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
                 L"<window=(1), reference=0>\n"
                 L"movePosition(0, 1000, 0, 0, 0, 0)\n";
             const wchar_t* anchored =
                 L"Units:ms\nDuration:1000\n"
-                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, "
+                L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, "
                 L"layer: 0, anchor: top-left)\n";
             const wchar_t* centred =
                 L"Units:ms\nDuration:1000\n"
-                L"addWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n";
+                L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n";
             wmove::Chart ca;
             wmove::Chart cc;
             std::wstring ea;
@@ -1165,13 +1165,13 @@ int RunSelfTest() {
               L"adjustClock(0, 500, number: 0, bpm: (200, 100))\n",
               L"主计时器", "adjusting the master clock" },
             { L"Units:ms\nDuration:3000\nmovePosition(0, 3000, 100, 500, 900, 500)\n"
-              L"addClock(number: 2, start: 0)\n"
+              L"createClock(number: 2, start: 0)\n"
               L"adjustClock(500, 1000, number: 2, start: (100, 200))\n",
               L"不该随时间变", "changing a clock's identity" },
-            { L"Units:ms\nDuration:1000\naddClock(number: 2, priority: high)\n",
-              L"priority 要是", "addClock bad priority" },
+            { L"Units:ms\nDuration:1000\ncreateClock(number: 2, priority: high)\n",
+              L"priority 要是", "createClock bad priority" },
             { L"Units:ms\nDuration:2000\nmovePosition(0, 2000, 100, 500, 900, 500)\n"
-              L"addClock(number: 2, start: 500)\n"
+              L"createClock(number: 2, start: 500)\n"
               L"adjustClock(0, 100, number: 7, bpm: (200, 100))\n",
               L"找不到", "adjusting an undefined clock" },
         };
@@ -1193,7 +1193,7 @@ int RunSelfTest() {
 
         const wchar_t* clipped =
             L"Units:ms\nDuration:2000\nmovePosition(0, 2000, 100, 500, 900, 500)\n"
-            L"addClock(number: 2, start: 100, duration: 500)\n"
+            L"createClock(number: 2, start: 100, duration: 500)\n"
             L"<clock=2>\n"
             L"movePosition(0, 1000, 100, 200, 500, 200)\n";
         wmove::Chart c;
@@ -1221,7 +1221,7 @@ int RunSelfTest() {
             L"Duration:3000\n"
             L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
             L"controlSize(0, 1000, 400, 300, 500, 350)=[group:1]\n"
-            L"addClock(number: 1)\n"
+            L"createClock(number: 1)\n"
             L"<clock=1>{\n"
             L"movePosition(0, 800, 500, 500, 800, 500)\n"
             L"}=[group:2]\n";
@@ -1244,11 +1244,11 @@ int RunSelfTest() {
         const Bad bad[] = {
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[group:0]\n",
               L"1 到 64", "group number 0" },
-            { L"Units:ms\nDuration:1000\naddClock(number: 1)=[group:1]\n"
+            { L"Units:ms\nDuration:1000\ncreateClock(number: 1)=[group:1]\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
-              L"只能加在", "tag on addClock" },
+              L"只能加在", "tag on createClock" },
             { L"Units:ms\nDuration:1000\n<clock=1>{=[group:1]\n}\n"
-              L"addClock(number: 1)\n",
+              L"createClock(number: 1)\n",
               L"组标记要写在块的", "tag on the opening brace" },
         };
         for (const Bad& b : bad) {
@@ -1408,28 +1408,28 @@ int RunSelfTest() {
             }
         }
 
-        // 9) addWindow: declaration with index, initial geometry and layer.
+        // 9) createWindow: declaration with index, initial geometry and layer.
         {
             const wchar_t* winChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 2, x: 0.10, y: 0.20, width: 0.25, height: 0.10, layer: 2.5)\n"
-                L"addWindow(index: 5, x: 0.60, y: 0.50, width: 0.20, height: 0.20, layer: 2.5)\n"
+                L"createWindow(index: 2, x: 0.10, y: 0.20, width: 0.25, height: 0.10, layer: 2.5)\n"
+                L"createWindow(index: 5, x: 0.60, y: 0.50, width: 0.20, height: 0.20, layer: 2.5)\n"
                 L"movePosition(0, 1000, 0.1, 0.2, 0.6, 0.5)\n";
             wmove::Chart wc;
             if (!wmove::ParseChartText(winChart, wc, error)) {
-                printf("[FAIL] addWindow chart: ");
+                printf("[FAIL] createWindow chart: ");
                 WriteStdout(error);
                 printf("\n");
                 ++failures;
             } else if (wc.WindowCount() != 2 || wc.WindowAt(2) == nullptr ||
                        wc.WindowAt(5) == nullptr) {
-                fail("addWindow should register two windows");
+                fail("createWindow should register two windows");
             } else if (wc.WindowAt(2)->x != 192 || wc.WindowAt(2)->y != 216 ||
                        wc.WindowAt(2)->width != 480.0 || wc.WindowAt(2)->height != 108.0 ||
                        wc.WindowAt(2)->layer != 2.5) {
-                fail("addWindow should store the converted initial geometry and layer");
+                fail("createWindow should store the converted initial geometry and layer");
             } else {
-                printf("[OK] addWindow: index 2 at (192,216) 480x108 layer 2.5, index 5 registered\n");
+                printf("[OK] createWindow: index 2 at (192,216) 480x108 layer 2.5, index 5 registered\n");
             }
         }
 
@@ -1437,8 +1437,8 @@ int RunSelfTest() {
         {
             const wchar_t* scopeChart =
                 L"Units:ms\nDuration:1000\n"
-                L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
-                L"addWindow(index: 2, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"createWindow(index: 2, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
                 L"<clock=0, window=(1, 2)>\n"
                 L"movePosition(0, 500, 100, 100, 200, 100)\n"
                 L"<window=(2)>{\n"
@@ -1469,8 +1469,8 @@ int RunSelfTest() {
         {
             const wchar_t* nestChart =
                 L"Units:ms\nDuration:1000\n"
-                L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
-                L"addWindow(index: 2, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"createWindow(index: 2, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
                 L"<window=(1)>{\n"
                 L"movePosition(0, 300, 100, 100, 200, 100)\n"
                 L"<window=(2)>{\n"
@@ -1504,11 +1504,11 @@ int RunSelfTest() {
         {
             const wchar_t* animChart =
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.2, y: 0.2, width: 0.2, height: 0.2, layer: 0)\n"
-                L"addWindow(index: 2, x: 0.5, y: 0.5, width: 0.2, height: 0.2, layer: 1)\n"
+                L"createWindow(index: 0, x: 0.2, y: 0.2, width: 0.2, height: 0.2, layer: 0)\n"
+                L"createWindow(index: 2, x: 0.5, y: 0.5, width: 0.2, height: 0.2, layer: 1)\n"
                 L"animateParameter(0, 500, object: window(0), parameter: x, value: (0.2, 0.8))\n"
                 L"animateParameter(500, 1000, window: (2), width: (0.2, 0.6))\n"
-                L"addClock(number: 2, bpm: 120)\n"
+                L"createClock(number: 2, bpm: 120)\n"
                 L"animateParameter(0, 1000, object: clock(2), parameter: bpm, value: (120, 360))\n";
             wmove::Chart ac;
             if (!wmove::ParseChartText(animChart, ac, error)) {
@@ -1542,33 +1542,33 @@ int RunSelfTest() {
             { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, x: (0.2))\n",
               L"两个数", "animateParameter arity" },
             { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, window: (9), x: (0, 1))\n",
-              L"还没有用 addWindow 声明", "animateParameter undeclared window" },
+              L"还没有用 createWindow 声明", "animateParameter undeclared window" },
             { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, x: (0, 1))\n",
               L"0 号窗口（主窗口）", "animateParameter undeclared main window" },
-            { L"Units:ms\nDuration:1000\naddClock(number: 2)\n"
+            { L"Units:ms\nDuration:1000\ncreateClock(number: 2)\n"
               L"animateParameter(0, 500, object: clock(0), parameter: bpm, value: (120, 240))\n",
               L"主计时器", "animateParameter master bpm" },
-            { L"Units:ms\nDuration:1000\naddWindow(index: 2, x: 0, y: 0, width: 10, height: 10, "
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 2, x: 0, y: 0, width: 10, height: 10, "
               L"layer: 1)\nanimateParameter(0, 500, window: (2), clock: 2, x: (0, 1))\n",
               L"只能二选一", "animateParameter both targets" },
-            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
               L"layer: 0)\nanimateParameter(0, 500, object: window(0), parameter: bpm, "
               L"value: (120, 240))\n",
               L"指向窗口时不支持 bpm", "animateParameter bpm on window" },
-            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
-              L"layer: 0)\naddObject(index: 0, size: (width: 10, height: 10), "
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+              L"layer: 0)\ncreateObject(index: 0, size: (width: 10, height: 10), "
               L"position: (x: 0, y: 0), text: (content: \"x\"))\n"
               L"animateParameter(0, 500, object: object[0], parameter: wobble, "
               L"value: (0, 90))\n",
               L"不认识", "animateParameter unknown parameter" },
-            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
               L"layer: 0)\nanimateParameter(0, 500, object: window(0), window: (0), "
               L"parameter: x, value: (0, 1))\n",
               L"只能写一种", "animateParameter object plus window" },
-            { L"Units:ms\nDuration:1000\naddClock(number: 2)\nanimateParameter(0, 500, "
+            { L"Units:ms\nDuration:1000\ncreateClock(number: 2)\nanimateParameter(0, 500, "
               L"object: clock(2), parameter: bpm)\n",
               L"要给初末值", "animateParameter clock without values" },
-            { L"Units:ms\nDuration:1000\naddWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
               L"layer: 0)\nanimateParameter(0, 500, object: window(0), parameter: x, "
               L"value: (0, 1))\nanimateParameter(200, 700, object: window(0), parameter: x, "
               L"value: (1, 2))\n",
@@ -1614,38 +1614,38 @@ int RunSelfTest() {
               L"rotation: (0, 90))\n",
               L"不支持参数", "controlState unknown element" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100)\n"
+              L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100)\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
-              L"必须指定 layer", "addWindow without layer" },
+              L"必须指定 layer", "createWindow without layer" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
-              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
-              L"重复了", "addWindow duplicate index" },
+              L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
+              L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
+              L"重复了", "createWindow duplicate index" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 300, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
-              L"0 到 255", "addWindow index out of range" },
+              L"createWindow(index: 300, x: 0, y: 0, width: 100, height: 100, layer: 1)\n",
+              L"0 到 255", "createWindow index out of range" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: deep)\n",
-              L"layer 不是数字", "addWindow bad layer" },
+              L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: deep)\n",
+              L"layer 不是数字", "createWindow bad layer" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "
+              L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "
               L"anchor: diagonal)\n",
-              L"anchor 要写成", "addWindow bad anchor" },
+              L"anchor 要写成", "createWindow bad anchor" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 1, x: 0, y: 0, height: 100, layer: 1)=[group:1]\n",
-              L"不能打组", "addWindow with group tag" },
+              L"createWindow(index: 1, x: 0, y: 0, height: 100, layer: 1)=[group:1]\n",
+              L"不能打组", "createWindow with group tag" },
             { L"Units:ms\nDuration:1000\n"
-              L"addWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "
+              L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 1, "
               L"title: notepad)\n",
-              L"只接受 index", "addWindow unknown parameter" },
+              L"只接受 index", "createWindow unknown parameter" },
             { L"Units:ms\nDuration:1000\n"
               L"<clock=0, window=(9)>\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
-              L"还没有用 addWindow 声明", "window scope unknown index" },
+              L"还没有用 createWindow 声明", "window scope unknown index" },
             { L"Units:ms\nDuration:1000\n"
               L"<window=(1)>\n"
-              L"addClock(number: 1, start: 300)\n",
-              L"只能给排动作的语句用", "window scope on addClock" },
+              L"createClock(number: 1, start: 300)\n",
+              L"只能给排动作的语句用", "window scope on createClock" },
             { L"Units:ms\nDuration:1000\n<clock=0, windows=(1, x)>\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
               L"0 到 255", "window list non-numeric" },
@@ -1841,8 +1841,8 @@ int RunSelfTest() {
     {
         const wchar_t* refChart =
             L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
-            L"addWindow(index: 0, x: 0.10, y: 0.15, width: 0.20, height: 0.20, layer: 0)\n"
-            L"addWindow(index: 1, x: 0.60, y: 0.60, width: 0.10, height: 0.10, layer: 1)\n"
+            L"createWindow(index: 0, x: 0.10, y: 0.15, width: 0.20, height: 0.20, layer: 0)\n"
+            L"createWindow(index: 1, x: 0.60, y: 0.60, width: 0.10, height: 0.10, layer: 1)\n"
             L"movePosition(0, 2000, 0.10, 0.15, 0.60, 0.55)\n"
             L"<window=(1), reference=0>{\n"
             L"  movePosition(0, 2000, 0, 0, 0, 0)\n"
@@ -1891,15 +1891,15 @@ int RunSelfTest() {
     struct RefBad { const wchar_t* text; const wchar_t* needle; const char* what; };
     const RefBad refBad[] = {
         { L"Units:ms\nDuration:1000\n<reference=3>\nmovePosition(0, 1000, 0.1, 0.1, 0.2, 0.2)\n",
-          L"还没有用 addWindow 声明", "reference undeclared" },
-        { L"Units:ms\nDuration:1000\nCoordUnits:percent\naddWindow(index: 1, x: 0.1, y: 0.1, "
+          L"还没有用 createWindow 声明", "reference undeclared" },
+        { L"Units:ms\nDuration:1000\nCoordUnits:percent\ncreateWindow(index: 1, x: 0.1, y: 0.1, "
           L"width: 0.1, height: 0.1, layer: 0)\n<window=(1), reference=1>\n"
           L"movePosition(0, 1000, 0.1, 0.1, 0.2, 0.2)\n",
           L"不能是这个语句自己动的窗口", "reference is the target" },
         { L"Units:ms\nDuration:1000\n<reference=0>\nmovePosition(0, 1000, 0.1, 0.1, 0.2, 0.2)\n",
           L"自己参考自己", "reference 0 on window 0" },
-        { L"Units:ms\nDuration:1000\n<reference=0>\naddClock(number: 2)\n",
-          L"只能给排动作的语句用", "reference on addClock" },
+        { L"Units:ms\nDuration:1000\n<reference=0>\ncreateClock(number: 2)\n",
+          L"只能给排动作的语句用", "reference on createClock" },
     };
     for (const RefBad& b : refBad) {
         wmove::Chart c;
@@ -1922,10 +1922,10 @@ int RunSelfTest() {
     {
         const wchar_t* layerChart =
             L"Units:ms\nDuration:500\n"
-            L"addWindow(index: 0, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
-            L"addWindow(index: 3, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
-            L"addWindow(index: 5, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
-            L"addWindow(index: 7, x: 0, y: 0, width: 100, height: 100, layer: 2.5)\n"
+            L"createWindow(index: 0, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
+            L"createWindow(index: 3, x: 0, y: 0, width: 100, height: 100, layer: 1)\n"
+            L"createWindow(index: 5, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+            L"createWindow(index: 7, x: 0, y: 0, width: 100, height: 100, layer: 2.5)\n"
             L"movePosition(0, 500, 0, 0, 10, 10)\n";
         wmove::Chart lc;
         std::wstring lerr;
@@ -1965,11 +1965,11 @@ int RunSelfTest() {
         } else {
             const wchar_t* twoChart =
                 L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
-                L"addWindow(index: 0, x: 0.10, y: 0.15, width: 0.15, height: 0.15, layer: 0)\n"
-                L"addWindow(index: 1, x: 0.70, y: 0.15, width: 0.15, height: 0.15, layer: 1)\n"
-                L"addWindow(index: 2, x: 0.40, y: 0.60, width: 0.15, height: 0.15, layer: 2)\n"
+                L"createWindow(index: 0, x: 0.10, y: 0.15, width: 0.15, height: 0.15, layer: 0)\n"
+                L"createWindow(index: 1, x: 0.70, y: 0.15, width: 0.15, height: 0.15, layer: 1)\n"
+                L"createWindow(index: 2, x: 0.40, y: 0.60, width: 0.15, height: 0.15, layer: 2)\n"
                 L"bindWindow(index: 0, target: \"probe\")\n"
-                L"addWindow(index: 3, x: 0.20, y: 0.30, width: 0.15, height: 0.15, layer: 2)\n"
+                L"createWindow(index: 3, x: 0.20, y: 0.30, width: 0.15, height: 0.15, layer: 2)\n"
                 L"bindWindow(index: 1, target: \"probe2\")\n"
                 L"bindWindow(index: 3, target: \"probe3\")\n"
                 L"<window=(0)>\nmovePosition(0, 1200, 0.10, 0.15, 0.50, 0.15)\n"
@@ -2040,10 +2040,10 @@ int RunSelfTest() {
     {
         const wchar_t* lib =
             L"#module core\n"
-            L"#define purple=addColor(type: pure, rgb: \"#A78BFA\")\n"
-            L"#define card=addObject(size: (width: 0.3, height: 0.2),\n"
+            L"#define purple=createColor(type: pure, rgb: \"#A78BFA\")\n"
+            L"#define card=createObject(size: (width: 0.3, height: 0.2),\n"
             L"                   shape: (type: rounded, radius: 0.08))\n"
-            L"#define tile=addShape(type: rounded, radius: 0.1)\n";
+            L"#define tile=createShape(type: rounded, radius: 0.1)\n";
         const std::wstring dir = wmove::platform::TempDirectory();
         const std::wstring libPath = dir + L"wmove-preproc-selftest" + L".wmc";
         if (!wmove::platform::WriteUtf8File(libPath, lib)) {
@@ -2058,8 +2058,8 @@ int RunSelfTest() {
                 L"}\n"
                 L"Target:WindowsMove\n"
                 L"Units:ms\n"
-                L"addColor(index: 0, type: pure, rgb: \"#000000\")\n"
-                L"addObject(index: 0, size: (width: 1, height: 1), shape: (type: rect))\n";
+                L"createColor(index: 0, type: pure, rgb: \"#000000\")\n"
+                L"createObject(index: 0, size: (width: 1, height: 1), shape: (type: rect))\n";
 
             wmove::preproc::Result flat;
             if (!wmove::preproc::RunText(source, L"inline.wmc", flat, error)) {
@@ -2073,8 +2073,8 @@ int RunSelfTest() {
                            flat.objects.size());
                     ++failures;
                 } else if (flat.objects[0].fullName != L"core::purple" ||
-                           flat.objects[0].generator != L"addColor") {
-                    printf("[FAIL] preproc: the first definition should be core::purple/addColor\n");
+                           flat.objects[0].generator != L"createColor") {
+                    printf("[FAIL] preproc: the first definition should be core::purple/createColor\n");
                     ++failures;
                 } else if (flat.objects[1].args.find(L"rounded") == std::wstring::npos) {
                     printf("[FAIL] preproc: a multi-line #define lost its arguments\n");
@@ -2095,7 +2095,7 @@ int RunSelfTest() {
                 L"#include \"" + libPath + L"\"\n"
                 L"using core as c;\n"
                 L"Units:ms\n"
-                L"addColor(index: 0, colorTemplate: c::purple)\n";
+                L"createColor(index: 0, colorTemplate: c::purple)\n";
             if (!wmove::preproc::RunText(useSource, L"inline.wmc", flat, error)) {
                 printf("[FAIL] preproc alias: ");
                 WriteStdout(error);
@@ -2116,10 +2116,10 @@ int RunSelfTest() {
                 L"using namespace core;\n"
                 L"Units:ms\n"
                 L"Duration:1000\n"
-                L"addColor(index: 0, type: pure, rgb: \"#000000\")\n"
-                L"addObject(index: 1, size: (width: 1, height: 1), position: (x: 0, y: 0),"
+                L"createColor(index: 0, type: pure, rgb: \"#000000\")\n"
+                L"createObject(index: 1, size: (width: 1, height: 1), position: (x: 0, y: 0),"
                 L" fill: (type: color, color: purple), shape: (type: rect))\n"
-                L"addObject(index: 2, size: (width: 1, height: 1), position: (x: 0, y: 0),"
+                L"createObject(index: 2, size: (width: 1, height: 1), position: (x: 0, y: 0),"
                 L" fill: (type: color, color: core::purple), shape: (type: rect))\n";
             if (!wmove::ParseChartSource(colorSource, L"inline.wmc", borrowed, error)) {
                 printf("[FAIL] module colour: ");
@@ -2145,16 +2145,16 @@ int RunSelfTest() {
                 L"Units:ms\n"
                 L"Duration:1000\n"
                 L"CoordUnits:percent\n"
-                L"addColor(index: 0, type: pure, rgb: \"#112233\")\n"
-                L"addShape(index: 2, type: rounded, radius: 0.1)\n"
-                L"addShape(index: 0, type: round)\n"
-                L"addObject(index: 0, size: (width: 0.2, height: 0.2),"
+                L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                L"createShape(index: 2, type: rounded, radius: 0.1)\n"
+                L"createShape(index: 0, type: round)\n"
+                L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
                 L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0),"
                 L" shape: 2)\n"
-                L"addObject(index: 1, size: (width: 0.2, height: 0.2),"
+                L"createObject(index: 1, size: (width: 0.2, height: 0.2),"
                 L" position: (x: 0.4, y: 0.1), fill: (type: color, color: 0),"
                 L" shape: 0)\n"
-                L"addObject(index: 2, size: (width: 0.2, height: 0.2),"
+                L"createObject(index: 2, size: (width: 0.2, height: 0.2),"
                 L" position: (x: 0.7, y: 0.1), fill: (type: color, color: 0),"
                 L" shape: (type: rounded, radius: 0.02))\n";
             if (!wmove::ParseChartText(shapeSource, shaped, error)) {
@@ -2183,7 +2183,7 @@ int RunSelfTest() {
                 printf("[FAIL] shape object: the inline form should stay inline\n");
                 ++failures;
             } else {
-                printf("[OK] shape object: addShape shared by two objects, inline still inline\n");
+                printf("[OK] shape object: createShape shared by two objects, inline still inline\n");
             }
 
             // A module shape is materialised on first mention, once.
@@ -2194,11 +2194,11 @@ int RunSelfTest() {
                 L"Units:ms\n"
                 L"Duration:1000\n"
                 L"CoordUnits:percent\n"
-                L"addColor(index: 0, type: pure, rgb: \"#112233\")\n"
-                L"addObject(index: 0, size: (width: 0.2, height: 0.2),"
+                L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
                 L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0),"
                 L" shape: tile)\n"
-                L"addObject(index: 1, size: (width: 0.2, height: 0.2),"
+                L"createObject(index: 1, size: (width: 0.2, height: 0.2),"
                 L" position: (x: 0.4, y: 0.1), fill: (type: color, color: 0),"
                 L" shape: core::tile)\n";
             if (!wmove::ParseChartSource(moduleShapeSource, L"inline.wmc", borrowedShape, error)) {
@@ -2224,15 +2224,15 @@ int RunSelfTest() {
             const std::wstring missingSource =
                 L"Units:ms\n"
                 L"Duration:1000\n"
-                L"addColor(index: 0, type: pure, rgb: \"#112233\")\n"
-                L"addObject(index: 0, size: (width: 0.2, height: 0.2),"
+                L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
                 L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0),"
                 L" shape: 9)\n";
             if (wmove::ParseChartText(missingSource, missingShape, error)) {
                 printf("[FAIL] shape object: shape 9 should not exist\n");
                 ++failures;
-            } else if (error.find(L"addShape") == std::wstring::npos) {
-                printf("[FAIL] shape object: the error should mention addShape, got: ");
+            } else if (error.find(L"createShape") == std::wstring::npos) {
+                printf("[FAIL] shape object: the error should mention createShape, got: ");
                 WriteStdout(error);
                 printf("\n");
                 ++failures;

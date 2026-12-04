@@ -55,7 +55,7 @@ std::wstring Lower(const std::wstring& s) {
 }
 
 // Cuts a trailing "# ..." or "// ..." comment. Text inside "..." is left alone,
-// so an addObject label may contain # or //.
+// so an createObject label may contain # or //.
 void StripComment(std::wstring& s) {
     bool inQuote = false;
     size_t cut = std::wstring::npos;
@@ -694,7 +694,7 @@ bool IsClockStart(const std::wstring& text) {
 
 // "<clock=2>" -> 2
 // "<clock=N>" or "<clock=N, window=(A,B,C)>": scopes the next statement (or the
-// next block) to a clock and to a set of addWindow indices.
+// next block) to a clock and to a set of createWindow indices.
 struct ClockMark {
     int              clock = 0;
     bool             hasClock = false;
@@ -1701,7 +1701,7 @@ bool FindClock(Chart& chart, int number, Clock** out) {
 
 } // namespace
 
-// A chart is: `Key:Value` header lines, addClock(...) declarations, adjustClock(...)
+// A chart is: `Key:Value` header lines, createClock(...) declarations, adjustClock(...)
 // ramps, and movePosition / controlSize calls. A call is attached to the master
 // clock unless preceded by <clock=N>, which scopes the next statement, or by
 // <clock=N>{ ... }, which scopes a group.
@@ -1890,7 +1890,7 @@ const preproc::Result* g_modules = nullptr;
 bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& out,
                      std::wstring& error);
 
-// Same idea for shapes: `shape: 3` is the chart's own addShape, `shape: core::pill`
+// Same idea for shapes: `shape: 3` is the chart's own createShape, `shape: core::pill`
 // borrows one from a module and materialises it on first mention.
 bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, size_t line,
                      ObjectShapeKind& kind, double& radius, bool& radiusPercent,
@@ -1993,7 +1993,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
     };
 
     // `shape` is both a group and a reference: `(type: rounded, radius: …)` writes
-    // the shape inline, `3` / `core::pill` names an addShape object.
+    // the shape inline, `3` / `core::pill` names an createShape object.
     auto ApplyShapeValue = [&](const std::wstring& raw) -> bool {
         std::wstring t = raw;
         Trim(t);
@@ -2020,21 +2020,21 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             continue;
         }
         if (!SplitNamed(arg, name, value)) {
-            error = AtLine(call.line, L"addObject 的参数要写成 name: value，例如 "
-                                          L"addObject(index: 0, template: rect, x: 0.1, "
+            error = AtLine(call.line, L"createObject 的参数要写成 name: value，例如 "
+                                          L"createObject(index: 0, template: rect, x: 0.1, "
                                           L"y: 0.1, width: 0.8, height: 0.2)");
             return false;
         }
         const std::wstring key = Lower(name);
         if (key == L"index" || key == L"number" || key == L"id" || key == L"n") {
             if (!ParseInteger(value, obj.index) || obj.index < 0 || obj.index > 65535) {
-                error = AtLine(call.line, L"addObject 的 index 要是 0 到 65535 的整数");
+                error = AtLine(call.line, L"createObject 的 index 要是 0 到 65535 的整数");
                 return false;
             }
             hasIndex = true;
         } else if (key == L"template" || key == L"preset") {
             if (hasTemplate) {
-                error = AtLine(call.line, L"addObject 的 template 只能写一个");
+                error = AtLine(call.line, L"createObject 的 template 只能写一个");
                 return false;
             }
             templateName = Lower(UnquoteText(value));
@@ -2078,13 +2078,13 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                    key == L"win" || key == L"anchor" || key == L"center") {
             top[key] = value;
         } else {
-            error = AtLine(call.line, L"addObject 不支持参数 “" + name + L"”");
+            error = AtLine(call.line, L"createObject 不支持参数 “" + name + L"”");
             return false;
         }
     }
 
     if (!hasIndex) {
-        error = AtLine(call.line, L"addObject 必须指定 index");
+        error = AtLine(call.line, L"createObject 必须指定 index");
         return false;
     }
 
@@ -2649,11 +2649,11 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
     obj.marginPercent = marginPercent;
 
     if (!hasX || !hasY) {
-        error = AtLine(call.line, L"addObject 必须指定位置（position:(x,y) 或 x / y）");
+        error = AtLine(call.line, L"createObject 必须指定位置（position:(x,y) 或 x / y）");
         return false;
     }
     if (!hasW && !hasH) {
-        error = AtLine(call.line, L"addObject 必须指定尺寸（size:(width,height) 或 width / height）");
+        error = AtLine(call.line, L"createObject 必须指定尺寸（size:(width,height) 或 width / height）");
         return false;
     }
     if (fixed && hasW && !hasH) {
@@ -2663,7 +2663,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         litW = litH;
         hasW = true;
     } else if (!hasW || !hasH) {
-        error = AtLine(call.line, L"addObject 必须同时指定宽和高（fixed 除外）");
+        error = AtLine(call.line, L"createObject 必须同时指定宽和高（fixed 除外）");
         return false;
     }
     if (obj.shapeKind != ObjectShapeKind::None && !hasShapeRadius && hasRadiusTop) {
@@ -2684,14 +2684,14 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         return false;
     }
     if (obj.shapeKind == ObjectShapeKind::None && obj.text.empty()) {
-        error = AtLine(call.line, L"addObject 至少要有一个 text 或 shape");
+        error = AtLine(call.line, L"createObject 至少要有一个 text 或 shape");
         return false;
     }
 
     if (obj.window >= 0 && !chart.WindowAt(obj.window)) {
-        error = AtLine(call.line, L"addObject 的 window " +
+        error = AtLine(call.line, L"createObject 的 window " +
                                       std::to_wstring(obj.window) +
-                                      L" 号窗口还没有用 addWindow 声明");
+                                      L" 号窗口还没有用 createWindow 声明");
         return false;
     }
     obj.freeSpace = !(hasSpace && spaceView);
@@ -2742,16 +2742,16 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
              ViewValue(litH, obj.height, obj.hPercent);
     }
     if (!ok) {
-        error = AtLine(call.line, L"addObject 的坐标单位不对（可用 px / pt）");
+        error = AtLine(call.line, L"createObject 的坐标单位不对（可用 px / pt）");
         return false;
     }
     if (obj.width <= 0.0 || obj.height <= 0.0 ||
         std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
-        error = AtLine(call.line, L"addObject 的宽高需要大于 0 且不超过 20000");
+        error = AtLine(call.line, L"createObject 的宽高需要大于 0 且不超过 20000");
         return false;
     }
     if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
-        error = AtLine(call.line, L"addObject 的坐标超出允许范围");
+        error = AtLine(call.line, L"createObject 的坐标超出允许范围");
         return false;
     }
     if (hasSW) {
@@ -2814,19 +2814,19 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
             std::wstring name;
             std::wstring value;
             if (!SplitNamed(arg, name, value)) {
-                why = L"addColor 的参数要写成 name: value";
+                why = L"createColor 的参数要写成 name: value";
                 return false;
             }
             if (name == L"index" || name == L"id" || name == L"n") {
                 if (!ParseInteger(value, color.index) || color.index < 0 || color.index > 65535) {
-                    why = L"addColor 的 index 要是 0 到 65535 的整数";
+                    why = L"createColor 的 index 要是 0 到 65535 的整数";
                     return false;
                 }
                 hasIndex = true;
             } else if (name == L"colortemplate" || name == L"color_template" ||
                        name == L"preset") {
                 if (hasTemplate) {
-                    why = L"addColor 的 colorTemplate 只能写一个";
+                    why = L"createColor 的 colorTemplate 只能写一个";
                     return false;
                 }
                 templateName = UnquoteText(value);
@@ -2852,7 +2852,7 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
                 std::wstring inner = value;
                 Trim(inner);
                 if (inner.size() < 2 || inner.front() != L'(' || inner.back() != L')') {
-                    why = L"addColor 的 override 要写成 override:(type: …, rgb: …)";
+                    why = L"createColor 的 override 要写成 override:(type: …, rgb: …)";
                     return false;
                 }
                 if (!ParseFields(SplitArgs(inner.substr(1, inner.size() - 2)))) {
@@ -2865,7 +2865,7 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
                 } else if (mode == L"gradient") {
                     color.kind = ColorKind::Linear;
                 } else {
-                    why = L"addColor 的 type 要写成 pure 或 gradient";
+                    why = L"createColor 的 type 要写成 pure 或 gradient";
                     return false;
                 }
                 hasType = true;
@@ -2878,7 +2878,7 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
             } else if (name == L"transparent" || name == L"transparency") {
                 if (!ParseNumber(value, transparent) || transparent < 0.0 ||
                     transparent > 1.0) {
-                    why = L"addColor 的 transparent 要在 0 到 1 之间（0 不透明，1 全透明）";
+                    why = L"createColor 的 transparent 要在 0 到 1 之间（0 不透明，1 全透明）";
                     return false;
                 }
                 color.a = AlphaFromTransparent(transparent);
@@ -2921,7 +2921,7 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
                 why = L"colorGroup 要直接写在参数列表里，不写成 name: value";
                 return false;
             } else {
-                why = L"addColor 不支持参数 “" + name + L"”";
+                why = L"createColor 不支持参数 “" + name + L"”";
                 return false;
             }
         }
@@ -2948,20 +2948,20 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
     }
 
     if (!hasIndex) {
-        why = L"addColor 必须指定 index";
+        why = L"createColor 必须指定 index";
         return false;
     }
     if (!hasType && !hasTemplate) {
-        why = L"addColor 必须指定 type: pure / gradient，或 colorTemplate";
+        why = L"createColor 必须指定 type: pure / gradient，或 colorTemplate";
         return false;
     }
     if (color.kind == ColorKind::Pure) {
         if (!hasRgb) {
-            why = L"纯色 addColor 必须指定 rgb: \"#RRGGBB\"";
+            why = L"纯色 createColor 必须指定 rgb: \"#RRGGBB\"";
             return false;
         }
         if (hasGradientType || hasDirection || hasControl || hasStops) {
-            why = L"纯色 addColor 不能写渐变字段";
+            why = L"纯色 createColor 不能写渐变字段";
             return false;
         }
         if (!hasTransparent) {
@@ -2970,7 +2970,7 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
         color.stops.clear();
     } else {
         if (!hasGradientType && !hasTemplate) {
-            why = L"渐变 addColor 必须指定 gradientType";
+            why = L"渐变 createColor 必须指定 gradientType";
             return false;
         }
         if (color.kind == ColorKind::Linear && !hasDirection && !hasTemplate) {
@@ -2978,7 +2978,7 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
             return false;
         }
         if (!hasStops) {
-            why = L"渐变 addColor 必须指定 colorGroup";
+            why = L"渐变 createColor 必须指定 colorGroup";
             return false;
         }
         if (color.kind != ColorKind::Linear && !hasControl) {
@@ -2991,7 +2991,7 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
 
 // A colour reference is either the chart's own number or a module object. The
 // first mention of `core::purple` in a chart allocates a number, parses the
-// module's addColor arguments with that number injected, and remembers the slot
+// module's createColor arguments with that number injected, and remembers the slot
 // so a second mention reuses it.
 bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& out,
                      std::wstring& error) {
@@ -3029,7 +3029,7 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
         out = known->second;
         return true;
     }
-    if (Lower(def->generator) != L"addcolor" && Lower(def->generator) != L"color") {
+    if (Lower(def->generator) != L"createcolor" && Lower(def->generator) != L"color") {
         error = AtLine(line, L"“" + def->fullName + L"” 是 " + def->generator +
                              L" 生成的对象，不能当颜色用");
         return false;
@@ -3044,7 +3044,7 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
 
     Call call;
     call.line = def->line;
-    call.name = L"addColor";
+    call.name = L"createColor";
     call.args = def->args.empty() ? (L"index: " + std::to_wstring(next))
                                   : (def->args + L", index: " + std::to_wstring(next));
 
@@ -3062,7 +3062,7 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
     return true;
 }
 
-// `addShape(index: N, type: …[, radius: R])` — the one shape parser, shared by a
+// `createShape(index: N, type: …[, radius: R])` — the one shape parser, shared by a
 // chart's own declaration and by a module object materialised on first mention.
 bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
                     ChartShape& shape, bool& hasIndex, std::wstring& why) {
@@ -3073,13 +3073,13 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
             continue;
         }
         if (!SplitNamed(arg, name, value)) {
-            why = L"addShape 的参数要写成 name: value";
+            why = L"createShape 的参数要写成 name: value";
             return false;
         }
         const std::wstring key = Lower(name);
         if (key == L"index" || key == L"number" || key == L"id" || key == L"n") {
             if (!ParseInteger(value, shape.index) || shape.index < 0 || shape.index > 65535) {
-                why = L"addShape 的 index 要是 0 到 65535 的整数";
+                why = L"createShape 的 index 要是 0 到 65535 的整数";
                 return false;
             }
             hasIndex = true;
@@ -3099,19 +3099,19 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
                 return false;
             }
         } else {
-            why = L"addShape 不支持参数 “" + name + L"”";
+            why = L"createShape 不支持参数 “" + name + L"”";
             return false;
         }
     }
     if (!hasType) {
-        why = L"addShape 必须指定 type（rectangle / round / rounded）";
+        why = L"createShape 必须指定 type（rectangle / round / rounded）";
         return false;
     }
     return true;
 }
 
 // A shape reference is the chart's own number or a module object. The first
-// mention of `core::pill` allocates a number, parses the module's addShape
+// mention of `core::pill` allocates a number, parses the module's createShape
 // arguments with that number injected, and remembers the slot.
 bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, size_t line,
                      ObjectShapeKind& kind, double& radius, bool& radiusPercent,
@@ -3129,7 +3129,7 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
         const ChartShape* shape = chart.FindShape(static_cast<int>(number));
         if (shape == nullptr) {
             error = AtLine(line, L"shape " + std::to_wstring(static_cast<int>(number)) +
-                                 L" 还没有用 addShape 声明");
+                                 L" 还没有用 createShape 声明");
             return false;
         }
         kind = shape->kind;
@@ -3169,7 +3169,7 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
     }
 
     const std::wstring gen = Lower(def->generator);
-    if (gen != L"addshape" && gen != L"add_shape" && gen != L"shape") {
+    if (gen != L"createshape" && gen != L"create_shape" && gen != L"shape") {
         error = AtLine(line, L"“" + def->fullName + L"” 是 " + def->generator +
                              L" 生成的对象，不能当形状用");
         return false;
@@ -4039,19 +4039,19 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     master.bpm = chart.bpm;
     chart.clocks.push_back(master);
 
-    // addWindow: declares the windows the chart may drive later. Only the
+    // createWindow: declares the windows the chart may drive later. Only the
     // declaration is stored for now (index, initial geometry, layer).
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
-        if (fn != L"addwindow" && fn != L"add_window" && fn != L"window") {
+        if (fn != L"createwindow" && fn != L"create_window" && fn != L"window") {
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty()) {
-            error = AtLine(call.line, L"addWindow 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
+            error = AtLine(call.line, L"createWindow 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
             return false;
         }
         if (call.group != 0) {
-            error = AtLine(call.line, L"组标记只能加在动作上，addWindow 不能打组");
+            error = AtLine(call.line, L"组标记只能加在动作上，createWindow 不能打组");
             return false;
         }
 
@@ -4071,22 +4071,22 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring name;
             std::wstring value;
             if (!SplitNamed(arg, name, value)) {
-                error = AtLine(call.line, L"addWindow 的参数要写成 name: value，例如 "
-                                              L"addWindow(index: 1, x: 0, y: 0, width: 400, "
+                error = AtLine(call.line, L"createWindow 的参数要写成 name: value，例如 "
+                                              L"createWindow(index: 1, x: 0, y: 0, width: 400, "
                                               L"height: 300, layer: 1.0)");
                 return false;
             }
             if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
                 if (!ParseInteger(value, win.index) || win.index < 0 || win.index > 255) {
                     error = AtLine(call.line,
-                                   L"addWindow 的 index 要是 0 到 255 的整数（0 是默认窗口）");
+                                   L"createWindow 的 index 要是 0 到 255 的整数（0 是默认窗口）");
                     return false;
                 }
                 hasIndex = true;
             } else if (name == L"x" || name == L"left") {
                 double v = 0.0;
                 if (!CoordValue(value, true, v)) {
-                    error = AtLine(call.line, L"addWindow 的 x 不是数字，或单位不对（可用 px / pt）");
+                    error = AtLine(call.line, L"createWindow 的 x 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.x = static_cast<int>(std::llround(toX(v)));
@@ -4094,7 +4094,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (name == L"y" || name == L"top") {
                 double v = 0.0;
                 if (!CoordValue(value, false, v)) {
-                    error = AtLine(call.line, L"addWindow 的 y 不是数字，或单位不对（可用 px / pt）");
+                    error = AtLine(call.line, L"createWindow 的 y 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.y = static_cast<int>(std::llround(toY(v)));
@@ -4102,7 +4102,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (name == L"width" || name == L"w") {
                 double v = 0.0;
                 if (!CoordValue(value, true, v)) {
-                    error = AtLine(call.line, L"addWindow 的 width 不是数字，或单位不对（可用 px / pt）");
+                    error = AtLine(call.line, L"createWindow 的 width 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.width = toW(v);
@@ -4110,66 +4110,66 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (name == L"height" || name == L"h") {
                 double v = 0.0;
                 if (!CoordValue(value, false, v)) {
-                    error = AtLine(call.line, L"addWindow 的 height 不是数字，或单位不对（可用 px / pt）");
+                    error = AtLine(call.line, L"createWindow 的 height 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.height = toH(v);
                 hasHeight = true;
             } else if (name == L"layer" || name == L"z" || name == L"depth") {
                 if (!ParseNumber(value, win.layer)) {
-                    error = AtLine(call.line, L"addWindow 的 layer 不是数字");
+                    error = AtLine(call.line, L"createWindow 的 layer 不是数字");
                     return false;
                 }
                 if (std::fabs(win.layer) > 100000.0) {
-                    error = AtLine(call.line, L"addWindow 的 layer 超出允许范围（-100000 ~ 100000）");
+                    error = AtLine(call.line, L"createWindow 的 layer 超出允许范围（-100000 ~ 100000）");
                     return false;
                 }
                 hasLayer = true;
             } else if (name == L"anchor" || name == L"origin" || name == L"pivot") {
                 if (!ParseAnchor(value, win.anchorX, win.anchorY)) {
                     error = AtLine(call.line,
-                                   L"addWindow 的 anchor 要写成 center / top-left / top / "
+                                   L"createWindow 的 anchor 要写成 center / top-left / top / "
                                    L"bottom / left / right，或 (x, y)（0~1 的比例）");
                     return false;
                 }
             } else if (name == L"target" || name == L"title" || name == L"handle" || name == L"hwnd") {
                 error = AtLine(call.line,
-                               L"addWindow 目前只接受 index / x / y / width / height / layer / anchor");
+                               L"createWindow 目前只接受 index / x / y / width / height / layer / anchor");
                 return false;
             } else {
-                error = AtLine(call.line, L"addWindow 不支持参数 “" + name + L"”");
+                error = AtLine(call.line, L"createWindow 不支持参数 “" + name + L"”");
                 return false;
             }
         }
 
         if (!hasIndex) {
-            error = AtLine(call.line, L"addWindow 必须指定 index（1 到 255）");
+            error = AtLine(call.line, L"createWindow 必须指定 index（1 到 255）");
             return false;
         }
         if (!hasX || !hasY) {
-            error = AtLine(call.line, L"addWindow 必须指定初始位置 x 和 y");
+            error = AtLine(call.line, L"createWindow 必须指定初始位置 x 和 y");
             return false;
         }
         if (!hasWidth || !hasHeight) {
-            error = AtLine(call.line, L"addWindow 必须指定初始尺寸 width 和 height");
+            error = AtLine(call.line, L"createWindow 必须指定初始尺寸 width 和 height");
             return false;
         }
         if (!hasLayer) {
-            error = AtLine(call.line, L"addWindow 必须指定 layer（图层，相当于 z 轴，越大越靠上）");
+            error = AtLine(call.line, L"createWindow 必须指定 layer（图层，相当于 z 轴，越大越靠上）");
             return false;
         }
         if (win.width <= 0.0 || win.height <= 0.0 ||
             win.width > 20000.0 || win.height > 20000.0) {
-            error = AtLine(call.line, L"addWindow 的宽高需要大于 0 且不超过 20000");
+            error = AtLine(call.line, L"createWindow 的宽高需要大于 0 且不超过 20000");
             return false;
         }
         if (std::fabs(static_cast<double>(win.x)) > 100000.0 ||
             std::fabs(static_cast<double>(win.y)) > 100000.0) {
-            error = AtLine(call.line, L"addWindow 的坐标超出允许范围");
+            error = AtLine(call.line, L"createWindow 的坐标超出允许范围");
             return false;
         }
         if (const ChartWindow* existing = chart.WindowAt(win.index)) {
-            error = AtLine(call.line, L"addWindow 的 index " + std::to_wstring(win.index) +
+            error = AtLine(call.line, L"createWindow 的 index " + std::to_wstring(win.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
             return false;
@@ -4177,20 +4177,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.windows.push_back(win);
     }
 
-    // addColor: the one style resource that survived. A colour is either solid
+    // createColor: the one style resource that survived. A colour is either solid
     // or a gradient, and it may be declared after its first use — references are
     // resolved once the whole file has been read.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
-        if (fn != L"addcolor" && fn != L"add_color" && fn != L"color") {
+        if (fn != L"createcolor" && fn != L"create_color" && fn != L"color") {
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
-            error = AtLine(call.line, L"addColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            error = AtLine(call.line, L"createColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
             return false;
         }
         if (call.reference >= 0 || call.hasTransform) {
-            error = AtLine(call.line, L"addColor 是声明，不接受 <reference> / <transform>");
+            error = AtLine(call.line, L"createColor 是声明，不接受 <reference> / <transform>");
             return false;
         }
         ChartColor color;
@@ -4198,15 +4198,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         bool hasIndex = false;
         std::wstring why;
         if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
-            error = AtLine(call.line, L"addColor：" + why);
+            error = AtLine(call.line, L"createColor：" + why);
             return false;
         }
         if (!hasIndex) {
-            error = AtLine(call.line, L"addColor 必须指定 index");
+            error = AtLine(call.line, L"createColor 必须指定 index");
             return false;
         }
         if (const ChartColor* existing = chart.FindColor(color.index)) {
-            error = AtLine(call.line, L"addColor 的 index " + std::to_wstring(color.index) +
+            error = AtLine(call.line, L"createColor 的 index " + std::to_wstring(color.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
             return false;
@@ -4214,19 +4214,19 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.colors.push_back(std::move(color));
     }
 
-    // addShape: a shape is an object of its own, so every addObject that names it
+    // createShape: a shape is an object of its own, so every createObject that names it
     // shares one declaration instead of repeating the group.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
-        if (fn != L"addshape" && fn != L"add_shape" && fn != L"shape") {
+        if (fn != L"createshape" && fn != L"create_shape" && fn != L"shape") {
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
-            error = AtLine(call.line, L"addShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            error = AtLine(call.line, L"createShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
             return false;
         }
         if (call.reference >= 0 || call.hasTransform) {
-            error = AtLine(call.line, L"addShape 是声明，不接受 <reference> / <transform>");
+            error = AtLine(call.line, L"createShape 是声明，不接受 <reference> / <transform>");
             return false;
         }
         ChartShape shape;
@@ -4234,15 +4234,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         bool hasIndex = false;
         std::wstring why;
         if (!ParseShapeArgs(SplitArgs(call.args), chartPercent, shape, hasIndex, why)) {
-            error = AtLine(call.line, L"addShape：" + why);
+            error = AtLine(call.line, L"createShape：" + why);
             return false;
         }
         if (!hasIndex) {
-            error = AtLine(call.line, L"addShape 必须指定 index");
+            error = AtLine(call.line, L"createShape 必须指定 index");
             return false;
         }
         if (const ChartShape* existing = chart.FindShape(shape.index)) {
-            error = AtLine(call.line, L"addShape 的 index " + std::to_wstring(shape.index) +
+            error = AtLine(call.line, L"createShape 的 index " + std::to_wstring(shape.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
             return false;
@@ -4250,19 +4250,19 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.shapes.push_back(shape);
     }
 
-    // addObject: a text / shape object drawn inside one chart window's client area.
+    // createObject: a text / shape object drawn inside one chart window's client area.
     // Only the declaration is stored for now; the player paints it on the stage.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
-        if (fn != L"addobject" && fn != L"add_object" && fn != L"object") {
+        if (fn != L"createobject" && fn != L"create_object" && fn != L"object") {
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty()) {
-            error = AtLine(call.line, L"addObject 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
+            error = AtLine(call.line, L"createObject 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
             return false;
         }
         if (call.group != 0) {
-            error = AtLine(call.line, L"组标记只能加在动作上，addObject 不能打组");
+            error = AtLine(call.line, L"组标记只能加在动作上，createObject 不能打组");
             return false;
         }
 
@@ -4274,7 +4274,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         for (const ChartObject& prev : chart.objects) {
             if (prev.index == obj.index) {
-                error = AtLine(call.line, L"addObject 的 index " +
+                error = AtLine(call.line, L"createObject 的 index " +
                                               std::to_wstring(obj.index) +
                                               L" 和第 " + std::to_wstring(prev.line) +
                                               L" 行重复了（对象编号在全谱唯一）");
@@ -4290,43 +4290,43 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // references once the whole file has been read.
     for (ChartObject& obj : chart.objects) {
         if (obj.colorIndex >= 0 && chart.FindColor(obj.colorIndex) == nullptr) {
-            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) + L" 的 color " +
+            error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) + L" 的 color " +
                                         std::to_wstring(obj.colorIndex) +
-                                        L" 还没有用 addColor 声明");
+                                        L" 还没有用 createColor 声明");
             return false;
         }
         if (obj.borderKind == BorderKind::Line && obj.borderColorIndex >= 0 &&
             chart.FindColor(obj.borderColorIndex) == nullptr) {
-            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+            error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
                                         L" 的 border.color " +
                                         std::to_wstring(obj.borderColorIndex) +
-                                        L" 还没有用 addColor 声明");
+                                        L" 还没有用 createColor 声明");
             return false;
         }
         if (obj.textColorIndex >= 0 && chart.FindColor(obj.textColorIndex) == nullptr) {
-            error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+            error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
                                         L" 的 textColor " +
                                         std::to_wstring(obj.textColorIndex) +
-                                        L" 还没有用 addColor 声明");
+                                        L" 还没有用 createColor 声明");
             return false;
         }
         if (obj.shapeKind == ObjectShapeKind::None) {
             obj.shapeRadius = 0.0;
             obj.shapeRadiusPercent = true;
             if (obj.hasShapeWidth || obj.hasShapeHeight) {
-                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
                                             L" 的 shapeWidth / shapeHeight 需要 shape");
                 return false;
             }
         } else {
             if (obj.hasShapeRadius && obj.shapeKind == ObjectShapeKind::Rectangle) {
-                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
                                             L" 的 radius 只对 rounded / round 形状有效");
                 return false;
             }
             if ((obj.hasShapeWidth || obj.hasShapeHeight) &&
                 obj.shapeKind == ObjectShapeKind::Round) {
-                error = AtLine(obj.line, L"addObject " + std::to_wstring(obj.index) +
+                error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
                                             L" 的 shapeWidth / shapeHeight 只对 rectangle / "
                                             L"rounded 有效；round 用 radius");
                 return false;
@@ -4438,14 +4438,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         chart.bindings.push_back(bind);
     }
 
-    // addClock first: it defines the clocks the rest of the file may use.
+    // createClock first: it defines the clocks the rest of the file may use.
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
-        if (fn != L"addclock" && fn != L"add_clock" && fn != L"add") {
+        if (fn != L"createclock" && fn != L"create_clock") {
             continue;
         }
         if (call.clockNumber != 0) {
-            error = AtLine(call.line, L"addClock 只能写在顶层，不能挂在 <clock=N> 上");
+            error = AtLine(call.line, L"createClock 只能写在顶层，不能挂在 <clock=N> 上");
             return false;
         }
 
@@ -4464,60 +4464,60 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring name;
             std::wstring value;
             if (!SplitNamed(arg, name, value)) {
-                error = AtLine(call.line, L"addClock 的参数要写成 name: value，例如 addClock(number: 1, start: 300)");
+                error = AtLine(call.line, L"createClock 的参数要写成 name: value，例如 createClock(number: 1, start: 300)");
                 return false;
             }
             if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
                 if (!ParseInteger(value, number)) {
-                    error = AtLine(call.line, L"addClock 的 number 要是整数");
+                    error = AtLine(call.line, L"createClock 的 number 要是整数");
                     return false;
                 }
                 hasNumber = true;
             } else if (name == L"start" || name == L"begin" || name == L"from") {
                 if (!TimeValue(value, start) || start < 0.0) {
-                    error = AtLine(call.line, L"addClock 的 start 要是不小于 0 的时间（可用 ms / s / m / bt）");
+                    error = AtLine(call.line, L"createClock 的 start 要是不小于 0 的时间（可用 ms / s / m / bt）");
                     return false;
                 }
             } else if (name == L"duration" || name == L"life" || name == L"length") {
                 if (!TimeValue(value, life) || life <= 0.0) {
-                    error = AtLine(call.line, L"addClock 的 duration 要是大于 0 的时间（可用 ms / s / m / bt）");
+                    error = AtLine(call.line, L"createClock 的 duration 要是大于 0 的时间（可用 ms / s / m / bt）");
                     return false;
                 }
             } else if (name == L"bpm" || name == L"speed") {
                 if (!ParseNumber(value, bpm) || bpm <= 0.0 || bpm > 1000.0) {
-                    error = AtLine(call.line, L"addClock 的 bpm 要在 0 到 1000 之间");
+                    error = AtLine(call.line, L"createClock 的 bpm 要在 0 到 1000 之间");
                     return false;
                 }
                 hasBpm = true;
             } else if (name == L"priority" || name == L"prio" || name == L"p") {
                 if (!ParseNumber(value, priority) || priority < -100000.0 ||
                     priority > 100000.0) {
-                    error = AtLine(call.line, L"addClock 的 priority 要是 -100000 到 100000 之间的数字");
+                    error = AtLine(call.line, L"createClock 的 priority 要是 -100000 到 100000 之间的数字");
                     return false;
                 }
             } else {
                 error = AtLine(call.line,
-                               L"addClock 不认识参数 “" + name +
+                               L"createClock 不认识参数 “" + name +
                                    L"”（可用 number / start / duration / bpm / priority）");
                 return false;
             }
         }
 
         if (!hasNumber) {
-            error = AtLine(call.line, L"addClock 必须给出 number: N");
+            error = AtLine(call.line, L"createClock 必须给出 number: N");
             return false;
         }
         if (number == 0) {
-            error = AtLine(call.line, L"0 号是主计时器，不能再被 addClock 定义");
+            error = AtLine(call.line, L"0 号是主计时器，不能再被 createClock 定义");
             return false;
         }
         if (number < 1 || number > 64) {
-            error = AtLine(call.line, L"addClock 的 number 要在 1 到 64 之间");
+            error = AtLine(call.line, L"createClock 的 number 要在 1 到 64 之间");
             return false;
         }
         for (const Clock& c : chart.clocks) {
             if (c.number == number) {
-                error = AtLine(call.line, L"clock=" + std::to_wstring(number) + L" 已经用 addClock 定义过了");
+                error = AtLine(call.line, L"clock=" + std::to_wstring(number) + L" 已经用 createClock 定义过了");
                 return false;
             }
         }
@@ -4536,22 +4536,22 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     std::vector<Tangent> tangents;
     for (const Call& call : calls) {
         const std::wstring fn = Lower(call.name);
-                if (fn == L"addwindow" || fn == L"add_window" || fn == L"window") {
+                if (fn == L"createwindow" || fn == L"create_window" || fn == L"window") {
             continue;   // declarations were collected above
         }
         if (fn == L"bindwindow" || fn == L"bind_window") {
             continue;   // bindings were collected above, they carry no timeline
         }
-        if (fn == L"addobject" || fn == L"add_object" || fn == L"object") {
+        if (fn == L"createobject" || fn == L"create_object" || fn == L"object") {
             continue;   // objects were collected above, they carry no timeline yet
         }
-        if (fn == L"addshape" || fn == L"add_shape" || fn == L"shape") {
+        if (fn == L"createshape" || fn == L"create_shape" || fn == L"shape") {
             continue;   // shapes were collected above, they carry no timeline
         }
         if (call.reference >= 0 &&
-            (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
-             fn == L"adjustclock" || fn == L"adjust" || fn == L"addwindow" ||
-             fn == L"add_window" || fn == L"bindwindow" || fn == L"bind_window")) {
+            (fn == L"createclock" || fn == L"create_clock" || fn == L"tangent" ||
+             fn == L"adjustclock" || fn == L"adjust" || fn == L"createwindow" ||
+             fn == L"create_window" || fn == L"bindwindow" || fn == L"bind_window")) {
             error = AtLine(call.line, L"<reference=N> 只能给排动作的语句用（movePosition / "
                                       L"controlSize / controlState / animateParameter）");
             return false;
@@ -4561,13 +4561,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (!call.windows.empty() &&
-            (fn == L"addclock" || fn == L"add_clock" || fn == L"add" || fn == L"tangent" ||
+            (fn == L"createclock" || fn == L"create_clock" || fn == L"tangent" ||
              fn == L"adjustclock" || fn == L"adjust")) {
             error = AtLine(call.line, L"<window=(…)> 只能给排动作的语句用（movePosition / "
                                       L"controlSize / controlState），声明类语句不能用");
             return false;
         }
-        if (fn == L"addclock" || fn == L"add_clock" || fn == L"add") {
+        if (fn == L"createclock" || fn == L"create_clock") {
             if (call.group != 0) {
                 error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
                 return false;
@@ -4640,13 +4640,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         Clock* clock = nullptr;
         if (!FindClock(chart, call.clockNumber, &clock)) {
             error = AtLine(call.line, L"<clock=" + std::to_wstring(call.clockNumber) +
-                                          L"> 指向的计时器还没用 addClock 定义");
+                                          L"> 指向的计时器还没用 createClock 定义");
             return false;
         }
         if (call.reference >= 0 && call.reference != kScreenRef) {
             if (call.reference != 0 && chart.WindowAt(call.reference) == nullptr) {
                 error = AtLine(call.line, L"<reference=" + std::to_wstring(call.reference) +
-                                              L"> 的窗口还没有用 addWindow 声明");
+                                              L"> 的窗口还没有用 createWindow 声明");
                 return false;
             }
             for (const int w : call.windows) {
@@ -4676,7 +4676,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     if (cs.index != 0 && chart.WindowAt(cs.index) == nullptr) {
                         error = AtLine(call.line, L"<transform> 里的 " +
                                                       std::to_wstring(cs.index) +
-                                                      L" 号窗口还没有用 addWindow 声明");
+                                                      L" 号窗口还没有用 createWindow 声明");
                         return false;
                     }
                     for (const int target : call.windows) {
@@ -4691,7 +4691,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     if (chart.FindObject(cs.index) == nullptr) {
                         error = AtLine(call.line, L"<transform> 里的对象 " +
                                                       std::to_wstring(cs.index) +
-                                                  L" 还没有用 addObject 声明");
+                                                  L" 还没有用 createObject 声明");
                         return false;
                     }
                 }
@@ -4704,7 +4704,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (chart.WindowAt(index) == nullptr) {
                 error = AtLine(call.line, L"<window=(…)> 里的 " + std::to_wstring(index) +
-                                              L" 号窗口还没有用 addWindow 声明");
+                                              L" 号窗口还没有用 createWindow 声明");
                 return false;
             }
         }
@@ -5129,7 +5129,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (obj == nullptr) {
                     error = AtLine(call.line, L"animateParameter 指向的对象 " +
                                                   std::to_wstring(objectShape) +
-                                                  L" 还没有用 addObject 声明");
+                                                  L" 还没有用 createObject 声明");
                     return false;
                 }
                 NumberLiteral fromLit;
@@ -5368,7 +5368,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (!FindClock(chart, clockTarget, &target)) {
                     error = AtLine(call.line, L"animateParameter 指向的计时器 " +
                                                   std::to_wstring(clockTarget) +
-                                                  L" 还没用 addClock 定义");
+                                                  L" 还没用 createClock 定义");
                     return false;
                 }
                 ParamSegment seg{};
@@ -5406,12 +5406,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (shape == nullptr) {
                     error = AtLine(call.line, L"animateParameter 指向的对象 " +
                                                   std::to_wstring(objectShape) +
-                                                  L" 还没有用 addObject 声明");
+                                                  L" 还没有用 createObject 声明");
                     return false;
                 }
                 if ((call.hasTransform || call.reference >= 0) && !shape->freeSpace) {
                     error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
-                                                  L" 用的是显示窗口的客户区坐标；先在 addObject 里 "
+                                                  L" 用的是显示窗口的客户区坐标；先在 createObject 里 "
                                                   L"用 <reference> 或 <transform> 选好坐标系");
                     return false;
                 }
@@ -5421,14 +5421,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             chart.WindowAt(cs.index) == nullptr) {
                             error = AtLine(call.line, L"<transform> 里的窗口 " +
                                                           std::to_wstring(cs.index) +
-                                                          L" 还没有用 addWindow 声明");
+                                                          L" 还没有用 createWindow 声明");
                             return false;
                         }
                         if (cs.kind == CoordKind::Object &&
                             chart.FindObject(cs.index) == nullptr) {
                             error = AtLine(call.line, L"<transform> 里的对象 " +
                                                           std::to_wstring(cs.index) +
-                                                  L" 还没有用 addObject 声明");
+                                                  L" 还没有用 createObject 声明");
                             return false;
                         }
                     }
@@ -5559,12 +5559,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     continue;
                 }
                 if (index == 0) {
-                    error = AtLine(call.line, L"0 号窗口（主窗口）还没用 addWindow 声明初始状态，"
-                                                  L"例如 addWindow(index: 0, x: 0.2, y: 0.2, "
+                    error = AtLine(call.line, L"0 号窗口（主窗口）还没用 createWindow 声明初始状态，"
+                                                  L"例如 createWindow(index: 0, x: 0.2, y: 0.2, "
                                                   L"width: 0.4, height: 0.3, layer: 0)");
                 } else {
                     error = AtLine(call.line, L"animateParameter 的 " + std::to_wstring(index) +
-                                                  L" 号窗口还没有用 addWindow 声明");
+                                                  L" 号窗口还没有用 createWindow 声明");
                 }
                 return false;
             }
@@ -5751,7 +5751,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (!obj) {
                 error = AtLine(call.line, L"showObject 指向的对象 " +
                                               std::to_wstring(objectIndex) +
-                                              L" 还没有用 addObject 声明");
+                                              L" 还没有用 createObject 声明");
                 return false;
             }
 
@@ -5775,7 +5775,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 if (chart.WindowAt(index) == nullptr) {
                     error = AtLine(call.line, L"showObject 的 " + std::to_wstring(index) +
-                                                  L" 号窗口还没有用 addWindow 声明");
+                                                  L" 号窗口还没有用 createWindow 声明");
                     return false;
                 }
             }
@@ -6148,7 +6148,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             Clock* target = nullptr;
             if (!FindClock(chart, number, &target)) {
                 error = AtLine(call.line, L"adjustClock 找不到 clock=" + std::to_wstring(number) +
-                                              L"，先用 addClock 定义它");
+                                              L"，先用 createClock 定义它");
                 return false;
             }
 
@@ -6170,17 +6170,33 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
             target->params.push_back(seg);
-        } else if (fn == L"addcolor" || fn == L"add_color" || fn == L"color") {
+        } else if (fn == L"createcolor" || fn == L"create_color" || fn == L"color") {
             // Declarations were parsed in their own pass; nothing timed here.
             continue;
         } else {
+            // The generator functions lost their old `addXxx` spelling.
+            static const struct { const wchar_t* was; const wchar_t* now; } kRenamed[] = {
+                { L"addcolor", L"createColor" },   { L"add_color", L"createColor" },
+                { L"addobject", L"createObject" }, { L"add_object", L"createObject" },
+                { L"addshape", L"createShape" },   { L"add_shape", L"createShape" },
+                { L"addwindow", L"createWindow" }, { L"add_window", L"createWindow" },
+                { L"addclock", L"createClock" },   { L"add_clock", L"createClock" },
+                { L"add", L"createClock" },
+            };
+            for (const auto& renamed : kRenamed) {
+                if (fn == renamed.was) {
+                    error = AtLine(call.line, L"“" + call.name + L"” 改名了，现在写 " +
+                                                  renamed.now);
+                    return false;
+                }
+            }
             error = AtLine(call.line, L"不认识的函数 “" + call.name + L"”");
             return false;
         }
     }
 
     if (chart.Empty() && pairs.empty()) {
-        error = L"谱面里没有任何 movePosition / controlSize / animateParameter / addObject";
+        error = L"谱面里没有任何 movePosition / controlSize / animateParameter / createObject";
         return false;
     }
     for (const Tangent& t : tangents) {

@@ -2119,3 +2119,29 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 【还没做的】
 - addObject 的 template 参数还不能写成模块对象（template: core::card）。
 - 模块的 addWindow 对象仍未接；窗口没有 template / 引用机制。
+
+================================================================================
+十一、生成函数改名：add* -> create*（2026-12-05 凌晨）
+================================================================================
+
+1) 新名字（功能一个没变，只换了名）
+   createColor   createObject   createShape   createWindow   createClock
+   语句名与生成函数名一致：谱面里 createObject(...) 是声明，库里
+   #define card=createObject(...) 是模块对象。下划线变体也还在：
+   create_color / create_object / create_shape / create_window / create_clock。
+   旧的 add* 全部移除，也不再接受单独的 add（原 addClock 的简写）。
+
+2) 迁移方式
+   - 源码、库、谱面、SYNTAX.md、charts\README.md 里的 add* 已全量替换。
+   - 报错带提示：谱面写 addColor 会报 “addColor” 改名了，现在写 createColor；
+     库文件里 #define x=addColor(...) 会报“生成函数改名了：…不再是 add 开头”。
+   - archive\ 里的旧谱面没有动，它们本来就已不在 --check 范围内。
+
+3) 验证
+   - build.bat /W4 /WX 通过，--selftest 0 failure。
+   - 三份谱面 --check 全过；object-grouped / modules 的 --diff 仍 0.00 px。
+   - 截图 E:\DoubaoScratch\shots\rename-0.png（1728x907）与改名前一致。
+
+【还没做的】
+- SYNTAX.pdf 没有跟着重生成（仓库里没有生成脚本），它现在还是 add* 版本的旧文档，
+  SYNTAX.md 已经更新，需要时用原来的排版流程重导一次。

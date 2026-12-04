@@ -267,7 +267,7 @@ std::wstring Qualify(Ctx& c, const std::wstring& line, const std::wstring& homeM
 // ---- directives -----------------------------------------------------------
 
 // Unbalanced parentheses mean a definition continues on the next line, exactly
-// like the multi-line `addObject(…)` calls a chart is allowed to write.
+// like the multi-line `createObject(…)` calls a chart is allowed to write.
 int ParenDepth(const std::wstring& s) {
     int depth = 0;
     bool inQuote = false;
@@ -528,11 +528,24 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
                 std::wstring callArgs;
                 if (!ParseDefine(spec, name, generator, callArgs)) {
                     error = Err(origin, L"#define 要写成 #define 名字=生成函数(参数…)，"
-                                        L"例如 #define purple=addColor(type: pure, rgb: \"#A78BFA\")");
+                                        L"例如 #define purple=createColor(type: pure, rgb: \"#A78BFA\")");
                     return false;
                 }
                 ObjectDef def;
                 def.name = name;
+                // The generators are `createColor` / `createObject` / `createShape` /
+                // `createWindow` / `createClock`; the old `addXxx` spelling is gone.
+                const std::wstring gen = Lower(generator);
+                if (gen.rfind(L"add", 0) == 0 &&
+                    (gen == L"add" || gen == L"addcolor" || gen == L"add_color" ||
+                     gen == L"addobject" || gen == L"add_object" || gen == L"addshape" ||
+                     gen == L"add_shape" || gen == L"addwindow" || gen == L"add_window" ||
+                     gen == L"addclock" || gen == L"add_clock")) {
+                    error = Err(origin, L"生成函数改名了：#define 里写 createColor / "
+                                         L"createObject / createShape / createWindow / "
+                                         L"createClock，不再是 add 开头");
+                    return false;
+                }
                 def.module = moduleName;
                 def.fullName = moduleName.empty() ? name : moduleName + L"::" + name;
                 def.generator = generator;

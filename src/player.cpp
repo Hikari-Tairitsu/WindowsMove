@@ -488,7 +488,7 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
         st.index = t.index;
 
         if (t.selfHosted) {
-            // Player-made window: the chart's addWindow rect is the first frame,
+            // Player-made window: the chart's createWindow rect is the first frame,
             // so spawn it already at that spot.
             platform::Rect want{};
             if (!InitialRect(t.index, want)) {
