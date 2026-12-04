@@ -362,6 +362,26 @@ bool SamePaint(const ColorPaint& p, const ColorPaint& q) {
     return true;
 }
 
+bool SamePath(const std::vector<platform::PathOp>& a,
+              const std::vector<platform::PathOp>& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        const platform::PathOp& p = a[i];
+        const platform::PathOp& q = b[i];
+        if (p.cmd != q.cmd) {
+            return false;
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (p.p[k].x != q.p[k].x || p.p[k].y != q.p[k].y) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObject>& b) {
     if (a.size() != b.size()) {
         return false;
@@ -373,6 +393,7 @@ bool SameObjects(const std::vector<DrawnObject>& a, const std::vector<DrawnObjec
         if (p.index != q.index || p.xPercent != q.xPercent || p.yPercent != q.yPercent ||
             p.wPercent != q.wPercent || p.hPercent != q.hPercent || p.space != q.space ||
             p.text != q.text || p.shapeKind != q.shapeKind ||
+            !SamePath(p.shapePath, q.shapePath) ||
             p.shapeRadiusPercent != q.shapeRadiusPercent ||
             p.shapeRadiusSet != q.shapeRadiusSet ||
             p.hasShapeWidth != q.hasShapeWidth || p.hasShapeHeight != q.hasShapeHeight ||
