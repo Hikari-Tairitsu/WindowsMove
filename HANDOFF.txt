@@ -2216,3 +2216,49 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 - SYNTAX.pdf 仍是旧版（仓库无生成脚本），SYNTAX.md 已是最新。
 - 模块的 createWindow / createObject 实例化、createObject 的 template 写模块
   对象、内置模板下沉到库、build.bat 里的 <windows.h> 检查，都还没动。
+
+================================================================================
+十四、GitHub 镜像仓（主仓仍是 Codeberg）
+================================================================================
+
+【两个仓的关系】
+- 主仓：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，remote origin =
+  git@codeberg.org:Hikaritsu/WindowsMove.git（SSH）。提交、写文档、改代码都在这边先做。
+- 镜像：D:\Sort - Disk D\Works\Projects\Mine\Github\WindowsMove，
+  remote origin = https://github.com/Hikari-Tairitsu/WindowsMove.git（HTTPS）。
+- 两边现在是同一条历史（GitHub 的 main 跟着 Codeberg 走，哈希随时可查），所以镜像就是普通快进推送，
+  不需要再合并、也不需要再 force。
+
+【这次怎么做的】
+- GitHub 侧原来只有一个 Initial commit 3318bcc，里面就两行英文 README
+  （"This small tool can animate windows."）。两仓历史无关，所以快进推不了。
+- 没有走 merge（会把占位提交塞进 Codeberg 的历史），而是：
+  1) 先把那句英文简介存档到 WindowsMove-archive\github-skeleton-README.md；
+  2) 在主仓加 remote github；
+  3) git push --force-with-lease=main:3318bcc... github main，用主仓历史整体替换。
+  现在 GitHub 上 3318bcc 已经不在任何分支上，等价于丢弃。
+- 以 3318bcc 作为 lease 值而不是裸 --force，是为了万一远端被人改过就拒绝执行。
+
+【以后推的姿势】
+- 先 origin（Codeberg）再 github，顺序别反，Codeberg 永远是最新的那个：
+      git push origin main
+      git push github main
+- 只推一边会不一致；两边 HEAD 不一致时用 git ls-remote origin main 和
+  git ls-remote github 对比哈希，别凭感觉。
+
+【凭据（踩过）】
+- 没装 gh；GitHub 的 SSH 22 端口在这台机器上被拒（Connection refused），
+  ssh.github.com:443 能连上但没在 GitHub 上登记公钥（Permission denied）。
+  所以镜像仓走的是 HTTPS + Git Credential Manager 2.7.3，凭据已经在系统里。
+- 不要在命令里把 GCM_CREDENTIAL_STORE 设成空字符串，GCM 会直接报
+  "No credential store has been selected" 然后失败；不设就用默认的 wincredman。
+- 自动化调用时带 GIT_TERMINAL_PROMPT=0，避免它去等一个不存在的 tty。
+
+【Github\WindowsMove 那个目录的地位】
+- 它现在是一个普通的 origin/main 检出，内容与主仓一致，别在里面写代码。
+- 它落后了就这样对齐：git fetch origin && git reset --hard origin/main。
+
+【还没做的】
+- 没有 CI / Release：GitHub 上没有 Actions，也没有挂 release 产物；
+  appVersion\demo1 的 exe 是跟着仓库走的（.gitignore 里开了例外）。
+- README 是同一份中文文档，没有为英文读者单独写一份。
