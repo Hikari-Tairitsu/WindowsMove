@@ -2107,6 +2107,36 @@ int RunSelfTest() {
                 printf("[OK] preproc alias: c::purple -> core::purple\n");
             }
             (void)qualified;
+
+            // A module object lands in the chart's own numbering, once.
+            wmove::Chart borrowed;
+            const std::wstring colorSource =
+                L"#include \"" + libPath + L"\"\n"
+                L"using namespace core;\n"
+                L"Units:ms\n"
+                L"Duration:1000\n"
+                L"addColor(index: 0, type: pure, rgb: \"#000000\")\n"
+                L"addObject(index: 1, size: (width: 1, height: 1), position: (x: 0, y: 0),"
+                L" fill: (type: color, color: purple), shape: (type: rect))\n"
+                L"addObject(index: 2, size: (width: 1, height: 1), position: (x: 0, y: 0),"
+                L" fill: (type: color, color: core::purple), shape: (type: rect))\n";
+            if (!wmove::ParseChartSource(colorSource, L"inline.wmc", borrowed, error)) {
+                printf("[FAIL] module colour: ");
+                WriteStdout(error);
+                printf("\n");
+                ++failures;
+            } else if (borrowed.colors.size() != 2) {
+                printf("[FAIL] module colour: expected 2 colours, got %zu\n",
+                       borrowed.colors.size());
+                ++failures;
+            } else if (borrowed.objects[0].colorIndex != 1 ||
+                       borrowed.objects[1].colorIndex != 1) {
+                printf("[FAIL] module colour: both mentions should use slot 1 (%d / %d)\n",
+                       borrowed.objects[0].colorIndex, borrowed.objects[1].colorIndex);
+                ++failures;
+            } else {
+                printf("[OK] module colour: core::purple borrowed as slot 1, used twice\n");
+            }
         }
         wmove::platform::RemoveFile(libPath);
     }

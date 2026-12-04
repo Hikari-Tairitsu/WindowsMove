@@ -2049,3 +2049,33 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
   真实 chart 索引。这是"以 OOP 重写对象层"的第一件事：模块对象 → 谱面内分配的编号。
 - 内置模板（rect / round / rounded）还没下沉到 lib\core.wmc；等对象层定了类边界再搬。
 - build.bat 里"除 platform\win32 外禁止 <windows.h>"的自动校验还没加。
+
+================================================================================
+九、模块对象落地到谱面编号（2026-12-04 晚，紧接着第八节）
+================================================================================
+
+1) 现在能用什么
+   - 谱面里写 color: purple（using 之后）或 color: core::purple，编译器第一次遇到就
+     把库里那条 addColor 实例化：分配一个谱面内的编号（= 现有 colors 最大值 + 1），
+     用注入 index 的方式跑一遍原有 addColor 参数解析，然后塞进 chart.colors。
+   - 同一张谱面里再提到同一个对象，直接复用第一次的编号（Chart::moduleSlots）。
+   - fill.color / fill 扁平 color / border.color / text.color 四处都走同一条解析
+     （ResolveColorRef），数字仍然优先，行为不变。
+   - 生成函数不匹配会明确报错：“core::card” 是 addObject 生成的对象，不能当颜色用。
+
+2) 实现位置
+   - chart.h：Chart 新增 moduleSlots（"core::purple" -> 颜色编号）。
+   - chart.cpp：g_modules 指向 preproc::Result（ParseChartSource / LoadChartFile 进出时置空），
+     ResolveColorRef 在 ParseGroupedColorArgs 之后定义、在 ParseGroupedObject 之前前置声明。
+   - 这是"对象层"的第一块：模块只定义对象，编号归谱面。
+
+3) 验证
+   - --selftest 新增一条：core::purple 借用成 slot 1，两次提到只用一份颜色（colors=2）。
+   - charts\demo\modules.wmc 现在真的用上库里的颜色：--check 通过（colors 3），
+     --play 截图 E:\DoubaoScratch\shots\modules-0.png（1536x864）可见紫色卡片 + sunset 渐变。
+   - 老谱面 --diff 仍 0.00 px / 0.0000。
+
+【还没做的】
+- addWindow / addObject 生成的模块对象还没接（只有颜色接上了）。窗口和对象要处理
+  互相引用（对象挂在 window 上、对象之间引用颜色），等对象层重写时一起做。
+- 模块对象目前只能"被引用时"实例化，还没有"把库里的对象全量导入"的写法。

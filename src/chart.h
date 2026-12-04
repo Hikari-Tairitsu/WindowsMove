@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -533,6 +534,12 @@ struct Chart {
     std::vector<ChartShape> shapes;     // reserved, always empty (no addShape)
     std::vector<ChartObject> objects;   // addObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
+
+    // Objects borrowed from a module (#define in an included library) get a
+    // chart-local number the first time the chart mentions them, which is where
+    // they land in `colors` / `windows` / `objects`. The chart owns the numbers;
+    // the module only owns the definition.
+    std::map<std::wstring, int> moduleSlots;   // "core::purple" -> colour index
 
     bool   Empty() const;
     size_t MoveCount() const;

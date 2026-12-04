@@ -1878,6 +1878,18 @@ bool ParseColorStops(const std::wstring& raw, std::vector<ColorStop>& stops,
     return true;
 }
 
+// Objects declared by an included module (the #define lines of lib/*.wmc).
+// Parsing is single-threaded, so one pointer per run is enough; the wrappers
+// around ParseChartText set it and clear it.
+const preproc::Result* g_modules = nullptr;
+
+// Reads a colour reference: either a plain number (the chart's own `color[0]`),
+// or an object borrowed from a module (`core::purple`, or bare `purple` after
+// `using`). A module object is materialised on first mention, which is how one
+// definition can serve many charts without ever learning a number.
+bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& out,
+                     std::wstring& error);
+
 bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                         double vw, double vh, ChartObject& obj,
                         std::wstring& error) {
@@ -2185,9 +2197,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 }
                 hasFillType = true;
             } else if (k == L"color" || k == L"colour") {
-                if (!ParseInteger(kv.second, obj.colorIndex) || obj.colorIndex < 0 ||
-                    obj.colorIndex > 65535) {
-                    error = AtLine(call.line, L"fill.color 要是 addColor 的编号");
+                if (!ResolveColorRef(chart, kv.second, call.line, obj.colorIndex, error)) {
                     return false;
                 }
                 hasFillColor = true;
@@ -2236,9 +2246,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 }
                 hasBorderLine = true;
             } else if (k == L"color" || k == L"colour") {
-                if (!ParseInteger(kv.second, obj.borderColorIndex) ||
-                    obj.borderColorIndex < 0 || obj.borderColorIndex > 65535) {
-                    error = AtLine(call.line, L"border.color 要是 addColor 的编号");
+                if (!ResolveColorRef(chart, kv.second, call.line, obj.borderColorIndex, error)) {
                     return false;
                 }
                 hasBorderColor = true;
@@ -2332,9 +2340,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                     }
                 }
             } else if (k == L"color" || k == L"colour" || k == L"textcolor") {
-                if (!ParseInteger(kv.second, obj.textColorIndex) ||
-                    obj.textColorIndex < 0 || obj.textColorIndex > 65535) {
-                    error = AtLine(call.line, L"text.color 要是 addColor 的编号");
+                if (!ResolveColorRef(chart, kv.second, call.line, obj.textColorIndex, error)) {
                     return false;
                 }
                 hasTextColor = true;
@@ -2493,9 +2499,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             hasTextContent = true;
         }
         if (const std::wstring* colv = FindTop(L"color")) {
-            if (!ParseInteger(*colv, obj.colorIndex) || obj.colorIndex < 0 ||
-                obj.colorIndex > 65535) {
-                error = AtLine(call.line, L"color 要是 addColor 的编号");
+            if (!ResolveColorRef(chart, *colv, call.line, obj.colorIndex, error)) {
                 return false;
             }
             hasFillColor = true;
@@ -2927,6 +2931,79 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
             color.controlY = 0.5;
         }
     }
+    return true;
+}
+
+// A colour reference is either the chart's own number or a module object. The
+// first mention of `core::purple` in a chart allocates a number, parses the
+// module's addColor arguments with that number injected, and remembers the slot
+// so a second mention reuses it.
+bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& out,
+                     std::wstring& error) {
+    std::wstring value = text;
+    Trim(value);
+
+    double number = 0.0;
+    if (ParseNumber(value, number)) {
+        if (number < 0.0 || number > 65535.0 || number != static_cast<double>(
+                                                          static_cast<int>(number))) {
+            error = AtLine(line, L"颜色编号要是 0 到 65535 的整数");
+            return false;
+        }
+        out = static_cast<int>(number);
+        return true;
+    }
+
+    const preproc::ObjectDef* def = nullptr;
+    if (g_modules != nullptr) {
+        for (const preproc::ObjectDef& candidate : g_modules->objects) {
+            if (candidate.fullName == value) {
+                def = &candidate;
+                break;
+            }
+        }
+    }
+    if (def == nullptr) {
+        error = AtLine(line, L"颜色要么写编号，要么写模块里的颜色对象（模块::名字）；"
+                             L"找不到 “" + value + L"”");
+        return false;
+    }
+
+    const auto known = chart.moduleSlots.find(def->fullName);
+    if (known != chart.moduleSlots.end()) {
+        out = known->second;
+        return true;
+    }
+    if (Lower(def->generator) != L"addcolor" && Lower(def->generator) != L"color") {
+        error = AtLine(line, L"“" + def->fullName + L"” 是 " + def->generator +
+                             L" 生成的对象，不能当颜色用");
+        return false;
+    }
+
+    int next = 0;
+    for (const ChartColor& existing : chart.colors) {
+        if (existing.index >= next) {
+            next = existing.index + 1;
+        }
+    }
+
+    Call call;
+    call.line = def->line;
+    call.name = L"addColor";
+    call.args = def->args.empty() ? (L"index: " + std::to_wstring(next))
+                                  : (def->args + L", index: " + std::to_wstring(next));
+
+    ChartColor color;
+    bool hasIndex = false;
+    std::wstring why;
+    if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
+        error = AtLine(line, L"模块对象 “" + def->fullName + L"” 有问题：" + why);
+        return false;
+    }
+    color.index = next;
+    chart.colors.push_back(color);
+    chart.moduleSlots[def->fullName] = next;
+    out = next;
     return true;
 }
 
@@ -6152,7 +6229,9 @@ bool ParseChartSource(const std::wstring& text, const std::wstring& path,
         return false;
     }
     g_lineOrigins = &source.origins;
+    g_modules = &source;
     const bool ok = ParseChartText(source.text, chart, error);
+    g_modules = nullptr;
     g_lineOrigins = nullptr;
     return ok;
 }
@@ -6168,7 +6247,9 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
     }
 
     g_lineOrigins = &source.origins;
+    g_modules = &source;
     const bool parsed = ParseChartText(source.text, chart, error);
+    g_modules = nullptr;
     g_lineOrigins = nullptr;
     if (!parsed) {
         WriteErrorFile(path, error);

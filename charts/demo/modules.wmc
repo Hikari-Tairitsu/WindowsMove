@@ -18,7 +18,8 @@ addWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)
 bindWindow(index: 0, target: self)
 
 # 谱面自己的编号和库里的对象是两套东西：
-# 这里声明本地颜色 0，库里的 core::sunset 要在用到时由编译器分配编号。
+# 这里声明本地颜色 0；库里的 core::purple 没有编号，用到它的这一行
+# 才由编译器分配一个（这里是 1），同一张谱面里再提一次还是同一个。
 addColor(index: 0, type: pure, rgb: "#0B1020", transparent: 0)
 
 addObject(index: 0,
@@ -26,3 +27,18 @@ addObject(index: 0,
           position: (x: 0, y: 0, layer: -10),
           fill: (type: color, color: 0),
           shape: (type: rect), space: view, window: 0)
+
+# using namespace core 之后可以直接写 purple
+addObject(index: 1,
+          size: (width: 0.3, height: 0.2),
+          position: (x: 0.05, y: 0.08, layer: -4),
+          fill: (type: color, color: purple),
+          text: (content: "库里的颜色", align: center, color: 0),
+          shape: (type: rounded, radius: 0.08), space: view, window: 0)
+
+# 也可以写全名；同一对象不会重复分配编号
+addObject(index: 2,
+          size: (width: 0.3, height: 0.2),
+          position: (x: 0.4, y: 0.08, layer: -4),
+          fill: (type: color, color: core::sunset),
+          shape: (type: rounded, radius: 0.08), space: view, window: 0)
