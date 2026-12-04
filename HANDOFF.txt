@@ -2262,3 +2262,70 @@ file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
 - 没有 CI / Release：GitHub 上没有 Actions，也没有挂 release 产物；
   appVersion\demo1 的 exe 是跟着仓库走的（.gitignore 里开了例外）。
 - README 是同一份中文文档，没有为英文读者单独写一份。
+
+================================================================================
+十五、两种播放模式：program / table（第 804d80b）
+================================================================================
+
+【一句话】
+播放器不再分「文本路径 / 表路径」两套代码，而是持有一个 FrameSource；模式就是
+这个接口的两个实现，差别只在「数字从哪来」。
+
+【接口】
+src\framesource.h  (新)
+  FrameSource        纯虚：ModeName / DurationMs / Looping / AudioOffsetMs /
+                     LayerOf / InitialRect / HasObjects / Sample / ObjectsAt，
+                     外加一个非虚的 Stack()（层级排序，两模式共用）。
+  ChartSource        program 模式：持有 const Chart*，每帧现算。
+  TableSource        table 模式：持有 const CompiledChart*，查表 + 插值。
+  ObjectStyle        对象的静态一半（文字、填充/边框/字体样式、编号、层级）。
+  ObjectFrame        对象的每帧一半（几何 + 可动画的样式值 + 轮廓指针）。
+  PaintLookup        颜色编号 -> ColorPaint（alpha 已乘 transparent）。
+  AssembleDrawnObject(style, frame, paint)  唯一一处「声明 -> 可绘制对象」。
+  SortDrawn()        层级升序 + 同层按编号，两模式共用。
+
+src\framesource.cpp (新)  AssembleDrawnObject / SortDrawn / FrameSource::Stack /
+                          两个 source 的 Sample、ObjectsAt、InitialRect、LayerOf。
+
+【改到的地方】
+- player.h / player.cpp：chart_ + compiled_ 两个指针换成
+  std::unique_ptr<FrameSource> source_；compiledStore_ 保留（表模式要自己存一份）。
+  Start(const Chart*) 建 ChartSource，Start(const CompiledChart&) 建 TableSource。
+  ApplyZOrder 直接 source_->Stack()，StackOrder(const Chart&) 现在是一行委托。
+- chart.cpp 的 ObjectsForWindow：抽出 30 行样式搬运，几何/轮廓/着色交给
+  AssembleDrawnObject；保留自己的可见性判断与 SampleObject 求值。
+- compiled.cpp 的 ObjectsForWindow：同一套，改为先做采样插值再调同一个装配函数。
+  这份 130 行的重复代码现在是「采样 40 行 + 装配调用 1 行」。
+- ui_win32.cpp：载入 .wmc 不再预编译，g_compiledActive = false，播放走 program。
+  状态栏多一句「播放走 program 模式（每帧求值，改文本重载即生效）」。
+- cli.cpp 的 --diff：改为构造 ChartSource / TableSource 对撞，打印
+  modes 行与 table 行（时长、循环是否一致），不一致直接返回 2。
+- selftest.cpp：新增一条 modes：逐 13 ms 扫全程，比位置、比每个对象的
+  x/y/w/h/编号/文字/fillPaint.a、比轮廓 op 数，还比 Stack({1,0}) 的顺序。
+
+【验证】
+- build.bat /W4 /WX 干净（新文件已进 build.bat 源文件列表）。
+- --selftest：0 failure，新条目输出
+  [OK] modes: program and table agree (0.00 px, 0.0000 units, order 0,1)
+- charts\ 下 4 份 .wmc 全部 --check 通过。
+- --diff：shapes-any / modules 都是 position 0.00 px、size 0.00 px、
+  objects 0.0000，modes 行显示 duration 一致、loop off/off。
+- 截图 E:\DoubaoScratch\shots\progmode-0.png（1536x864）：program 模式下八个
+  任意形状与上一轮 table 模式的 anyshape-0.png 逐个一致。
+
+【行为变化（要记住）】
+- 面板载入 .wmc 后不再「先现编一份表再播」，而是每帧求值。改文本点「重载」
+  立刻生效，中间没有编译这一步。
+- .wmb 的行为没变，仍是 table 模式。
+- 代价：program 模式下每帧成本 = 对象数 × 窗口数的求值 + 每个对象一次可见性
+  扫描。现在的示例谱面（9 个对象）没有感觉，但 190 段那种重谱面还没量过；
+  要量就加一条 --bench 的对象版本，别靠肉眼。
+
+【下一步（和用户对过的顺序）】
+1. v12：CompiledShape 加 std::vector<ShapeKey> track（时间 + op 表 + 拓扑哈希），
+   编译期按固定步长烘焙生成函数的参数动画，相邻 key 去重；播放时拓扑一致就
+   逐点插值，不一致就阶跃。
+2. shapegen.h 的 Param 加 ParamKind{Continuous, Discrete}，让 --check 提前报
+   「points 是离散参数，动画会阶跃」，而不是等看到形状在跳。
+3. 三种播放档的第三档（解析播放 / 热重载）还没做。现在的「重载」按钮是它的
+   低配版；真要做得让 LiveSource 持有 Chart 指针并在文件变动时重建。
