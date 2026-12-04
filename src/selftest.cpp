@@ -1,9 +1,3 @@
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
-
-#include <windows.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -14,11 +8,21 @@
 #include "chart.h"
 #include "compiled.h"
 #include "player.h"
+#include "platform/file.h"
+#include "platform/probe.h"
 #include "platform/system.h"
 #include "platform/window.h"
 #include "selftest.h"
 
 using wmove::platform::WriteStdout;
+
+namespace {
+
+wmove::platform::Rect FrameOf(wmove::platform::WindowId id) {
+    return wmove::platform::Frame(id);
+}
+
+} // namespace
 int RunSelfTest() {
     int failures = 0;
     std::wstring error;
@@ -482,10 +486,10 @@ int RunSelfTest() {
                     printf("[OK] object style: color/shape tables, opacity & rotation compiled\n");
                 }
 
-                wchar_t tempDir[MAX_PATH] = L"";
+                const std::wstring tempDir = wmove::platform::TempDirectory();
                 bool roundtrip = false;
-                if (GetTempPathW(MAX_PATH, tempDir) > 0) {
-                    std::wstring path = std::wstring(tempDir) + L"wmove-object-style-selftest.wmb";
+                if (!tempDir.empty()) {
+                    std::wstring path = tempDir + L"wmove-object-style-selftest.wmb";
                     std::wstring fileErr;
                     if (wmove::SaveCompiled(cc, path, fileErr)) {
                         wmove::CompiledChart loaded;
@@ -500,7 +504,7 @@ int RunSelfTest() {
                                         std::fabs(loaded.objectTable[0].transparent) < 1e-9;
                         }
                     }
-                    DeleteFileW(path.c_str());
+                    wmove::platform::RemoveFile(path);
                 }
                 if (!roundtrip) {
                     printf("[FAIL] object style: v8 save/load roundtrip lost style fields\n");
@@ -615,9 +619,9 @@ int RunSelfTest() {
                               std::fabs(cc.objectTable[0].samples[0].degree) < 1e-9 &&
                               std::fabs(cc.objectTable[0].samples[0].shapeRadius - 0.05) < 1e-9 &&
                               cc.objectTable[1].hasShapeWidth;
-                wchar_t tempDir[MAX_PATH] = L"";
-                if (bakeOk && GetTempPathW(MAX_PATH, tempDir) > 0) {
-                    std::wstring file = std::wstring(tempDir) + L"wmove-path-selftest.wmb";
+                const std::wstring tempDir = wmove::platform::TempDirectory();
+                if (bakeOk && !tempDir.empty()) {
+                    std::wstring file = tempDir + L"wmove-path-selftest.wmb";
                     std::wstring fileErr;
                     wmove::CompiledChart loaded;
                     bakeOk = wmove::SaveCompiled(cc, file, fileErr) &&
@@ -627,7 +631,7 @@ int RunSelfTest() {
                              loaded.objectTable[0].samples[0].hasStyle &&
                              std::fabs(loaded.objectTable[0].samples[0].degree) < 1e-9 &&
                              loaded.objectTable[1].hasShapeWidth;
-                    DeleteFileW(file.c_str());
+                    wmove::platform::RemoveFile(file);
                 }
                 if (!bakeOk) {
                     printf("[FAIL] param path: v9 style samples did not roundtrip\n");
@@ -1666,28 +1670,16 @@ int RunSelfTest() {
     }
 
     // 8) Drive a real (hidden) window through the chart and check the end state.
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"WindowsMoveSelfTest";
-    if (!RegisterClassExW(&wc)) {
-        printf("[FAIL] RegisterClassExW: %lu\n", GetLastError());
+    const wmove::platform::WindowId probe =
+        wmove::platform::CreateProbeWindow(L"probe", {200, 150, 600, 450});
+    if (probe == wmove::platform::kNoWindow) {
+        printf("[FAIL] could not create the probe window\n");
         return 1;
     }
 
-    HWND probe = CreateWindowExW(0, wc.lpszClassName, L"probe", WS_OVERLAPPEDWINDOW,
-                                 200, 150, 400, 300, nullptr, nullptr, wc.hInstance, nullptr);
-    if (!probe) {
-        printf("[FAIL] CreateWindowExW: %lu\n", GetLastError());
-        UnregisterClassW(wc.lpszClassName, wc.hInstance);
-        return 1;
-    }
-
-    RECT r{};
-    GetWindowRect(probe, &r);
-    printf("     probe starts at (%ld,%ld) %ldx%ld\n", r.left, r.top, r.right - r.left,
-           r.bottom - r.top);
+    wmove::platform::Rect r = FrameOf(probe);
+    printf("     probe starts at (%d,%d) %dx%d\n", r.left, r.top, r.Width(),
+           r.Height());
 
     {
         const wchar_t* moveChart =
@@ -1702,15 +1694,15 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 4.0)) {
+        if (!player.Start(&c, {{0, probe}}, 4.0)) {
             printf("[FAIL] player did not start\n");
             ++failures;
         } else {
             while (player.Active()) {
                 player.Tick();
-                Sleep(3);
+                wmove::platform::SleepMs(3);
             }
-            GetWindowRect(probe, &r);
+            r = FrameOf(probe);
             const long cx = (r.left + r.right) / 2;
             const long cy = (r.top + r.bottom) / 2;
             const long w1 = r.right - r.left;
@@ -1738,18 +1730,18 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 8.0)) {
+        if (!player.Start(&c, {{0, probe}}, 8.0)) {
             printf("[FAIL] player did not start on the position-only chart\n");
             ++failures;
         } else {
-            GetWindowRect(probe, &r);
+            r = FrameOf(probe);
             const long w0 = r.right - r.left;
             const long h0 = r.bottom - r.top;
             while (player.Active()) {
                 player.Tick();
-                Sleep(3);
+                wmove::platform::SleepMs(3);
             }
-            GetWindowRect(probe, &r);
+            r = FrameOf(probe);
             const long w1 = r.right - r.left;
             const long h1 = r.bottom - r.top;
             if (w0 != w1 || h0 != h1) {
@@ -1773,26 +1765,25 @@ int RunSelfTest() {
             ++failures;
         }
         wmove::WindowPlayer player;
-        if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 8.0)) {
+        if (!player.Start(&c, {{0, probe}}, 8.0)) {
             printf("[FAIL] player did not start on the size-only chart\n");
             ++failures;
         } else {
-            RECT before{};
-            GetWindowRect(probe, &before);
+            const wmove::platform::Rect before = FrameOf(probe);
             while (player.Active()) {
                 player.Tick();
-                Sleep(3);
+                wmove::platform::SleepMs(3);
             }
-            GetWindowRect(probe, &r);
+            r = FrameOf(probe);
             if (r.left != before.left || r.top != before.top) {
-                printf("[FAIL] size-only chart moved the window: (%ld,%ld) -> (%ld,%ld)\n",
+                printf("[FAIL] size-only chart moved the window: (%d,%d) -> (%d,%d)\n",
                        before.left, before.top, r.left, r.top);
                 ++failures;
             } else if (r.right - r.left < 480 || r.right - r.left > 520) {
                 fail("size-only chart did not reach 500 px width");
             } else {
-                printf("[OK] size-only chart resized in place to %ldx%ld\n", r.right - r.left,
-                       r.bottom - r.top);
+                printf("[OK] size-only chart resized in place to %dx%d\n", r.Width(),
+                       r.Height());
             }
         }
     }
@@ -1811,13 +1802,13 @@ int RunSelfTest() {
             ++failures;
         } else {
             wmove::WindowPlayer player;
-            if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}}, 1.0)) {
+            if (!player.Start(&c, {{0, probe}}, 1.0)) {
                 printf("[FAIL] player did not start on the seek chart\n");
                 ++failures;
             } else {
                 player.Pause();
                 player.Seek(1500.0);
-                GetWindowRect(probe, &r);
+                r = FrameOf(probe);
                 const long cx = (r.left + r.right) / 2;
                 const double p1 = player.PositionMs();
                 if (!player.Paused() || std::fabs(p1 - 1500.0) > 3.0) {
@@ -1829,7 +1820,7 @@ int RunSelfTest() {
                     ++failures;
                 } else {
                     player.Resume();
-                    Sleep(120);
+                    wmove::platform::SleepMs(120);
                     player.Tick();
                     const double p2 = player.PositionMs();
                     if (p2 < 1500.0 || p2 > 1700.0) {
@@ -1878,11 +1869,9 @@ int RunSelfTest() {
                            a.center.y, b.center.x, b.center.y);
                     ok = false;
                 }
-                RECT vs{};
-                vs.right = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-                vs.bottom = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-                const int wantW = static_cast<int>(std::llround(vs.right * 0.5));
-                const int wantH = static_cast<int>(std::llround(vs.bottom * 0.5));
+                const wmove::platform::Rect vs = wmove::platform::VirtualScreenRect();
+                const int wantW = static_cast<int>(std::llround(vs.Width() * 0.5));
+                const int wantH = static_cast<int>(std::llround(vs.Height() * 0.5));
                 if (!b.hasSize || std::abs(b.size.cx - wantW) > 1 ||
                     std::abs(b.size.cy - wantH) > 1) {
                     printf("[FAIL] reference: t=%.0f size %d,%d want %d,%d\n", t, b.size.cx,
@@ -1963,19 +1952,15 @@ int RunSelfTest() {
     // Two real windows at once: one chart, two bindings, each window follows its
     // own track; an extra window in the chart that nobody is bound to is ignored.
     {
-        HWND probe2 = CreateWindowExW(0, wc.lpszClassName, L"probe2", WS_OVERLAPPEDWINDOW,
-                                      800, 500, 400, 300, nullptr, nullptr, wc.hInstance, nullptr);
-        HWND probe3 = CreateWindowExW(0, wc.lpszClassName, L"probe3", WS_OVERLAPPEDWINDOW,
-                                      1000, 600, 400, 300, nullptr, nullptr, wc.hInstance, nullptr);
-        if (!probe2 || !probe3) {
-            printf("[FAIL] extra probe window: %lu\n", GetLastError());
+        const wmove::platform::WindowId probe2 =
+            wmove::platform::CreateProbeWindow(L"probe2", {800, 500, 1200, 800});
+        const wmove::platform::WindowId probe3 =
+            wmove::platform::CreateProbeWindow(L"probe3", {1000, 600, 1400, 900});
+        if (probe2 == wmove::platform::kNoWindow || probe3 == wmove::platform::kNoWindow) {
+            printf("[FAIL] extra probe window\n");
             ++failures;
-            if (probe2) {
-                DestroyWindow(probe2);
-            }
-            if (probe3) {
-                DestroyWindow(probe3);
-            }
+            wmove::platform::DestroyProbeWindow(probe2);
+            wmove::platform::DestroyProbeWindow(probe3);
         } else {
             const wchar_t* twoChart =
                 L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
@@ -1998,11 +1983,10 @@ int RunSelfTest() {
                 printf("\n");
                 ++failures;
             } else {
-                RECT a0{}, b0{};
-                GetWindowRect(probe, &a0);
-                GetWindowRect(probe2, &b0);
+                const wmove::platform::Rect a0 = FrameOf(probe);
+                const wmove::platform::Rect b0 = FrameOf(probe2);
                 wmove::WindowPlayer player;
-                if (!player.Start(&c, {{0, wmove::platform::FromNativeHandle(probe)}, {1, wmove::platform::FromNativeHandle(probe2)}, {3, wmove::platform::FromNativeHandle(probe3)}}, 8.0)) {
+                if (!player.Start(&c, {{0, probe}, {1, probe2}, {3, probe3}}, 8.0)) {
                     printf("[FAIL] player did not start on the two-window chart\n");
                     ++failures;
                 } else if (player.BoundCount() != 3) {
@@ -2012,63 +1996,44 @@ int RunSelfTest() {
                 } else {
                     // Real z-order must read probe (layer 0) -> probe2 (layer 1)
                     // -> probe3 (layer 2) from bottom to top.
-                    int seen2 = -1;
-                    int seen3 = -1;
-                    int step = 0;
-                    for (HWND h = GetWindow(probe, GW_HWNDPREV); h;
-                         h = GetWindow(h, GW_HWNDPREV)) {
-                        ++step;
-                        if (h == probe2) {
-                            seen2 = step;
-                        }
-                        if (h == probe3) {
-                            seen3 = step;
-                        }
-                    }
-                    const bool above = seen2 > 0 && seen3 > seen2;
+                    const int seen1 = wmove::platform::ZOrderIndex(probe);
+                    const int seen2 = wmove::platform::ZOrderIndex(probe2);
+                    const int seen3 = wmove::platform::ZOrderIndex(probe3);
+                    const bool above = seen1 > 0 && seen2 > seen1 && seen3 > seen2;
                     if (!above) {
                         printf("[FAIL] z-order: probe2/probe3 are not stacked above probe "
-                               "(pos %d/%d)\n",
-                               seen2, seen3);
-                        int k = 0;
-                        for (HWND h = probe; h && k < 12; h = GetWindow(h, GW_HWNDPREV), ++k) {
-                            wchar_t title[128]{};
-                            GetWindowTextW(h, title, 128);
-                            printf("   chain[%d] %p '%ls'%s\n", k, static_cast<void*>(h), title,
-                                   IsWindowVisible(h) ? "" : " (hidden)");
-                        }
+                               "(pos %d/%d/%d)\n",
+                               seen1, seen2, seen3);
                         ++failures;
                     } else {
                         printf("[OK] z-order: real windows stacked 0 < 1 < 2 by layer\n");
                     }
                     while (player.Active()) {
                         player.Tick();
-                        Sleep(3);
+                        wmove::platform::SleepMs(3);
                     }
-                    RECT a1{}, b1{};
-                    GetWindowRect(probe, &a1);
-                    GetWindowRect(probe2, &b1);
+                    const wmove::platform::Rect a1 = FrameOf(probe);
+                    const wmove::platform::Rect b1 = FrameOf(probe2);
                     const bool aRight = a1.left > a0.left + 40;
                     const bool bLeft = b1.left < b0.left - 40;
                     const bool bDown = b1.top > b0.top + 40;
                     if (!aRight || !bLeft || !bDown) {
-                        printf("[FAIL] two-window chart: a %ld->%ld b (%ld,%ld)->(%ld,%ld)\n",
+                        printf("[FAIL] two-window chart: a %d->%d b (%d,%d)->(%d,%d)\n",
                                a0.left, a1.left, b0.left, b0.top, b1.left, b1.top);
                         ++failures;
                     } else {
-                        printf("[OK] two windows drove independently: #0 right %ld -> %ld, "
-                               "#1 left+down %ld -> %ld\n",
+                        printf("[OK] two windows drove independently: #0 right %d -> %d, "
+                               "#1 left+down %d -> %d\n",
                                a0.left, a1.left, b0.left, b1.left);
                     }
                 }
             }
-            DestroyWindow(probe2);
-            DestroyWindow(probe3);
+            wmove::platform::DestroyProbeWindow(probe2);
+            wmove::platform::DestroyProbeWindow(probe3);
         }
     }
 
-    DestroyWindow(probe);
-    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    wmove::platform::DestroyProbeWindow(probe);
 
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;

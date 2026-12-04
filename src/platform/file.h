@@ -39,5 +39,9 @@ std::wstring AbsolutePath(const std::wstring& path);
 // "<dir>/<name>" with a single separator, tolerating either slash in `dir`.
 std::wstring JoinPath(const std::wstring& dir, const std::wstring& name);
 
+// Directory for scratch files, with a trailing separator. Empty when the OS has
+// none to offer.
+std::wstring TempDirectory();
+
 } // namespace platform
 } // namespace wmove

@@ -154,5 +154,20 @@ std::wstring JoinPath(const std::wstring& dir, const std::wstring& name) {
     return dir + L"\\" + name;
 }
 
+std::wstring TempDirectory() {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = GetTempPathW(static_cast<DWORD>(path.size()), path.data());
+        if (len == 0) {
+            return std::wstring();
+        }
+        if (len < path.size()) {
+            path.resize(len);
+            return path;
+        }
+        path.resize(path.size() * 2);
+    }
+}
+
 } // namespace platform
 } // namespace wmove
