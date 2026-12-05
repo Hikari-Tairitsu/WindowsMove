@@ -3673,3 +3673,95 @@ elastic-out 收尾，证明缓动不只管位置。注释里写了"为什么曲�
   `params` 字段即可（会再动一次 ABI）。
 - `style.*` / `template.*` / `render.*` 仍在拒收清单里，没动。
 - 老问题照旧：偶发 flaky 的 `resume restarted at …ms instead of 1500`（约几十次一遇）。
+
+================================================================================
+2026-12-05  文档分家：语法参考 + 插件参考（根目录也清了）
+================================================================================
+【一句话】旧的 SYNTAX.md（1330 行）把语言、SDK、.wmb 格式、CLI 全塞在一起，PDF 还
+停在上一版；这一轮按"读者"拆成两份参考，根目录只留构建文件与 README。提交 e93e501。
+
+【一、根目录怎么整理的】
+- 新建 docs\：docs\SYNTAX.md、docs\PLUGINS.md。
+- 删掉根上的 SYNTAX.md（内容被 docs\SYNTAX.md 取代，历史在 git 里）。
+- SYNTAX.pdf 移进 archive\2026-12-05-pre-syntax-rewrite\SYNTAX.md.pdf：它反映的还是
+  没有 group、没有尖括号行首、没有 ABI 5 的版本，留着只会误导。
+- 误落在根上的 tt.obj 挪进 obj\（那是被 gitignore 的编译产物目录）。
+- 根目录现在：.gitignore / build.bat / README.md / HANDOFF.txt / WindowsMove.sln /
+  .vcxproj(.filters/.user) + bin obj lib plugins charts docs archive src include。
+
+【二、docs\SYNTAX.md 的口径：只讲内核语法】
+814 行（旧 1330 行），15 节带目录：
+1 文件与语句（词法、语句骨架、块、指令）
+2 头部指令
+3 数字与单位（全局 + 局部后缀、槽位规则）
+4 尖括号作用域
+5 计时器
+6 窗口（createWindow / bindWindow / 三种来源）
+7 坐标（reference / transform / }~>{ 过渡）
+8 位置与尺寸（movePosition / controlSize / controlState）
+9 参数动画（含点路径、简写、多参数元组）
+10 操作组与切线
+11 对象（六组、模板、对象动画、showObject）
+12 颜色与形状（含 object.shape 变形）
+13 编译产物（烘平什么、表结构、v14、何时重编）
+14 报错速查（按"你会犯的错"分组，不按语句）
+15 完整示例
+
+写作口径三条：
+- **只讲内核认的**。插件提供的名字（star/ngon/arrow/cross、缓动曲线、插件语句与
+  轨迹）只标"来自插件"，参数细节交给插件自己——语法书不该替插件写说明书。
+- **只讲本质功能**。每条语句：形态 + 语义 + 约束；不讲"怎么写好看"，不讲设计理由
+  的长篇（那些搬到 HANDOFF / 代码注释里）。
+- **不讲操作**。CLI、面板、`--check` / `--compile` 的用法回 README；第 13 节只留
+  "什么时候必须重新编译"这一条与语法有关的判断。
+
+顺手补的两块旧文档没有的：
+- 1.3 模块（#module / #include 两种引号 / #define 不是宏 / 首次引用才物化 /
+  using 三种写法 / #plugin 并集 / 循环引入）。原来旧文档只有一行"见 charts 下的例子"。
+- 13 节把 `.wmb` 表结构写清楚：4 ms 固定步长、flags 位含义、头部字段顺序。
+
+纠正的事实错误（旧文档有误）：
+- 采样步长**不是**"可按谱面选 8/16 ms"，代码里就是 `kDefaultStepMs = 4.0`，只读。
+- `adjustClock(t1, t2, …)` 的 t1/t2 是**被调整计时器的本地时间**，不是主时间轴
+  （`seg.startMs` 直接进 target->params）。
+- `#define` 在模块里**不能写 index**，编号由引用方谱面分配（lib\core.wmc 开头就写着）。
+
+【三、docs\PLUGINS.md 的口径：写给插件作者】
+548 行，12 节带目录：
+1 插件是什么（DLL + 一个符号 + entry 表；安装→声明→激活→调用四阶段表）
+2 契约（ABI、WmPluginInfo、WmEntry、WmRequest、WmSink、WmError、注册函数，逐字段）
+3 四类扩展点（shape / statement / track / function，每类给真实代码摘录）
+4 被拒绝的三类（style / template / render，附内核原话与理由）
+5 内核替你做什么（坐标系/计时器/窗口/组/精度/单位：能用不能改）
+6 烘焙的规矩（必须 expand、不许静默降级、不许异常穿过边界、不许缓存指针、
+  不许全局状态、错误文本风格）
+7 .wmb 数据块（emit_chunk / read_chunk 成对、拒绝语义、只存定长数字）
+8 安装与版本（目录、plugins.txt、名字校验、版本语义、加载失败不致命、--plugins）
+9 会被拒绝的情形（注册阶段 12 条 + 使用阶段 8 条，含原文话术）
+10 ABI 变更史（1→5，逐版加了什么）
+11 四个范例解剖（basic-shapes / path-move / easings / star-pack 的 chunk）
+12 调试（--plugins / --check / --diff / --compile 后拔掉插件再播 / 自测夹具）
+
+【四、顺手纠正的数字】
+- easings 的入口是 **56** 条，不是 53（`--plugins` 里 function 行数就是 56）。
+  README、PLUGINS.md 都改了；上一轮 HANDOFF 里写的 53 是错的，以本节为准。
+- ABI 史按 commit 与旧 HANDOFF 复核过：1 初版 shape；2 chunk(.wmb v14)；3 emit_text
+  语句通道（FUNCTION 占号拒收）；4 stepMs + TRACK + emit_move；5 curve 字段开通
+  function。第一版我按印象写错了 2/3 的顺序，已改正。
+
+【五、校验（都过了）】
+- 两文档的目录锚点：逐一比对标题算出的 slug，SYNTAX 19 个链接、PLUGINS 13 个，
+  0 处断链。
+- 15 节完整示例抽出来存 `E:\DoubaoScratch\tmp\doc_example.wmc` 过 `--check`：
+  3 moves / 1 size / 3 clocks / groups 1(sine) 3(bounceout)，与文档描述一致。
+- 7.3 的过渡块抽成 `doc_pair.wmc`（两个窗口 + `}~>{` + group 2）过 `--check`：
+  `pairs: 1`，`groups: 2(0, 0-4000 ms)`，符合文档。
+- 对象默认值复核：`layer` 默认 -1、对象 `anchor` 默认 (0,0)、`center` 默认 (0.5,0.5)、
+  窗口 `anchor` 默认 center——与 chart.cpp 一致。
+
+【六、没做的】
+- **PDF 不再生成**。真要出，源是 docs\SYNTAX.md，仓库里没有生成脚本；建议只做
+  语言参考的单行本，插件指南不进 PDF。
+- 没拆 CHANGELOG：HANDOFF 仍是"变更日志 + 设计笔记 + 待办"三合一（现在 3.7k 行）。
+- `docs\DESIGN.md`（为什么这么切、被否的方案）也没写：本轮用户只要两份参考，设计
+  说明暂时留在 HANDOFF 与代码注释里。
