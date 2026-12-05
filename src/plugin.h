@@ -21,6 +21,7 @@ struct PluginRequirement {
     std::wstring version;
     std::wstring file;      // where it was written; empty = the entry chart
     std::size_t  line = 0;
+    std::size_t  column = 0;   // 1-based character index of the name; 0 = unknown
 };
 
 // A plugin's own bytes for the compiled file: opaque to the kernel, produced by

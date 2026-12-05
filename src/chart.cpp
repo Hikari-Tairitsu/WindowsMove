@@ -1,6 +1,7 @@
 #include "chart.h"
 
 #include "comments.h"
+#include "diagnostics.h"
 
 #include "framesource.h"
 #include "platform/file.h"
@@ -3552,6 +3553,9 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
 bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error) {
     chart = Chart{};
     error.clear();
+    // Suggestions and warnings belong to one parse: a chart loaded twice must not
+    // report the same advice twice.
+    diag::ClearPending();
 
     // `#plugin` belongs to the preprocessor, but the parser is the one that owns
     // the Chart, so the manifest travels through the same channel as the module
@@ -7442,6 +7446,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         }
     }
+
+    // Advice, not failure: the chart is built, so this is the only moment where
+    // a plugin that was declared and never used can still be mentioned.
+    plugins::ReportUnused(chart.plugins);
 
     return true;
 }

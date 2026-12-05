@@ -8,6 +8,7 @@
 #include "cli.h"
 
 #include "compiled.h"
+#include "diagnostics.h"
 #include "framesource.h"
 #include "plugins.h"
 #include "platform/file.h"
@@ -17,6 +18,20 @@
 namespace cli {
 
 using wmove::platform::WriteStdout;
+
+// A rendered diagnostic already starts with the file, the position and the code,
+// and carries its own three-line layout. Prefixing it with "[FAIL] " would shift
+// the first line out from under the caret block below it.
+void PrintFailure(const std::wstring& error) {
+    if (wmove::diag::IsRendered(error)) {
+        WriteStdout(error);
+        printf("\n");
+        return;
+    }
+    printf("[FAIL] ");
+    WriteStdout(error);
+    printf("\n");
+}
 
 void PrintMonitors() {
     auto monitors = wmove::platform::Monitors();
@@ -140,20 +155,17 @@ int RunCompile(const std::wstring& file, const std::wstring& outPath) {
     wmove::Chart chart;
     std::wstring error;
     if (!wmove::LoadChartFile(file, chart, error)) {
-        printf("[FAIL] ");
-        WriteStdout(error);
-        printf("\n");
+        PrintFailure(error);
         return 1;
     }
+    wmove::diag::FlushPending();
 
     const double step = 4.0;
     const wmove::CompiledChart compiled = wmove::CompileChart(chart, step);
 
     const std::wstring out = outPath.empty() ? WithExtension(file, L".wmb") : outPath;
     if (!wmove::SaveCompiled(compiled, out, error)) {
-        printf("[FAIL] ");
-        WriteStdout(error);
-        printf("\n");
+        PrintFailure(error);
         return 1;
     }
 
@@ -197,19 +209,16 @@ int RunCheckCompiled(const std::wstring& file) {
     wmove::CompiledChart c;
     std::wstring error;
     if (!wmove::LoadCompiled(file, c, error)) {
-        printf("[FAIL] ");
-        WriteStdout(error);
-        printf("\n");
+        PrintFailure(error);
         return 1;
     }
     // Playback would refuse this file, so --check must too: a manifest that no
     // installed plugin can satisfy is a failure, not a footnote.
     if (!wmove::plugins::Accept(c.plugins, error)) {
-        printf("[FAIL] ");
-        WriteStdout(error);
-        printf("\n");
+        PrintFailure(error);
         return 1;
     }
+    wmove::diag::FlushPending();
     printf("[OK] compiled ");
     WriteStdout(file);
     printf("\n");
@@ -259,11 +268,10 @@ int RunDiff(const std::wstring& file) {
     wmove::Chart chart;
     std::wstring error;
     if (!wmove::LoadChartFile(file, chart, error)) {
-        printf("[FAIL] ");
-        WriteStdout(error);
-        printf("\n");
+        PrintFailure(error);
         return 1;
     }
+    wmove::diag::FlushPending();
     const double step = 4.0;
     const wmove::CompiledChart compiled = wmove::CompileChart(chart, step);
     // Compare the two playback modes themselves, not the free functions: the two
@@ -443,11 +451,10 @@ int RunCheck(const std::wstring& file) {
     wmove::Chart chart;
     std::wstring error;
     if (!wmove::LoadChartFile(file, chart, error)) {
-        printf("[FAIL] ");
-        WriteStdout(error);
-        printf("\n");
+        PrintFailure(error);
         return 1;
     }
+    wmove::diag::FlushPending();
 
     printf("[OK] parsed ");
     WriteStdout(file);

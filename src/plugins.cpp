@@ -4,6 +4,7 @@
 #include <cwchar>
 #include <cwctype>
 
+#include "diagnostics.h"
 #include "platform/file.h"
 #include "platform/plugin.h"
 #include "platform/system.h"
@@ -45,18 +46,6 @@ Plugin* FindKnown(std::wstring_view name) {
         }
     }
     return nullptr;
-}
-
-std::wstring Where(const PluginRequirement& need) {
-    std::wstring where = L"“" + need.name + L"”";
-    if (!need.file.empty()) {
-        where += L"（" + need.file;
-        if (need.line != 0) {
-            where += L":" + std::to_wstring(need.line);
-        }
-        where += L"）";
-    }
-    return where;
 }
 
 // Which active plugin owns `kind.name`; used to file the bytes it emits.
@@ -336,11 +325,29 @@ std::vector<Plugin> List() {
     return Table();
 }
 
+// `easings(1.0+)` — the requirement as the chart wrote it, for the subject of a
+// diagnostic. Quoting the plugin's own name is what makes the message actionable
+// without reading the line again.
+std::wstring NeedText(const PluginRequirement& need) {
+    std::wstring text = need.name;
+    if (!need.version.empty()) {
+        text += L"(" + need.version + L")";
+    }
+    return text;
+}
+
 bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error) {
     LoadInstalled();
     RegisterBuiltins();
     Active().clear();
     ClearChunks();
+    // Usage is per activation: the same plugin declared by the next chart starts
+    // from zero again.
+    for (Plugin& plugin : Table()) {
+        for (Entry& entry : plugin.entries) {
+            entry.used = false;
+        }
+    }
     for (const PluginRequirement& need : needs) {
         const Plugin* plugin = nullptr;
         for (const Plugin& p : Table()) {
@@ -350,17 +357,25 @@ bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error) 
             }
         }
         if (plugin == nullptr) {
-            error = L"插件 " + Where(need) + L" 没有安装（程序里找不到这个名字）";
+            error = diag::Raise(L"PRE3006", need.line, need.column, NeedText(need),
+                                L"没有安装（程序里找不到这个名字）",
+                                L"把 DLL 放进 plugins\\ 并在 plugins.txt 登记，或者删掉这条声明",
+                                need.file);
             return false;
         }
         PluginVersion want;
         if (!ParsePluginVersion(need.version, want)) {
-            error = L"插件 " + Where(need) + L" 的版本 “" + need.version + L"” 看不懂";
+            error = diag::Raise(L"PRE3004", need.line, need.column, NeedText(need),
+                                L"版本只能写成 1.2 或 1.2+（+ 表示不低于）",
+                                L"把括号里的版本改成 1.2 或 1.2+", need.file);
             return false;
         }
         if (!PluginVersionSatisfied(want, plugin->version)) {
-            error = L"插件 " + Where(need) + L" 要的是 " + DescribePluginVersion(want) +
-                    L"，装的是 " + plugin->versionText;
+            error = diag::Raise(L"PRE3007", need.line, need.column, NeedText(need),
+                                L"要的是 " + DescribePluginVersion(want) + L"，装的是 " +
+                                    plugin->versionText,
+                                L"换上满足要求的 DLL，或者把声明的版本改成装着的那个",
+                                need.file);
             return false;
         }
         std::size_t index = 0;
@@ -407,10 +422,42 @@ bool IsActive(std::wstring_view name) {
     return false;
 }
 
+void ReportUnused(const std::vector<PluginRequirement>& needs) {
+    for (const PluginRequirement& need : needs) {
+        // Only the entry chart is judged. A library declares what its objects may
+        // need, and the chart that includes it cannot edit that line: pointing at
+        // it would be advice the reader has no way to take.
+        if (!need.file.empty()) {
+            continue;
+        }
+        const Plugin* plugin = FindKnown(need.name);
+        if (plugin == nullptr) {
+            continue;   // a name nobody provides already failed at Activate
+        }
+        bool used = false;
+        for (const Entry& entry : plugin->entries) {
+            used = used || entry.used;
+        }
+        if (used) {
+            continue;
+        }
+        diag::Diagnostic dead;
+        dead.code = L"PRE3008";
+        dead.file = need.file;
+        dead.line = need.line;
+        dead.column = need.column;
+        dead.subject = NeedText(need);
+        dead.message = L"声明了它，这份谱面却没有用到它的任何东西";
+        dead.hint = L"删掉这条 #plugin，或者补上要用它的语句";
+        diag::Report(dead);
+    }
+}
+
 const Entry* Find(Kind kind, std::wstring_view name) {
     for (const std::size_t index : Active()) {
-        for (const Entry& entry : Table()[index].entries) {
+        for (Entry& entry : Table()[index].entries) {
             if (entry.kind == kind && SameName(entry.name, name)) {
+                entry.used = true;
                 return &entry;
             }
         }
@@ -518,8 +565,9 @@ std::vector<std::wstring> ActiveCurveNames() {
 bool BindCurve(std::wstring_view name, WmCurveFn* curve, void** user, std::wstring& why) {
     const std::wstring key = CurveKey(name);
     for (const std::size_t index : Active()) {
-        for (const Entry& entry : Table()[index].entries) {
+        for (Entry& entry : Table()[index].entries) {
             if (entry.kind == Kind::Function && CurveKey(entry.name) == key) {
+                entry.used = true;
                 if (curve != nullptr) {
                     *curve = entry.curve;
                 }

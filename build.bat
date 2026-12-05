@@ -28,6 +28,7 @@ cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /I"%~dp0src" /I"%~dp0include" ^
    "%~dp0src\\platform\\win32\\probe_win32.cpp" ^
    "%~dp0src\\platform\\win32\\ui_win32.cpp" ^
    "%~dp0src\\preproc.cpp" "%~dp0src\\comments.cpp" "%~dp0src\\plugin.cpp" "%~dp0src\\plugins.cpp" "%~dp0src\\builtin_plugins.cpp" "%~dp0src\\chart.cpp" "%~dp0src\\compiled.cpp" "%~dp0src\\player.cpp" ^
+   "%~dp0src\\diagnostics.cpp" ^
    "%~dp0src\\framesource.cpp" ^
    "%~dp0src\\shapepath.cpp" "%~dp0src\\shapegen.cpp" ^
    "%~dp0src\\shapemorph.cpp" ^

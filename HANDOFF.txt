@@ -7,6 +7,7 @@
 - 对外变更（语法 / 行为 / 格式 / 插件 ABI）→ `CHANGELOG.md`
 - 语法参考 → `docs\SYNTAX.md`
 - 插件编写参考 → `docs\PLUGINS.md`
+- 报错参考 → `docs\ERRORS.md`
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
@@ -3824,3 +3825,55 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
 分组的速查表）、`src\plugins.cpp` 里全部拒绝/失败话术、`docs\PLUGINS.md` 第 9 节
 （注册期 12 条 + 使用期 8 条）。要做成"逐条可查"的参考，得先定：收录粒度（按代码里的
 错误串，还是按用户动作）、要不要带触发示例谱面、要不要把话术写进代码注释以便双向维护。
+
+========================================================
+2026-12-05  报错码：骨架 + PRE 段八条
+========================================================
+
+【一、这一轮做了什么】
+- 新增 `src/diagnostics.h/.cpp`：三级严重度（建议 / 警告 / 错误）、码表 kCodes、Diagnostic、
+  Raise/Render、待发队列（Report / ClearPending / FlushPending）、DisplayWidth、Validate。
+- 编号规则：层前缀 + 四位（首位段位 + 三位序号）。五层 PRE / WM / PLG / BIN / RUN；
+  命令行错误不入体系（用户否掉了 CMD）。
+- PRE 段八条：3001 声明过迟、3002 名为空、3003 名非法、3004 版本写法错、3005 重复声明、
+  3006 未安装、3007 版本不满足、3008 未使用（建议级）。
+- `PluginRequirement` 增加 column（名字在行内的字符下标，1 起）；preproc 用 find(entry, cursor)
+  逐个定位，所以 `#plugin a(1.0), b` 里第二个名字也指得准。
+- cli：新增 PrintFailure()，看 diag::IsRendered() 决定要不要加 `[FAIL] ` 前缀；四处载入成功后
+  FlushPending()，建议级才不会被误当成失败。
+- selftest：六处 `#plugin` 断言从话术改成编号；新增 Validate() 检查（格式 / 段位 / 查重）。
+- 文档：新增 `docs\ERRORS.md`（字段说明表 + 编号总表 + 逐条 + 症状反查 + 命名规则）；
+  SYNTAX 第 14 节、PLUGINS 第 9 节、README 都改成指向它。
+
+【二、踩的坑与裁定】
+- 最初设计的 PRE3008 是"装着比声明新"，实测是死码：精确版本 (1.0) 装 1.1 本来就不满足，
+  走的是 PRE3007。改成"声明了却没用到"才有真实触发面。
+- 第一版对库文件也判，于是 charts\demo\modules.wmc 立刻在 lib\core.wmc(2,9) 报"没用
+  basic-shapes"。判断是对的（那张谱面确实没用任何 basic-shapes 形状），但那是库作者的决定，
+  谱面作者改不了那一行。裁定：只判入口谱面（need.file 为空），库里声明不参与。
+- 建议级不影响退出码：idle.wmc 先打三行建议再打 [OK] parsed，退出码 0。
+- 插入符按显示宽度算（全角 2 格；行里出现 CJK 时弯引号、破折号也按 2）。头部 (行,列) 里的列
+  是渲染时换算出的显示列，所以与 caret 位置一致；内部存的仍是字符下标。
+- 被包含文件的源码行解析顺序：原样 → 补 .wmc → 入口目录 → 入口目录\lib → exe\lib；
+  都找不到就只留头部和 note，不留假位置（`lib\core.error.txt` 那种残留已删）。
+
+【三、验证】
+- `bin\WindowsMove.exe --selftest` → [PASS] 0 failure。
+- 仓库里 12 张谱面全部 --check 复查，无一条假报。
+- 八个 PRE 用例在 `E:\DoubaoScratch\tmp\diag\`（late / bare / badname / badver / dup /
+  missing / oldver / idle），输出与 `docs\ERRORS.md` 的示例逐字一致。
+- `--compile` / `--check <x>.wmb` / `--diff` 三条链路照常。
+
+【四、下一步】
+1. 迁 WM 层：418 个 AtLine 调用点、约 337 条文案，预计压到 90 个码；按 WM1…WM9 分段做，
+   每段迁完跑一次 selftest。
+2. 迁 PLG / BIN / RUN：合计不到 100 个点，可以一次做完。
+3. 列号：PRE 段只到"语句里的名字"；WM 段先给语句起始列（L1），再挑高频码上 token 列（L2）。
+4. 警告段现在是空的（PRE 段没有警告）；WM 段会出现：截断、重叠被丢弃、图片读不到。
+5. 每条码的最小复现谱面暂时不做（用户说之后再说）。
+
+【五、下一轮的接口】
+- 加码只改两处：`src\diagnostics.cpp` 的 kCodes 与 `docs\ERRORS.md` 第 3 节。
+- 渲染入口：`diag::Raise(code, line, column, subject, message, hint, file)`。
+- 现在 error 仍是单条字符串；要做"一次列全部诊断"，得把 `std::wstring& error` 换成
+  diag::Diagnostic 列表 —— 这是迁 WM 时顺手该做的一步。

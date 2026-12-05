@@ -7,6 +7,7 @@
 
 #include "chart.h"
 #include "compiled.h"
+#include "diagnostics.h"
 #include "player.h"
 #include "plugins.h"
 #include "preproc.h"
@@ -3285,13 +3286,16 @@ int RunSelfTest() {
                    why.find(needle) != std::wstring::npos;
         };
         const bool unknownDirective = refused(L"#foo bar\nUnits:ms\n", L"未知的 # 指令");
-        const bool lateDirective = refused(L"Units:ms\nDuration:500\n#plugin glow\n", L"最前面");
-        const bool duplicate = refused(L"#plugin glow\n#plugin glow(1.0)\nUnits:ms\n", L"声明过");
-        const bool bareDirective = refused(L"#plugin\nUnits:ms\n", L"要跟插件名");
+        // Every one of these is now asserted by code, not by wording: the sentence
+        // under a code may be reworded, the code may not quietly change.
+        const bool lateDirective =
+            refused(L"Units:ms\nDuration:500\n#plugin glow\n", L"PRE3001");
+        const bool duplicate = refused(L"#plugin glow\n#plugin glow(1.0)\nUnits:ms\n", L"PRE3005");
+        const bool bareDirective = refused(L"#plugin\nUnits:ms\n", L"PRE3002");
         // The comma split works: the second name is reached and then refused for
         // not being installed, which is a different error and a later one.
         const bool splitList =
-            refused(L"#plugin star-pack(1.1), ghost\nUnits:ms\n", L"ghost");
+            refused(L"#plugin star-pack(1.1), ghost\nUnits:ms\n", L"PRE3006");
         if (!manifest || !quoted || !unknownDirective || !lateDirective || !duplicate ||
             !bareDirective || !splitList) {
             printf("[FAIL] directives: manifest %d, quoted # %d, unknown %d, late %d, dup %d, "
@@ -3380,7 +3384,7 @@ int RunSelfTest() {
         const bool refusedAtParse =
             !wmove::ParseChartSource(L"#plugin glow(>=1.0)\nUnits:ms\n", L"inline.wmc",
                                       versionChart, why) &&
-            why.find(L"看不懂") != std::wstring::npos;
+            why.find(L"PRE3004") != std::wstring::npos;
 
         if (!parsed || !bad || !satisfied || !refusedAtParse) {
             printf("[FAIL] plugin version: parse %d, refused %d, satisfy %d, chart %d (%ls)\n",
@@ -3399,6 +3403,15 @@ int RunSelfTest() {
     {
         wmove::plugins::RegisterBuiltins();
         const bool healthy = wmove::plugins::BuiltinProblem().empty();
+
+        // The error-code table is the index the reference is written from, so a
+        // malformed or duplicate id has to fail here, not in a document nobody
+        // re-reads.
+        const std::wstring codeTable = wmove::diag::Validate();
+        if (!codeTable.empty()) {
+            printf("[FAIL] error codes: %ls\n", codeTable.c_str());
+            ++failures;
+        }
 
         const std::wstring source =
             L"#plugin star-pack(1.1)\n"
@@ -3431,9 +3444,9 @@ int RunSelfTest() {
         const bool needsDeclaration =
             refused(undeclared, L"由插件 “star-pack” 提供");
         const bool refusesUnknown =
-            refused(L"#plugin ghost\n" + undeclared, L"没有安装");
+            refused(L"#plugin ghost\n" + undeclared, L"PRE3006");
         const bool refusesVersion =
-            refused(L"#plugin star-pack(1.2)\n" + undeclared, L"要的是 1.2");
+            refused(L"#plugin star-pack(1.2)\n" + undeclared, L"PRE3007");
 
         // The contract itself: a render entry without a bake is not accepted,
         // because the compiled file could not carry what it draws.

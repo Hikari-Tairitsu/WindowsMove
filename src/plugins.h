@@ -38,6 +38,9 @@ struct Entry {
     WmExpandFn   expand = nullptr;
     WmExpandFn   render = nullptr;
     WmCurveFn    curve = nullptr;   // Kind::Function only
+    // Set the moment the parser looks this entry up, which is the moment it is
+    // about to use it. A plugin with no used entry was declared for nothing.
+    bool         used = false;
 };
 
 struct Plugin {
@@ -99,6 +102,11 @@ bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error);
 void Deactivate();
 
 bool IsActive(std::wstring_view name);
+
+// Advice after a successful parse: a declared plugin that no statement, shape,
+// track or curve ever touched is dead weight in the manifest, and the chart
+// author is the only one who can say whether it was meant to be used.
+void ReportUnused(const std::vector<PluginRequirement>& needs);
 
 // Lookup among active plugins only; nullptr when the plugin is off or absent.
 const Entry* Find(Kind kind, std::wstring_view name);

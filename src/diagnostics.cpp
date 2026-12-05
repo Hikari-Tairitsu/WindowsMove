@@ -1,0 +1,375 @@
+#include "diagnostics.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include "platform/file.h"
+#include "platform/system.h"
+
+namespace wmove::diag {
+namespace {
+
+// The table. One row per cause, ordered by code; `Validate()` is what keeps the
+// order and the spelling honest, so this list can be read top to bottom as an
+// index of everything the program can complain about.
+const std::vector<CodeInfo> kCodes = {
+    { L"PRE3001", Level::Error,      L"插件声明过迟" },
+    { L"PRE3002", Level::Error,      L"插件名为空" },
+    { L"PRE3003", Level::Error,      L"插件名非法" },
+    { L"PRE3004", Level::Error,      L"插件版本写法错" },
+    { L"PRE3005", Level::Error,      L"插件重复声明" },
+    { L"PRE3006", Level::Error,      L"插件未安装" },
+    { L"PRE3007", Level::Error,      L"插件版本不满足" },
+    { L"PRE3008", Level::Suggestion, L"插件未使用" },
+};
+
+std::wstring& EntryReadable() {
+    static std::wstring path;
+    return path;
+}
+
+std::wstring& EntryDisplay() {
+    static std::wstring name;
+    return name;
+}
+
+std::vector<Diagnostic>& PendingList() {
+    static std::vector<Diagnostic> list;
+    return list;
+}
+
+// Full-width: CJK, Hangul, kana, full-width forms, and the emoji blocks. Anything
+// here takes two cells.
+bool IsWide(char32_t c) {
+    return (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) ||
+           (c >= 0x3041 && c <= 0x33FF) || (c >= 0x3400 && c <= 0x4DBF) ||
+           (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) ||
+           (c >= 0xA960 && c <= 0xA97F) || (c >= 0xAC00 && c <= 0xD7A3) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE10 && c <= 0xFE19) ||
+           (c >= 0xFE30 && c <= 0xFE6F) || (c >= 0xFF00 && c <= 0xFF60) ||
+           (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F) ||
+           (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x20000 && c <= 0x3FFFD);
+}
+
+// Ambiguous width: one cell in a Western terminal, two in a Chinese one. A line
+// that already contains full-width text is being read in the Chinese layout, so
+// the quotes and dashes in it take two cells as well -- which is exactly the case
+// where a caret would otherwise drift.
+bool IsAmbiguous(char32_t c) {
+    return (c >= 0x2010 && c <= 0x2027) || (c >= 0x2030 && c <= 0x205E) ||
+           (c >= 0x2160 && c <= 0x217F) || (c >= 0x2190 && c <= 0x21FF) ||
+           (c >= 0x2460 && c <= 0x24FF) || (c >= 0x25A0 && c <= 0x27BF);
+}
+
+struct TextCursor {
+    std::wstring_view text;
+    std::size_t       i = 0;
+    bool              done = false;
+
+    static std::wstring_view Rest(std::wstring_view s, std::size_t from) {
+        return (from < s.size()) ? s.substr(from) : std::wstring_view();
+    }
+
+    TextCursor(std::wstring_view s, std::size_t from) : text(Rest(s, from)) {}
+
+    bool Next(char32_t& out) {
+        if (i >= text.size()) {
+            done = true;
+            return false;
+        }
+        out = static_cast<char32_t>(text[i]);
+        ++i;
+        if (out >= 0xD800 && out <= 0xDBFF && i < text.size()) {
+            const char32_t low = static_cast<char32_t>(text[i]);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                out = 0x10000 + ((out - 0xD800) << 10) + (low - 0xDC00);
+                ++i;
+            }
+        }
+        return true;
+    }
+};
+
+bool ContainsWide(std::wstring_view text) {
+    TextCursor cursor(text, 0);
+    char32_t c = 0;
+    while (cursor.Next(c)) {
+        if (IsWide(c)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The line `line` of `path`, without its terminator; empty when the file cannot
+// be read or the line does not exist. The caret is a courtesy, never a promise.
+std::wstring LineOf(const std::wstring& path, std::size_t line) {
+    if (path.empty() || line == 0) {
+        return std::wstring();
+    }
+    std::vector<char> bytes;
+    std::wstring readError;
+    if (!platform::ReadAllBytes(path, bytes, readError)) {
+        return std::wstring();
+    }
+    const std::wstring text = platform::DecodeText(bytes);
+    std::size_t current = 1;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t nl = text.find(L'\n', pos);
+        std::wstring raw = text.substr(pos, (nl == std::wstring::npos) ? std::wstring::npos
+                                                                      : nl - pos);
+        if (!raw.empty() && raw.back() == L'\r') {
+            raw.pop_back();
+        }
+        if (current == line) {
+            return raw;
+        }
+        if (nl == std::wstring::npos) {
+            break;
+        }
+        pos = nl + 1;
+        ++current;
+    }
+    return std::wstring();
+}
+
+// An empty `file` means the entry chart, whose real path only the preprocessor
+// knows. A file that was included is written the way the chart spelled it —
+// `lib/core.wmc`, or `<core>` — so it is looked up next to the entry chart, with
+// and without the extension, before giving up.
+std::wstring ReadableFile(const std::wstring& written) {
+    if (written.empty()) {
+        return EntryReadable();
+    }
+    std::vector<std::wstring> names{ written };
+    if (written.find(L'.') == std::wstring::npos) {
+        names.push_back(written + L".wmc");
+    }
+    for (const std::wstring& name : names) {
+        const std::wstring direct = platform::AbsolutePath(name);
+        if (platform::FileExists(direct)) {
+            return direct;
+        }
+        // `#include <core>` is searched on the library path, so the file is in a
+        // `lib` directory rather than beside the chart.
+        std::vector<std::wstring> dirs;
+        const std::wstring& entry = EntryReadable();
+        const std::size_t slash = entry.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) {
+            const std::wstring dir = entry.substr(0, slash);
+            dirs.push_back(dir);
+            dirs.push_back(platform::JoinPath(dir, L"lib"));
+        }
+        const std::wstring exeDir = platform::ExecutableDir();
+        if (!exeDir.empty()) {
+            dirs.push_back(platform::JoinPath(exeDir, L"lib"));
+        }
+        for (const std::wstring& dir : dirs) {
+            const std::wstring beside = platform::JoinPath(dir, name);
+            if (platform::FileExists(beside)) {
+                return beside;
+            }
+        }
+    }
+    return std::wstring();
+}
+
+std::wstring DisplayFile(const std::wstring& written) {
+    if (!written.empty()) {
+        return written;
+    }
+    return EntryDisplay().empty() ? std::wstring(L"chart.wmc") : EntryDisplay();
+}
+
+} // namespace
+
+const std::vector<CodeInfo>& Codes() { return kCodes; }
+
+const CodeInfo* FindCode(std::wstring_view id) {
+    for (const CodeInfo& info : kCodes) {
+        if (id == info.id) {
+            return &info;
+        }
+    }
+    return nullptr;
+}
+
+const wchar_t* LevelName(Level level) {
+    switch (level) {
+        case Level::Suggestion: return L"建议";
+        case Level::Warning:    return L"警告";
+        case Level::Error:      return L"错误";
+    }
+    return L"错误";
+}
+
+std::wstring Validate() {
+    // The layers are not the same length on purpose: `WM` is a language, `PRE`,
+    // `PLG`, `BIN` and `RUN` are stages. What is fixed is the four digits.
+    static const wchar_t* const kLayers[] = { L"PRE", L"WM", L"PLG", L"BIN", L"RUN" };
+    for (const CodeInfo& info : kCodes) {
+        const std::wstring_view id = info.id;
+        std::wstring_view digits;
+        bool layerKnown = false;
+        for (const wchar_t* layer : kLayers) {
+            const std::wstring_view prefix(layer);
+            if (id.substr(0, prefix.size()) == prefix) {
+                digits = id.substr(prefix.size());
+                layerKnown = true;
+                break;
+            }
+        }
+        if (!layerKnown) {
+            return std::wstring(L"没有这一层：") + std::wstring(id);
+        }
+        // Four digits, the first one a topic segment, so the segment can never
+        // be 0 and the number never starts with a zero.
+        if (digits.size() != 4) {
+            return std::wstring(L"编号要四位数字：") + std::wstring(id);
+        }
+        for (const wchar_t c : digits) {
+            if (c < L'0' || c > L'9') {
+                return std::wstring(L"编号里有非数字：") + std::wstring(id);
+            }
+        }
+        if (digits[0] == L'0') {
+            return std::wstring(L"段位不能是 0：") + std::wstring(id);
+        }
+        if (std::wstring_view(info.name).empty()) {
+            return std::wstring(L"没有名字：") + std::wstring(id);
+        }
+        for (const CodeInfo& seen : kCodes) {
+            if (&seen != &info && std::wstring_view(seen.id) == id) {
+                return std::wstring(L"编号重复了：") + std::wstring(id);
+            }
+        }
+    }
+    return std::wstring();
+}
+
+void SetEntryFile(const std::wstring& readablePath, const std::wstring& displayName) {
+    EntryReadable() = readablePath;
+    EntryDisplay() = displayName;
+}
+
+std::size_t DisplayWidth(std::wstring_view text) {
+    const bool ambiguousWide = ContainsWide(text);
+    TextCursor cursor(text, 0);
+    std::size_t width = 0;
+    char32_t c = 0;
+    while (cursor.Next(c)) {
+        if (c == L'\t') {
+            width += 4;         // close enough for a caret; charts rarely indent with tabs
+            continue;
+        }
+        if (c < 0x20) {
+            continue;
+        }
+        if (IsWide(c)) {
+            width += 2;
+        } else if (ambiguousWide && IsAmbiguous(c)) {
+            width += 2;
+        } else {
+            ++width;
+        }
+    }
+    return width;
+}
+
+std::wstring Render(const Diagnostic& d) {
+    Level level = Level::Error;
+    if (const CodeInfo* info = FindCode(d.code)) {
+        level = info->level;
+    }
+
+    const std::wstring source =
+        (d.line == 0) ? std::wstring() : LineOf(ReadableFile(d.file), d.line);
+
+    // The column in the header is the one the caret sits under, in cells. When
+    // the source line is unavailable the stored character index is all there is.
+    std::size_t shownColumn = d.column;
+    if (!source.empty() && d.column != 0) {
+        const std::size_t from = (d.column - 1 < source.size()) ? d.column - 1 : source.size();
+        shownColumn = DisplayWidth(std::wstring_view(source).substr(0, from)) + 1;
+    }
+
+    std::wstring out = DisplayFile(d.file);
+    if (d.line != 0) {
+        out += L"(" + std::to_wstring(d.line);
+        if (shownColumn != 0) {
+            out += L"," + std::to_wstring(shownColumn);
+        }
+        out += L")";
+    }
+    out += L": ";
+    out += LevelName(level);
+    if (!d.code.empty()) {
+        out += L" " + d.code;
+    }
+    out += L": ";
+    if (!d.subject.empty()) {
+        out += L"“" + d.subject + L"”: ";
+    }
+    out += d.message;
+
+    if (!source.empty() && d.column != 0) {
+        const std::size_t from = (d.column - 1 < source.size()) ? d.column - 1 : source.size();
+        out += L"\n    " + source;
+        out += L"\n    ";
+        out += std::wstring(DisplayWidth(std::wstring_view(source).substr(0, from)), L' ');
+        out += L'^';
+    }
+    if (!d.hint.empty()) {
+        out += L"\n    note: " + d.hint;
+    }
+    return out;
+}
+
+std::wstring Raise(std::wstring_view code, std::size_t line, std::size_t column,
+                   std::wstring subject, std::wstring message, std::wstring hint,
+                   std::wstring file) {
+    Diagnostic d;
+    d.code = std::wstring(code);
+    d.file = std::move(file);
+    d.line = line;
+    d.column = column;
+    d.subject = std::move(subject);
+    d.message = std::move(message);
+    d.hint = std::move(hint);
+    return Render(d);
+}
+
+void Report(Diagnostic d) { PendingList().push_back(std::move(d)); }
+
+void ClearPending() { PendingList().clear(); }
+
+void FlushPending() {
+    for (const Diagnostic& d : PendingList()) {
+        platform::WriteStdout(Render(d) + L"\n");
+    }
+    PendingList().clear();
+}
+
+std::size_t Pending(Level level) {
+    std::size_t n = 0;
+    for (const Diagnostic& d : PendingList()) {
+        const CodeInfo* info = FindCode(d.code);
+        if (info != nullptr && info->level == level) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+bool IsRendered(const std::wstring& text) {
+    for (const CodeInfo& info : kCodes) {
+        if (text.find(info.id) != std::wstring::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace wmove::diag

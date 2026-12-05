@@ -1,6 +1,7 @@
 #include "preproc.h"
 
 #include "comments.h"
+#include "diagnostics.h"
 #include "platform/file.h"
 #include "platform/system.h"
 
@@ -618,29 +619,53 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
                 // The version text is kept verbatim; whether it is satisfied is
                 // the loader's business, because only the loader knows what is
                 // installed. Declaring is what makes a plugin loadable at all.
+                //
+                // Every message here carries the column the author has to look
+                // at: the `#`, or the name inside the list, never the whole line.
+                size_t indent = 0;
+                while (indent < lines[n].size() && std::iswspace(lines[n][indent]) != 0) {
+                    ++indent;
+                }
+                size_t cursor = indent;
                 if (seenStatement) {
-                    error = Err(origin, L"#plugin 要写在文件最前面（任何语句之前）");
+                    error = diag::Raise(L"PRE3001", origin.line, indent + 1, L"#plugin",
+                                        L"#plugin 要写在文件最前面（任何语句之前）",
+                                        L"把这条挪到 #module 之后、第一条语句之前",
+                                        origin.file);
                     return false;
                 }
                 if (Trimmed(args).empty()) {
-                    error = Err(origin, L"#plugin 后面要跟插件名，例如 #plugin glow(1.2+)");
+                    error = diag::Raise(L"PRE3002", origin.line, indent + 1, L"#plugin",
+                                        L"这里没有写插件名",
+                                        L"写成 #plugin glow(1.2+)，几个插件就用逗号隔开",
+                                        origin.file);
                     return false;
                 }
                 for (const std::wstring& raw : SplitPluginList(args)) {
                     const std::wstring entry = Trimmed(raw);
+                    size_t at = lines[n].find(entry, cursor);
+                    if (at == std::wstring::npos) {
+                        at = cursor;
+                    }
+                    cursor = at + entry.size();
                     if (entry.empty()) {
-                        error = Err(origin, L"#plugin 的列表里有一个空项");
+                        error = diag::Raise(L"PRE3002", origin.line, at + 1,
+                                            L"#plugin 的列表", L"列表里有一个空项，逗号后面什么都没写",
+                                            L"删掉多余的逗号，或者补上插件名", origin.file);
                         return false;
                     }
                     PluginRequirement need;
                     need.file = origin.file;
                     need.line = origin.line;
+                    need.column = at + 1;
                     const size_t paren = entry.find(L'(');
                     if (paren == std::wstring::npos) {
                         need.name = entry;
                     } else {
                         if (entry.back() != L')') {
-                            error = Err(origin, L"#plugin 的版本要写成 名字(版本)，例如 glow(1.2+)");
+                            error = diag::Raise(L"PRE3004", origin.line, at + 1, entry,
+                                                L"版本只能写成 1.2 或 1.2+（+ 表示不低于）",
+                                                L"把括号补上：glow(1.2)", origin.file);
                             return false;
                         }
                         need.name = Trimmed(entry.substr(0, paren));
@@ -648,22 +673,26 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
                                                            entry.size() - paren - 2));
                     }
                     if (!IsPluginName(need.name)) {
-                        error = Err(origin, L"#plugin 后面的插件名要以字母开头，只能有字母、"
-                                            L"数字、下划线、短横线和点（例如 glow、star-pack）");
+                        error = diag::Raise(L"PRE3003", origin.line, at + 1, need.name,
+                                            L"插件名要以字母开头，只能有字母、数字、下划线、"
+                                            L"短横线和点",
+                                            L"例如 glow、star-pack", origin.file);
                         return false;
                     }
                     // A version that does not parse is a typo, and the line that
                     // wrote it is the only place that can say so cheaply.
                     PluginVersion parsed;
                     if (!ParsePluginVersion(need.version, parsed)) {
-                        error = Err(origin, L"插件 “" + need.name + L"” 的版本 “" +
-                                                need.version +
-                                                L"” 看不懂；只能写 1.2 或 1.2+（+ 表示不低于）");
+                        error = diag::Raise(L"PRE3004", origin.line, at + 1, entry,
+                                            L"版本只能写成 1.2 或 1.2+（+ 表示不低于）",
+                                            L"把括号里的版本改成 1.2 或 1.2+", origin.file);
                         return false;
                     }
                     for (const PluginRequirement& seen : c.out.plugins) {
                         if (seen.name == need.name) {
-                            error = Err(origin, L"插件 “" + need.name + L"” 已经声明过了");
+                            error = diag::Raise(L"PRE3005", origin.line, at + 1, need.name,
+                                                L"这个插件已经声明过了",
+                                                L"删掉重复的那一条", origin.file);
                             return false;
                         }
                     }
@@ -777,6 +806,10 @@ bool RunText(const std::wstring& text, const std::wstring& entryPath,
     Ctx c;
     c.entryPath = entryPath.empty() ? std::wstring(L"chart.wmc")
                                     : platform::AbsolutePath(entryPath);
+    // Diagnostics quote `第 N 行` today and a path plus a caret tomorrow; only
+    // this knows which file is the entry chart after includes were flattened.
+    diag::SetEntryFile(platform::FileExists(c.entryPath) ? c.entryPath : std::wstring(),
+                       NameOf(c.entryPath));
     BuildLibraryPath(c);
     c.included.insert(c.entryPath);
 
@@ -791,6 +824,7 @@ bool RunText(const std::wstring& text, const std::wstring& entryPath,
 bool Run(const std::wstring& entryPath, Result& out, std::wstring& error) {
     Ctx c;
     c.entryPath = platform::AbsolutePath(entryPath);
+    diag::SetEntryFile(c.entryPath, NameOf(c.entryPath));
     BuildLibraryPath(c);
     c.included.insert(c.entryPath);
 
