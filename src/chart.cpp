@@ -636,6 +636,24 @@ std::wstring AtLine(size_t line, const std::wstring& what) {
     return L"第 " + std::to_wstring(line) + L" 行：" + what;
 }
 
+// AtLine() with a code, for the statements that have been given one. Everything
+// reaching here is a chart-language diagnostic, so the layer is always WM: the
+// caller only says which segment and which serial.
+std::wstring AtCode(const wchar_t* code, size_t line, const std::wstring& what) {
+    if (g_lineOrigins != nullptr && line >= 1 && line <= g_lineOrigins->size()) {
+        const preproc::Origin& origin = (*g_lineOrigins)[line - 1];
+        return diag::Raise(code, origin.line, 0, std::wstring(), what, std::wstring(),
+                           origin.file);
+    }
+    return diag::Raise(code, line, 0, std::wstring(), what, std::wstring(), std::wstring());
+}
+
+// AtCode() for the complaints that belong to the file as a whole rather than to
+// one statement: no line, no caret, just the entry chart's name and the number.
+std::wstring AtFile(const wchar_t* code, const std::wstring& what) {
+    return diag::Raise(code, 0, 0, std::wstring(), what, std::wstring(), std::wstring());
+}
+
 bool ParseBool(const std::wstring& value, bool& out) {
     std::wstring v = Lower(value);
     if (v == L"1" || v == L"true" || v == L"yes" || v == L"on") {
@@ -772,7 +790,7 @@ bool ParseTransformPair(const std::wstring& value, CoordSystem& from, CoordSyste
     std::wstring t = value;
     Trim(t);
     if (t.size() < 3 || t.front() != L'(' || t.back() != L')') {
-        error = AtLine(line, L"<transform:(…)> 要写成 <transform:(起点坐标系, 终点坐标系)>");
+        error = AtCode(L"WM1006", line, L"<transform:(…)> 要写成 <transform:(起点坐标系, 终点坐标系)>");
         return false;
     }
     const std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
@@ -782,7 +800,7 @@ bool ParseTransformPair(const std::wstring& value, CoordSystem& from, CoordSyste
         return false;
     }
     if (!ParseCoordSystem(parts[0], from) || !ParseCoordSystem(parts[1], to)) {
-        error = AtLine(line, L"坐标系要写成 screen / (window,N) / (object,N)");
+        error = AtCode(L"WM1007", line, L"坐标系要写成 screen / (window,N) / (object,N)");
         return false;
     }
     return true;
@@ -815,7 +833,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     std::wstring t = inside;
     Trim(t);
     if (t.empty()) {
-        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
+        error = AtCode(L"WM1006", line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
                             L"<transform:(…)> / overlay / offset / group");
         return false;
     }
@@ -827,7 +845,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
         std::wstring name;
         std::wstring value;
         if (!SplitMarkPart(part, name, value)) {
-            error = AtLine(line, L"尖括号里要写 name=value，例如 <clock=1, window=(2,3)>");
+            error = AtCode(L"WM1006", line, L"尖括号里要写 name=value，例如 <clock=1, window=(2,3)>");
             return false;
         }
         if (name == L"clock" || name == L"c" || name == L"timer" || name == L"t") {
@@ -843,7 +861,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             std::wstring list = value;
             if (!list.empty() && list.front() == L'(') {
                 if (list.back() != L')') {
-                    error = AtLine(line, L"window=(…) 的括号没有闭合");
+                    error = AtCode(L"WM1008", line, L"window=(…) 的括号没有闭合");
                     return false;
                 }
                 items = SplitArgs(list.substr(1, list.size() - 2));
@@ -919,7 +937,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             mark.group = number;
             mark.hasGroup = true;
         } else {
-            error = AtLine(line, L"尖括号里不认识 “" + name +
+            error = AtCode(L"WM1005", line, L"尖括号里不认识 “" + name +
                                                   L"”，目前只有 clock / window / reference / transform / "
                                                   L"overlay / offset / group");
 
@@ -932,7 +950,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
         return false;
     }
     if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform) {
-        error = AtLine(line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
+        error = AtCode(L"WM1006", line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
                             L"<transform:(…)> / overlay / offset / group");
         return false;
     }
@@ -968,18 +986,18 @@ bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstrin
 
     std::vector<std::wstring> parts = SplitArgs(inner);
     if (parts.empty()) {
-        error = AtLine(line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
+        error = AtCode(L"WM1006", line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
         return true;
     }
 
     std::wstring name;
     std::wstring value;
     if (!SplitNamed(parts[0], name, value)) {
-        error = AtLine(line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
+        error = AtCode(L"WM1006", line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
         return true;
     }
     if (name != L"group" && name != L"g") {
-        error = AtLine(line, L"组标记只能写 =[group:N]");
+        error = AtCode(L"WM1011", line, L"组标记只能写 =[group:N]");
         return true;
     }
     if (!ParseInteger(value, tag.number) || tag.number < 1 || tag.number > 64) {
@@ -1660,7 +1678,8 @@ bool ShapeOutlineAt(const ChartShape& shape,
 // `createShape` arguments, shared by a chart's own declaration, by a module object
 // materialised on first mention, and by a one-off inline `shape: (...)` group.
 bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
-                    ChartShape& shape, bool& hasIndex, std::wstring& why);
+                    ChartShape& shape, bool& hasIndex, std::wstring& why,
+                    const wchar_t** code = nullptr);
 
 // The outline an object draws: the shape as written, with the generator
 // parameters the animation is moving laid over it, or the blend of two stored
@@ -1908,7 +1927,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         std::wstring t = raw;
         Trim(t);
         if (t.size() < 2 || t.front() != L'(' || t.back() != L')') {
-            error = AtLine(call.line, groupName + L" 要写成 (name: value, …)");
+            error = AtCode(L"WM1006", call.line, groupName + L" 要写成 (name: value, …)");
             return false;
         }
         for (const std::wstring& part : SplitArgs(t.substr(1, t.size() - 2))) {
@@ -1917,7 +1936,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             }
             std::wstring n, v;
             if (!SplitNamed(part, n, v)) {
-                error = AtLine(call.line, groupName + L" 的参数要写成 name: value");
+                error = AtCode(L"WM1006", call.line, groupName + L" 的参数要写成 name: value");
                 return false;
             }
             g.fields[Lower(n)] = v;
@@ -1976,7 +1995,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         shapeRef = UnquoteText(raw);
         Trim(shapeRef);
         if (shapeRef.empty()) {
-            error = AtLine(call.line, L"shape 要写成 (type: …) 或形状对象的编号 / 名字");
+            error = AtCode(L"WM1006", call.line, L"shape 要写成 (type: …) 或形状对象的编号 / 名字");
             return false;
         }
         hasShapeRef = true;
@@ -1989,7 +2008,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             continue;
         }
         if (!SplitNamed(arg, name, value)) {
-            error = AtLine(call.line, L"createObject 的参数要写成 name: value，例如 "
+            error = AtCode(L"WM1006", call.line, L"createObject 的参数要写成 name: value，例如 "
                                           L"createObject(index: 0, template: rect, x: 0.1, "
                                           L"y: 0.1, width: 0.8, height: 0.2)");
             return false;
@@ -2012,7 +2031,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             std::wstring inner = value;
             Trim(inner);
             if (inner.size() < 2 || inner.front() != L'(' || inner.back() != L')') {
-                error = AtLine(call.line, L"override 要写成 override:(size:(…), …)");
+                error = AtCode(L"WM1006", call.line, L"override 要写成 override:(size:(…), …)");
                 return false;
             }
             for (const std::wstring& part : SplitArgs(inner.substr(1, inner.size() - 2))) {
@@ -2047,7 +2066,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                    key == L"win" || key == L"anchor" || key == L"center") {
             top[key] = value;
         } else {
-            error = AtLine(call.line, L"createObject 不支持参数 “" + name + L"”");
+            error = AtCode(L"WM1005", call.line, L"createObject 不支持参数 “" + name + L"”");
             return false;
         }
     }
@@ -2141,7 +2160,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                         kv.second == L"1";
                 hasFixed = true;
             } else {
-                error = AtLine(call.line, L"size 不支持参数 “" + k + L"”");
+                error = AtCode(L"WM1005", call.line, L"size 不支持参数 “" + k + L"”");
                 return false;
             }
         }
@@ -2168,13 +2187,13 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 std::wstring p = kv.second;
                 Trim(p);
                 if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
-                    error = AtLine(call.line, L"anchor 要写成 (x, y)，例如 (0, 0)");
+                    error = AtCode(L"WM1006", call.line, L"anchor 要写成 (x, y)，例如 (0, 0)");
                     return false;
                 }
                 std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
                 if (pair.size() != 2 || !ParseNumber(pair[0], anchorX) ||
                     !ParseNumber(pair[1], anchorY)) {
-                    error = AtLine(call.line, L"anchor 要写成 (x, y)");
+                    error = AtCode(L"WM1006", call.line, L"anchor 要写成 (x, y)");
                     return false;
                 }
                 hasAnchor = true;
@@ -2182,18 +2201,18 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 std::wstring p = kv.second;
                 Trim(p);
                 if (p.size() < 2 || p.front() != L'(' || p.back() != L')') {
-                    error = AtLine(call.line, L"center 要写成 (x, y)，例如 (0.5, 0.5)");
+                    error = AtCode(L"WM1006", call.line, L"center 要写成 (x, y)，例如 (0.5, 0.5)");
                     return false;
                 }
                 std::vector<std::wstring> pair = SplitArgs(p.substr(1, p.size() - 2));
                 if (pair.size() != 2 || !ParseNumber(pair[0], centerX) ||
                     !ParseNumber(pair[1], centerY)) {
-                    error = AtLine(call.line, L"center 要写成 (x, y)");
+                    error = AtCode(L"WM1006", call.line, L"center 要写成 (x, y)");
                     return false;
                 }
                 hasCenter = true;
             } else {
-                error = AtLine(call.line, L"position 不支持参数 “" + k + L"”");
+                error = AtCode(L"WM1005", call.line, L"position 不支持参数 “" + k + L"”");
                 return false;
             }
         }
@@ -2216,7 +2235,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 } else if (mode == L"img" || mode == L"image" || mode == L"picture") {
                     obj.fillKind = FillKind::Image;
                 } else {
-                    error = AtLine(call.line, L"fill.type 要写成 none / color / img");
+                    error = AtCode(L"WM1007", call.line, L"fill.type 要写成 none / color / img");
                     return false;
                 }
                 hasFillType = true;
@@ -2229,7 +2248,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 obj.imagePath = UnquoteText(kv.second);
                 hasImagePath = !obj.imagePath.empty();
             } else {
-                error = AtLine(call.line, L"fill 不支持参数 “" + k + L"”");
+                error = AtCode(L"WM1005", call.line, L"fill 不支持参数 “" + k + L"”");
                 return false;
             }
         }
@@ -2246,7 +2265,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 } else if (mode == L"line" || mode == L"solid") {
                     obj.borderKind = BorderKind::Line;
                 } else {
-                    error = AtLine(call.line, L"border.type 要写成 none / line");
+                    error = AtCode(L"WM1007", call.line, L"border.type 要写成 none / line");
                     return false;
                 }
                 hasBorderType = true;
@@ -2264,7 +2283,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                            mode == L"dash-dot-dot") {
                     obj.borderLine = BorderLine::DashDotDot;
                 } else {
-                    error = AtLine(call.line, L"border.lineType 要写成 solid / dashed / "
+                    error = AtCode(L"WM1007", call.line, L"border.lineType 要写成 solid / dashed / "
                                                   L"dotted / dash_dot / dash_dot_dot");
                     return false;
                 }
@@ -2289,7 +2308,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                     lit.unit == InlineUnit::Percent;
                 hasBorderThick = true;
             } else {
-                error = AtLine(call.line, L"border 不支持参数 “" + k + L"”");
+                error = AtCode(L"WM1005", call.line, L"border 不支持参数 “" + k + L"”");
                 return false;
             }
         }
@@ -2311,7 +2330,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 } else if (mode == L"right") {
                     align = TextAlign::Right;
                 } else {
-                    error = AtLine(call.line, L"text.align 要写成 left / center / right");
+                    error = AtCode(L"WM1007", call.line, L"text.align 要写成 left / center / right");
                     return false;
                 }
             } else if (k == L"direction" || k == L"dir") {
@@ -2321,7 +2340,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 } else if (mode == L"v" || mode == L"vertical") {
                     direction = TextDirection::Vertical;
                 } else {
-                    error = AtLine(call.line, L"text.direction 要写成 horizontal / vertical");
+                    error = AtCode(L"WM1007", call.line, L"text.direction 要写成 horizontal / vertical");
                     return false;
                 }
             } else if (k == L"margin") {
@@ -2334,7 +2353,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                     parts.push_back(p);
                 }
                 if (parts.size() != 1 && parts.size() != 2 && parts.size() != 4) {
-                    error = AtLine(call.line, L"text.margin 要写成 0、(上下, 左右) 或 (上, 右, 下, 左)");
+                    error = AtCode(L"WM1006", call.line, L"text.margin 要写成 0、(上下, 左右) 或 (上, 右, 下, 左)");
                     return false;
                 }
                 auto Num = [&](const std::wstring& s, double& out) -> bool {
@@ -2375,7 +2394,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                     for (const std::wstring& part : SplitArgs(f.substr(1, f.size() - 2))) {
                         std::wstring n, v;
                         if (!SplitNamed(part, n, v)) {
-                            error = AtLine(call.line, L"font 的参数要写成 name: value");
+                            error = AtCode(L"WM1006", call.line, L"font 的参数要写成 name: value");
                             return false;
                         }
                         const std::wstring fn = Lower(n);
@@ -2397,7 +2416,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                         } else if (fn == L"italic") {
                             obj.italic = Lower(v) == L"true" || Lower(v) == L"yes" || v == L"1";
                         } else {
-                            error = AtLine(call.line, L"font 不支持参数 “" + n + L"”");
+                            error = AtCode(L"WM1005", call.line, L"font 不支持参数 “" + n + L"”");
                             return false;
                         }
                     }
@@ -2406,7 +2425,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 }
                 hasFont = true;
             } else {
-                error = AtLine(call.line, L"text 不支持参数 “" + k + L"”");
+                error = AtCode(L"WM1005", call.line, L"text 不支持参数 “" + k + L"”");
                 return false;
             }
         }
@@ -2588,7 +2607,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 hasSpace = true;
                 spaceView = true;
             } else {
-                error = AtLine(call.line, L"space 要写成 screen 或 view");
+                error = AtCode(L"WM1007", call.line, L"space 要写成 screen 或 view");
                 return false;
             }
         }
@@ -2612,7 +2631,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             hasSpace = true;
             spaceView = true;
         } else {
-            error = AtLine(call.line, L"space 要写成 screen 或 view");
+            error = AtCode(L"WM1007", call.line, L"space 要写成 screen 或 view");
             return false;
         }
     }
@@ -2781,7 +2800,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
 }
 
 bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& color,
-                           bool& hasIndex, std::wstring& why) {
+                           bool& hasIndex, std::wstring& why, const wchar_t** code = nullptr) {
     bool hasType = false;
     bool hasRgb = false;
     bool hasTransparent = false;
@@ -2915,6 +2934,9 @@ bool ParseGroupedColorArgs(const std::vector<std::wstring>& args, ChartColor& co
                 return false;
             } else {
                 why = L"createColor 不支持参数 “" + name + L"”";
+                if (code != nullptr) {
+                    *code = L"WM1005";
+                }
                 return false;
             }
         }
@@ -3353,7 +3375,8 @@ bool ResolveShapeState(const Chart& chart, const Clock& clock, int objectIndex,
 // `type` may also be `polygon` (with `points:`), `path` (with `path:"…"`), or the
 // name of a registered generator, whose parameters are passed through untouched.
 bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
-                    ChartShape& shape, bool& hasIndex, std::wstring& why) {
+                    ChartShape& shape, bool& hasIndex, std::wstring& why,
+                    const wchar_t** code) {
     bool hasType = false;
     bool basic = false;                 // rectangle / round / rounded
     bool hasPath = false;
@@ -3450,6 +3473,9 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
         }
         if (!params.empty()) {
             why = L"createShape 不支持参数 “" + params.front().first + L"”";
+            if (code != nullptr) {
+                *code = L"WM1005";
+            }
             return false;
         }
         return true;
@@ -3570,7 +3596,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     }
 
     if (text.empty()) {
-        error = L"谱面是空的";
+        error = AtFile(L"WM1001", L"谱面是空的");
         return false;
     }
 
@@ -3682,7 +3708,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         if (t.empty()) {
-            error = AtLine(line.number, L"只有一个组标记，前面没有语句");
+            error = AtCode(L"WM1011", line.number, L"只有一个组标记，前面没有语句");
             return false;
         }
         // A bare "{" opens a plain block, and "{ statement }" on one line is a
@@ -3719,7 +3745,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
             } else if (rest == L"{") {
                 if (hasTag) {
-                    error = AtLine(line.number, L"组标记要写在块的“}”后面，例如 { ... }=[group:2]");
+                    error = AtCode(L"WM1011", line.number, L"组标记要写在块的“}”后面，例如 { ... }=[group:2]");
                     return false;
                 }
                 items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark, GroupTag{}, L""));
@@ -3765,7 +3791,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             if (open == std::wstring::npos || items[i].text.back() != L')') {
-                error = AtLine(items[i].line, L"插件语句 “" + verb + L"” 要写成 “" + verb +
+                error = AtCode(L"WM1006", items[i].line, L"插件语句 “" + verb + L"” 要写成 “" + verb +
                                                   L"(...)”，后面不要再跟 <…>");
                 return false;
             }
@@ -4160,7 +4186,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         if (item.kind == ItemKind::CloseGroup) {
             if (blocks.empty()) {
-                error = AtLine(item.line, L"多了一个“}”，前面没有开块的语句");
+                error = AtCode(L"WM1009", item.line, L"多了一个“}”，前面没有开块的语句");
                 return false;
             }
             if (blocks.back().transform >= 0) {
@@ -4222,11 +4248,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         while (ParenDepth(statement) > 0) {
             ++i;
             if (i >= items.size()) {
-                error = AtLine(firstLine, L"括号没有闭合的“)”");
+                error = AtCode(L"WM1008", firstLine, L"括号没有闭合的“)”");
                 return false;
             }
             if (items[i].kind != ItemKind::Statement) {
-                error = AtLine(firstLine, L"括号没有闭合的“)”");
+                error = AtCode(L"WM1008", firstLine, L"括号没有闭合的“)”");
                 return false;
             }
             statement += L" ";
@@ -4301,7 +4327,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         }
         if (close >= statement.size()) {
-            error = AtLine(firstLine, L"括号没有闭合的“)”");
+            error = AtCode(L"WM1008", firstLine, L"括号没有闭合的“)”");
             return false;
         }
         std::wstring args = statement.substr(open + 1, close - open - 1);
@@ -4314,11 +4340,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         Trim(tail);
         if (!tail.empty()) {
             if (tail.size() >= 3 && tail.front() == L'<' && tail.back() == L'>') {
-                error = AtLine(firstLine, L"尖括号要写在行首。把“" + tail +
+                error = AtCode(L"WM1010", firstLine, L"尖括号要写在行首。把“" + tail +
                                               L"”单独放一行，写在这条语句前面");
                 return false;
             }
-            error = AtLine(firstLine, L"语句后面多了“" + tail + L"”；尖括号标记要写在行首");
+            error = AtCode(L"WM1010", firstLine, L"语句后面多了“" + tail + L"”；尖括号标记要写在行首");
             return false;
         }
         // transform(overlay: …, offset: …, group: N) is a header for the two
@@ -4367,7 +4393,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }
                 } else {
-                    error = AtLine(firstLine, L"transform 不支持参数 “" + name + L"”");
+                    error = AtCode(L"WM1005", firstLine, L"transform 不支持参数 “" + name + L"”");
                     return false;
                 }
             }
@@ -4692,7 +4718,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (call.group != 0) {
-            error = AtLine(call.line, L"组标记只能加在动作上，createWindow 不能打组");
+            error = AtCode(L"WM1011", call.line, L"组标记只能加在动作上，createWindow 不能打组");
             return false;
         }
 
@@ -4712,7 +4738,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring name;
             std::wstring value;
             if (!SplitNamed(arg, name, value)) {
-                error = AtLine(call.line, L"createWindow 的参数要写成 name: value，例如 "
+                error = AtCode(L"WM1006", call.line, L"createWindow 的参数要写成 name: value，例如 "
                                               L"createWindow(index: 1, x: 0, y: 0, width: 400, "
                                               L"height: 300, layer: 1.0)");
                 return false;
@@ -4778,7 +4804,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                L"createWindow 目前只接受 index / x / y / width / height / layer / anchor");
                 return false;
             } else {
-                error = AtLine(call.line, L"createWindow 不支持参数 “" + name + L"”");
+                error = AtCode(L"WM1005", call.line, L"createWindow 不支持参数 “" + name + L"”");
                 return false;
             }
         }
@@ -4827,7 +4853,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
-            error = AtLine(call.line, L"createColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            error = AtCode(L"WM1011", call.line, L"createColor 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
             return false;
         }
         if (call.reference >= 0 || call.hasTransform) {
@@ -4838,8 +4864,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         color.line = call.line;
         bool hasIndex = false;
         std::wstring why;
-        if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
-            error = AtLine(call.line, L"createColor：" + why);
+        const wchar_t* code = L"WM1006";
+        if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why, &code)) {
+            error = AtCode(code, call.line, why.rfind(L"createColor", 0) == 0
+                                               ? why
+                                               : L"createColor：" + why);
             return false;
         }
         if (!hasIndex) {
@@ -4863,7 +4892,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty() || call.group != 0) {
-            error = AtLine(call.line, L"createShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
+            error = AtCode(L"WM1011", call.line, L"createShape 只能写在顶层，不能挂计时器 / 窗口 / 组标记");
             return false;
         }
         if (call.reference >= 0 || call.hasTransform) {
@@ -4874,8 +4903,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         shape.line = call.line;
         bool hasIndex = false;
         std::wstring why;
-        if (!ParseShapeArgs(SplitArgs(call.args), chartPercent, shape, hasIndex, why)) {
-            error = AtLine(call.line, L"createShape：" + why);
+        const wchar_t* code = L"WM1006";
+        if (!ParseShapeArgs(SplitArgs(call.args), chartPercent, shape, hasIndex, why, &code)) {
+            error = AtCode(code, call.line, why.rfind(L"createShape", 0) == 0
+                                               ? why
+                                               : L"createShape：" + why);
             return false;
         }
         if (!hasIndex) {
@@ -4903,7 +4935,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (call.group != 0) {
-            error = AtLine(call.line, L"组标记只能加在动作上，createObject 不能打组");
+            error = AtCode(L"WM1011", call.line, L"组标记只能加在动作上，createObject 不能打组");
             return false;
         }
 
@@ -4991,7 +5023,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (call.group != 0) {
-            error = AtLine(call.line, L"组标记只能加在动作上，bindWindow 不能打组");
+            error = AtCode(L"WM1011", call.line, L"组标记只能加在动作上，bindWindow 不能打组");
             return false;
         }
 
@@ -5008,7 +5040,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring name;
             std::wstring value;
             if (!SplitNamed(arg, name, value)) {
-                error = AtLine(call.line, L"bindWindow 的参数要写成 name: value，例如 "
+                error = AtCode(L"WM1006", call.line, L"bindWindow 的参数要写成 name: value，例如 "
                                               L"bindWindow(index: 0, target: \"记事本\")");
                 return false;
             }
@@ -5048,7 +5080,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 error = AtLine(call.line, L"bindWindow 只按标题绑定，hwnd 请在操作面板里手动绑");
                 return false;
             } else {
-                error = AtLine(call.line, L"bindWindow 不支持参数 “" + name + L"”（可用 index / target / match）");
+                error = AtCode(L"WM1005", call.line, L"bindWindow 不支持参数 “" + name + L"”（可用 index / target / match）");
                 return false;
             }
         }
@@ -5105,7 +5137,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring name;
             std::wstring value;
             if (!SplitNamed(arg, name, value)) {
-                error = AtLine(call.line, L"createClock 的参数要写成 name: value，例如 createClock(number: 1, start: 300)");
+                error = AtCode(L"WM1006", call.line, L"createClock 的参数要写成 name: value，例如 createClock(number: 1, start: 300)");
                 return false;
             }
             if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
@@ -5210,7 +5242,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         if (fn == L"createclock" || fn == L"create_clock") {
             if (call.group != 0) {
-                error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
+                error = AtCode(L"WM1011", call.line, L"组标记只能加在 movePosition / controlSize 上");
                 return false;
             }
             continue;
@@ -5240,7 +5272,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 std::wstring name;
                 std::wstring value;
                 if (!SplitNamed(arg, name, value)) {
-                    error = AtLine(call.line, L"tangent 的参数要写成 group: N, mod: easein");
+                    error = AtCode(L"WM1006", call.line, L"tangent 的参数要写成 group: N, mod: easein");
                     return false;
                 }
                 if (name == L"group" || name == L"g" || name == L"number" || name == L"num") {
@@ -5257,13 +5289,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     hasMod = true;
                 } else {
-                    error = AtLine(call.line, L"tangent 不支持参数 “" + name + L"”（目前只有 group / mod）");
+                    error = AtCode(L"WM1005", call.line, L"tangent 不支持参数 “" + name + L"”（目前只有 group / mod）");
                     return false;
                 }
             }
 
             if (!hasNumber || !hasMod) {
-                error = AtLine(call.line, L"tangent 需要写成 tangent(group: N, mod: easein)");
+                error = AtCode(L"WM1006", call.line, L"tangent 需要写成 tangent(group: N, mod: easein)");
                 return false;
             }
             tangents.push_back(Tangent{ call.line, number, curve });
@@ -5415,7 +5447,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     } else if (positional == 1) {
                         t2 = n;
                     } else {
-                        error = AtLine(call.line, L"animateParameter 前两个参数是时间，之后要写成 "
+                        error = AtCode(L"WM1006", call.line, L"animateParameter 前两个参数是时间，之后要写成 "
                                                       L"object: window(0), parameter: x, value: (from, to)");
                         return false;
                     }
@@ -5457,7 +5489,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     if (value.size() < 3 || value.back() != L')' ||
                         value.find(L'(') == std::wstring::npos) {
-                        error = AtLine(call.line, L"animateParameter 的 object 要写成 object: obj(N)"
+                        error = AtCode(L"WM1006", call.line, L"animateParameter 的 object 要写成 object: obj(N)"
                                                       L"window(0) / clock(2) / obj(3)");
                         return false;
                     }
@@ -5557,7 +5589,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }
                     if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
-                        error = AtLine(call.line, L"animateParameter 的 value 要写成 (初值, 末值)");
+                        error = AtCode(L"WM1006", call.line, L"animateParameter 的 value 要写成 (初值, 末值)");
                         return false;
                     }
                     valueText = value.substr(1, value.size() - 2);
@@ -5611,7 +5643,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }
                     if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
-                        error = AtLine(call.line, L"animateParameter 的 window 要写成 (1, 2)");
+                        error = AtCode(L"WM1006", call.line, L"animateParameter 的 window 要写成 (1, 2)");
                         return false;
                     }
                     hasWindowTarget = true;
@@ -5654,7 +5686,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 const int slot = SlotOf(lowerName);
                 if (slot < 0) {
-                    error = AtLine(call.line, L"animateParameter 不支持参数 “" + name +
+                    error = AtCode(L"WM1005", call.line, L"animateParameter 不支持参数 “" + name +
                                                   L"”（可用 x / y / width / height / bpm）");
                     return false;
                 }
@@ -6606,7 +6638,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             // Visibility is a timed statement like any other: times follow the
             // clock it sits in, and <window=(…)> supplies the default targets.
             if (call.group != 0) {
-                error = AtLine(call.line, L"组标记只能加在动作上，showObject 不能打组");
+                error = AtCode(L"WM1011", call.line, L"组标记只能加在动作上，showObject 不能打组");
                 return false;
             }
 
@@ -6632,7 +6664,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     } else if (positional == 1) {
                         t2 = n;
                     } else {
-                        error = AtLine(call.line, L"showObject 前两个参数是时间，之后要写成 "
+                        error = AtCode(L"WM1006", call.line, L"showObject 前两个参数是时间，之后要写成 "
                                                       L"object: N, window: (0, 1)");
                         return false;
                     }
@@ -6663,7 +6695,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     std::wstring inner = value;
                     if (!inner.empty() && inner.front() == L'(') {
                         if (inner.back() != L')') {
-                            error = AtLine(call.line, L"showObject 的 window 要写成 (0, 1) 或单个编号");
+                            error = AtCode(L"WM1006", call.line, L"showObject 的 window 要写成 (0, 1) 或单个编号");
                             return false;
                         }
                         inner = inner.substr(1, inner.size() - 2);
@@ -6686,13 +6718,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     continue;
                 }
-                error = AtLine(call.line, L"showObject 不支持参数 “" + name +
+                error = AtCode(L"WM1005", call.line, L"showObject 不支持参数 “" + name +
                                               L"”（目前只有 object / window）");
                 return false;
             }
 
             if (positional < 2) {
-                error = AtLine(call.line, L"showObject 需要写成 "
+                error = AtCode(L"WM1006", call.line, L"showObject 需要写成 "
                                               L"showObject(t1, t2, object: N, window: (0, 1))");
                 return false;
             }
@@ -6761,7 +6793,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     } else if (positional == 1) {
                         t2 = n;
                     } else {
-                        error = AtLine(call.line, L"controlState 前两个参数是时间，之后要写成 "
+                        error = AtCode(L"WM1006", call.line, L"controlState 前两个参数是时间，之后要写成 "
                                                       L"position: (…) / size: (…)");
                         return false;
                     }
@@ -6771,12 +6803,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 if (name != L"position" && name != L"pos" && name != L"move" &&
                     name != L"size" && name != L"controlsize") {
-                    error = AtLine(call.line, L"controlState 不支持参数 “" + name +
+                    error = AtCode(L"WM1005", call.line, L"controlState 不支持参数 “" + name +
                                                   L"”（目前只有 position / size）");
                     return false;
                 }
                 if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
-                    error = AtLine(call.line, L"controlState 的 " + name + L" 要写成 (…)");
+                    error = AtCode(L"WM1006", call.line, L"controlState 的 " + name + L" 要写成 (…)");
                     return false;
                 }
 
@@ -6806,7 +6838,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
 
             if (positional < 2) {
-                error = AtLine(call.line, L"controlState 需要写成 "
+                error = AtCode(L"WM1006", call.line, L"controlState 需要写成 "
                                               L"controlState(t1, t2, position: (…), size: (…))");
                 return false;
             }
@@ -6819,7 +6851,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             if (hasSize && sizeNums.size() != 4) {
-                error = AtLine(call.line, L"controlState 的 size 要写成 (w0, h0, w1, h1)，固定两组宽高");
+                error = AtCode(L"WM1006", call.line, L"controlState 的 size 要写成 (w0, h0, w1, h1)，固定两组宽高");
                 return false;
             }
 
@@ -6904,7 +6936,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
             if (v.size() < 6 || (v.size() - 2) % 2 != 0) {
-                error = AtLine(call.line, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");
+                error = AtCode(L"WM1006", call.line, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");
                 return false;
             }
             MoveSegment seg{};
@@ -6937,7 +6969,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         if (call.transform >= 0) {
                 TransformSegment& tr = pairs[call.transform];
                 if (tr.group != 0 && seg.group != 0 && tr.group != seg.group) {
-                    error = AtLine(call.line, L"transform 的组号和语句上的组标记不一致");
+                    error = AtCode(L"WM1011", call.line, L"transform 的组号和语句上的组标记不一致");
                     return false;
                 }
                 if (seg.hasTransform &&
@@ -6999,7 +7031,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 ++ordinal;
             }
             if (v.size() != 6) {
-                error = AtLine(call.line, L"controlSize 需要写成 controlSize(t1, t2, w0, h0, w1, h1)，宽高固定两组");
+                error = AtCode(L"WM1006", call.line, L"controlSize 需要写成 controlSize(t1, t2, w0, h0, w1, h1)，宽高固定两组");
                 return false;
             }
             SizeSegment seg{};
@@ -7029,7 +7061,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             clock->sizes.push_back(std::move(seg));
         } else if (fn == L"adjustclock" || fn == L"adjust") {
             if (call.group != 0) {
-                error = AtLine(call.line, L"组标记只能加在 movePosition / controlSize 上");
+                error = AtCode(L"WM1011", call.line, L"组标记只能加在 movePosition / controlSize 上");
                 return false;
             }
             if (call.clockNumber != 0) {
@@ -7060,7 +7092,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     } else if (positional == 1) {
                         t2 = n;
                     } else {
-                        error = AtLine(call.line, L"adjustClock 前两个参数是时间，之后要写成 name: value");
+                        error = AtCode(L"WM1006", call.line, L"adjustClock 前两个参数是时间，之后要写成 name: value");
                         return false;
                     }
                     ++positional;
@@ -7074,7 +7106,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     hasNumber = true;
                 } else if (name == L"bpm" || name == L"speed") {
                     if (!ParsePair(value, fromBpm, toBpm) || fromBpm <= 0.0 || toBpm <= 0.0) {
-                        error = AtLine(call.line, L"adjustClock 的 bpm 要写成 bpm: (初值, 末值)，两个都要大于 0");
+                        error = AtCode(L"WM1006", call.line, L"adjustClock 的 bpm 要写成 bpm: (初值, 末值)，两个都要大于 0");
                         return false;
                     }
                     hasBpm = true;
@@ -7084,13 +7116,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                                   L"”：存在时长和起始时间是计时器的身份，不该随时间变");
                     return false;
                 } else {
-                    error = AtLine(call.line, L"adjustClock 不支持参数 “" + name + L"”（目前只有 bpm）");
+                    error = AtCode(L"WM1005", call.line, L"adjustClock 不支持参数 “" + name + L"”（目前只有 bpm）");
                     return false;
                 }
             }
 
             if (positional < 2) {
-                error = AtLine(call.line, L"adjustClock 需要写成 adjustClock(t1, t2, number: N, bpm: (初值, 末值))");
+                error = AtCode(L"WM1006", call.line, L"adjustClock 需要写成 adjustClock(t1, t2, number: N, bpm: (初值, 末值))");
                 return false;
             }
             if (!hasNumber) {
@@ -7146,18 +7178,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             };
             for (const auto& renamed : kRenamed) {
                 if (fn == renamed.was) {
-                    error = AtLine(call.line, L"“" + call.name + L"” 改名了，现在写 " +
+                    error = AtCode(L"WM1004", call.line, L"“" + call.name + L"” 改名了，现在写 " +
                                                   renamed.now);
                     return false;
                 }
             }
-            error = AtLine(call.line, L"不认识的函数 “" + call.name + L"”");
+            error = AtCode(L"WM1003", call.line, L"不认识的函数 “" + call.name + L"”");
             return false;
         }
     }
 
     if (chart.Empty() && pairs.empty()) {
-        error = L"谱面里没有任何 movePosition / controlSize / animateParameter / createObject";
+        error = AtFile(L"WM1002", L"谱面里没有任何 movePosition / controlSize / animateParameter / createObject");
         return false;
     }
     for (const Tangent& t : tangents) {

@@ -22,6 +22,19 @@ const std::vector<CodeInfo> kCodes = {
     { L"PRE3006", Level::Error,      L"插件未安装" },
     { L"PRE3007", Level::Error,      L"插件版本不满足" },
     { L"PRE3008", Level::Suggestion, L"插件未使用" },
+
+    // WM1xxx -- the shape of a statement: the words, the brackets, the order.
+    { L"WM1001", Level::Error, L"谱面为空" },
+    { L"WM1002", Level::Error, L"没有动作" },
+    { L"WM1003", Level::Error, L"语句不认识" },
+    { L"WM1004", Level::Error, L"语句改名了" },
+    { L"WM1005", Level::Error, L"参数名不认识" },
+    { L"WM1006", Level::Error, L"写法不对" },
+    { L"WM1007", Level::Error, L"取值不认识" },
+    { L"WM1008", Level::Error, L"括号没闭合" },
+    { L"WM1009", Level::Error, L"多余的花括号" },
+    { L"WM1010", Level::Error, L"尖括号位置错" },
+    { L"WM1011", Level::Error, L"位置不对" },
 };
 
 std::wstring& EntryReadable() {

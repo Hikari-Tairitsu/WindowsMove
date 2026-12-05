@@ -3877,3 +3877,61 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
 - 渲染入口：`diag::Raise(code, line, column, subject, message, hint, file)`。
 - 现在 error 仍是单条字符串；要做"一次列全部诊断"，得把 `std::wstring& error` 换成
   diag::Diagnostic 列表 —— 这是迁 WM 时顺手该做的一步。
+================================================================================
+2026-12-05 报错码：WM1 段（语句骨架）11 条
+================================================================================
+
+【一、做了什么】
+- kCodes 加 WM1001–WM1011：谱面为空、没有动作、语句不认识、语句改名了、参数名不认识、
+  写法不对、取值不认识、括号没闭合、多余的花括号、尖括号位置错、位置不对。
+- chart.cpp 加两个包裹函数：
+    AtCode(code, line, what)  —— 走 g_lineOrigins 映射回原文件行，再 diag::Raise
+    AtFile(code, what)        —— 整份谱面级的问题，无行号、无 caret
+  迁移因此变成"一处一行"的机械替换，文案本体不动。
+- 85 个调用点挂上编号（418 → 333 个裸 AtLine）。分布：
+  WM1005 18、WM1006 41、WM1007 8、WM1011 12、WM1008 4、WM1010 2、其余各 1。
+- 参数解析里的 "不支持参数" 走 why 出参，两条解析函数（ParseGroupedColorArgs /
+  ParseShapeArgs）多带一个可选 const wchar_t** code；命中的分支置 WM1005，其余默认 WM1006。
+  createColor / createShape 的调用端顺带修掉 "createShape：createShape 的…" 重复前缀。
+- ERRORS.md：第 3 节总表 +11 行、第 4 节加 WM1 段逐条、第 5 节加 11 条症状反查。
+- CHANGELOG 加 "报错码 WM1 段" 一节。
+
+【二、踩的坑与裁定】
+- 一开始想按"一个语句一个码"迁，太细；改成按"一句话站不站得住"的七个原因分组，
+  11 个码覆盖 85 个点。取名一律用"现象"（写法不对 / 取值不认识），不用"参数错误"。
+- "取值不认识" 和 "写法不对" 的分界：值是固定选项之一 →  WM1007；形状/括号/字段名缺失
+  → WM1006。fill.type / border.type / border.lineType / text.align / text.direction /
+  space / 坐标系 七处归 WM1007。
+- 组标记那条从"组标记位置错"改名为 "位置不对"：实际报的错误里有一半不是组标记，而是
+  声明类语句挂了计时器 / 窗口，或 transform 组号对不上。
+- 8 个 error = L"…" 直接赋值点：谱面为空、没有动作两条已走 AtFile；剩下 6 条
+  （clock 块没闭合、Units/BPM 缺一、主计时器没动作、clock 起止时间为 0 等）
+  属于 WM2/WM3 段，留给下一轮。
+- 列号仍是 0：WM 段的列号要等 token 级定位，现在只有行号。这是已知缺口，不是漏做。
+
+【三、验证】
+- build 通过，无 error / warning（/WX）。
+- --selftest [PASS] 0 failure；六处子串断言因文案未改而全部继续有效。
+- 九个 WM1 用例在 E:\DoubaoScratch\tmp\wm1\（param / verb / enum / brace / place /
+  tagpos / empty / …），逐条对过输出：
+    param.wmc(1): 错误 WM1005: createWindow 不支持参数 “foo”
+    verb.wmc(2): 错误 WM1003: 不认识的函数 “movee”
+    enum.wmc(2): 错误 WM1007: fill.type 要写成 none / color / img
+    brace.wmc(2): 错误 WM1008: 括号没有闭合的“)”
+    place.wmc(2): 错误 WM1011: 组标记只能加在动作上，createObject 不能打组
+    tagpos.wmc(2): 错误 WM1010: 尖括号要写在行首。把“<clock=1>”单独放一行…
+- 仓库 12 张谱面 --check 无假报。
+
+【四、下一步】
+1. WM2 段（时间与单位）：不是数字 / 单位不对 / 时间区间反过来 / 时长 0 / 时间超出 Duration。
+2. WM3 段（窗口与绑定）、WM4（对象与形状）、WM5（组与 transform）、WM6（颜色与缓动）。
+3. 已确认裸 AtLine 还剩 333 个；按段推进，每段迁完 put 一次 selftest。
+4. 列号：先给语句起始列，再挑高频码上 token 列。
+5. 多诊断（一次列全部）仍未做，需要解析器错误恢复，属于专门一轮。
+
+【五、下一轮的接口】
+- 加码：改 src\diagnostics.cpp 的 kCodes + docs\ERRORS.md 第 3 节 + 第 4、5 节。
+- 挂码：chart.cpp 里把 AtLine(x, msg) 换成 AtCode(L"WMxxxx", x, msg)；
+  整份谱面级用 AtFile(L"WMxxxx", msg)。
+- 提醒：AtCode 只吃 (code, line, message)；要带对象和 note 时直接用
+  diag::Raise(code, line, column, subject, message, hint, file)。
