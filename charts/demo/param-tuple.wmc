@@ -1,0 +1,47 @@
+// 多元组：一条 animateParameter 驱动好几条通道。
+//
+//   parameter: (object.x, object.y, object.scale, object.transparent)
+//   value:     ((初值…), (末值…))
+//
+// 它和「一条通道一行」完全等价——内核派发前就把它拆成每条通道一条普通语句，
+// 时间、目标、单位逐字沿用。所以「同时移动、放大、淡入」本来要写四行，
+// 现在一行就说清楚了，而重叠检查、缓动、编译、.wmb 都不知道有元组这回事。
+//
+// 第一条是四通道同时走；第二条只动两个通道，用来对照「不是四通道也照写」。
+
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:2400
+Loop:1
+
+createWindow(index: 0, x: 0.10, y: 0.12, width: 0.80, height: 0.72, layer: 0)
+
+createColor(index: 0, type: pure, rgb: "#0E1218", transparent: 0)
+createColor(index: 1, type: pure, rgb: "#4CC9F0", transparent: 0)
+createColor(index: 2, type: pure, rgb: "#F72585", transparent: 0)
+
+createObject(index: 0, window: 0, space: view,
+             shape: (type: round, radius: 0.10),
+             size: (width: 0.18, height: 0.18),
+             position: (x: 0.10, y: 0.35, layer: 0),
+             fill: (type: color, color: 1))
+
+createObject(index: 1, window: 0, space: view,
+             shape: (type: rect),
+             size: (width: 0.10, height: 0.10),
+             position: (x: 0.80, y: 0.12, layer: 0),
+             fill: (type: color, color: 2))
+
+// 四通道：位置、尺寸、透明度一起走。
+animateParameter(0, 2000, object: obj(0),
+                 parameter: (object.x, object.y, object.scale, object.transparent),
+                 value: ((0.10, 0.35, 0.60, 0.00), (0.60, 0.10, 1.40, 1.00)))
+
+// 两通道：同一条语句里只挑两个参数也照样写。
+animateParameter(400, 2200, object: obj(1),
+                 parameter: (object.degree, object.scale),
+                 value: ((0.0, 0.70), (180.0, 1.80)))
+
+// 回程只动 x，说明元组和单通道写法可以混用。
+animateParameter(2000, 2400, object: obj(0), parameter: object.x, value: (0.60, 0.58))

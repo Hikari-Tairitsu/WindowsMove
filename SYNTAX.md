@@ -248,6 +248,21 @@ animateParameter(0, 500, clock: 2, bpm: (120, 360))          旧写法，仍然�
 
 简写里的 `window` / `clock` 与 `object` 不能混用；`parameter: x` 与 `x: (…)` 也不能混用（两者同时出现会报错）。
 
+**多参数**：`parameter:` 写成多元组，`value:` 写成两段多元组，一条语句驱动好几条通道：
+
+```
+animateParameter(0, 900, object: obj(1),
+                 parameter: (object.x, object.y, object.scale, object.transparent),
+                 value: ((0.10, 0.10, 0.50, 0.00), (0.60, 0.45, 1.40, 1.00)))
+```
+
+- 它和「一条通道一行」**完全等价**：内核在派发前就把它拆成每条通道一条普通语句，时间、目标、作用域、单位逐字沿用，所以后面的重叠检查、缓动、编译、`.wmb` 都不知道有元组这回事
+- 通道数必须和两段值的个数一一对应；`value:` 必须正好两段
+- 每条通道保留自己写的单位后缀（`10px`、`20%`），但字段仍然只接受对象/窗口声明时用的那套单位
+- `object.shape`（整体轮廓变形）不能进多元组：它要两端轮廓而不是两个数字，请单独写一条
+- 单通道写法（`parameter: object.x, value: (0.1, 0.5)`）继续有效；元组里的通道本身不受限，`window[0].x`、`object[1].shape.width` 这类点路径照样能写
+- 元组跨越换行也没问题，和普通语句一样可以换行续写
+
 ---
 
 ## 5. 窗口声明：`createWindow(index: N, x: …, y: …, width: …, height: …, layer: …, anchor: …)`
@@ -1072,6 +1087,9 @@ tangent(group: 3, mod: bounce-out)  // 撞到终点后弹几下
 | `animateParameter` 指向窗口却写了 `bpm` | 报错 |
 | `animateParameter` 的 `bpm` 写成非数字/越界/改主计时器 | 报错 |
 | `animateParameter` 的值不是恰好两个数 | 报错："要写成 (初值, 末值) 两个数" |
+| `animateParameter` 的 `parameter:` 写成多元组，`value:` 却不是 `((初值…), (末值…))` | 报错，说明要两段多元组 |
+| `animateParameter` 的多元组通道数与两段值的个数对不上 | 报错，报出三个数字 |
+| `animateParameter` 的多元组里放 `object.shape` | 报错："要两端形状，不是两个数字" |
 | `animateParameter` 同一参数时段重叠 | 报错，带行号 |
 | `animateParameter` 写了不认识的参数（如 `rotation`） | 报错并列出可用参数 |
 | `<window=(…)>` 写了没声明过的编号（`0` 除外） | 报错，带行号 |

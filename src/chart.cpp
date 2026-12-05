@@ -4044,6 +4044,177 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
     }
 
+    // One animateParameter, several channels at once:
+    //
+    //   animateParameter(0, 900, object: obj(1),
+    //                    parameter: (x, y, width),
+    //                    value: ((0.1, 0.2, 0.3), (0.5, 0.6, 0.7)))
+    //
+    // A tuple of parameters with a tuple of start values and a tuple of end
+    // values. It is spelled out here, before dispatch, as one ordinary statement
+    // per channel: each keeps the times, target, scope and units of the original,
+    // so a per-channel unit (`10px, 20%`) travels untouched. The dispatcher below
+    // therefore never learns that a tuple was ever written.
+    {
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (items[i].kind != ItemKind::Statement) {
+                continue;
+            }
+            const std::size_t open = items[i].text.find(L'(');
+            if (open == std::wstring::npos) {
+                continue;
+            }
+            std::wstring verb = items[i].text.substr(0, open);
+            Trim(verb);
+            const std::wstring lower = Lower(verb);
+            if (lower != L"animateparameter" && lower != L"animateparam" &&
+                lower != L"animate_parameter") {
+                continue;
+            }
+
+            // A call may continue over several lines; the dispatcher would join it
+            // there, so this pass has to join it the same way to see the whole
+            // argument list. Items are only rewritten when a tuple is actually
+            // found, so an ordinary multi-line call is left for the dispatcher.
+            std::wstring full = items[i].text;
+            std::size_t consumed = 1;
+            while (ParenDepth(full) > 0 && i + consumed < items.size() &&
+                   items[i + consumed].kind == ItemKind::Statement) {
+                full += L' ';
+                full += items[i + consumed].text;
+                ++consumed;
+            }
+            if (ParenDepth(full) != 0 || full.back() != L')') {
+                continue;   // unclosed: the dispatcher reports it with the right line
+            }
+
+            const std::wstring args = full.substr(open + 1, full.size() - open - 2);
+            std::vector<std::wstring> pieces = SplitArgs(args);
+
+            // Find the two arguments this pass cares about, and whether the
+            // parameter list is a tuple at all.
+            std::size_t paramAt = pieces.size();
+            std::size_t valueAt = pieces.size();
+            std::wstring paramValue;
+            std::wstring valueValue;
+            for (std::size_t p = 0; p < pieces.size(); ++p) {
+                std::wstring key;
+                std::wstring val;
+                if (!SplitNamed(pieces[p], key, val)) {
+                    continue;
+                }
+                const std::wstring k = Lower(key);
+                if (k == L"parameter" || k == L"param" || k == L"prop") {
+                    paramAt = p;
+                    paramValue = val;
+                } else if (k == L"value") {
+                    valueAt = p;
+                    valueValue = val;
+                }
+            }
+            if (paramAt == pieces.size() || paramValue.size() < 2 ||
+                paramValue.front() != L'(' || paramValue.back() != L')') {
+                continue;   // the single-channel form, handled by the dispatcher
+            }
+
+            std::vector<std::wstring> channels =
+                SplitArgs(paramValue.substr(1, paramValue.size() - 2));
+            if (channels.empty()) {
+                error = AtLine(items[i].line, L"animateParameter 的 parameter 多元组是空的");
+                return false;
+            }
+            if (valueAt == pieces.size()) {
+                error = AtLine(items[i].line,
+                               L"animateParameter 的 parameter 写了多元组，就要用 value: "
+                               L"((初值…), (末值…)) 给同样多的值");
+                return false;
+            }
+            if (valueValue.size() < 4 || valueValue.front() != L'(' ||
+                valueValue.back() != L')') {
+                error = AtLine(items[i].line,
+                               L"animateParameter 的多参数 value 要写成 ((初值…), (末值…))");
+                return false;
+            }
+            const std::vector<std::wstring> ends =
+                SplitArgs(valueValue.substr(1, valueValue.size() - 2));
+            if (ends.size() != 2) {
+                error = AtLine(items[i].line,
+                               L"animateParameter 的多参数 value 要写成 ((初值…), (末值…))，"
+                               L"现在有 " + std::to_wstring(ends.size()) + L" 组");
+                return false;
+            }
+            std::vector<std::wstring> startValues;
+            std::vector<std::wstring> endValues;
+            for (std::size_t e = 0; e < 2; ++e) {
+                const std::wstring& side = ends[e];
+                if (side.size() < 2 || side.front() != L'(' || side.back() != L')') {
+                    error = AtLine(items[i].line,
+                                   L"animateParameter 的多参数 value 要写成 ((初值…), (末值…))");
+                    return false;
+                }
+                std::vector<std::wstring>& into = (e == 0) ? startValues : endValues;
+                for (const std::wstring& piece : SplitArgs(side.substr(1, side.size() - 2))) {
+                    into.push_back(piece);
+                }
+            }
+            if (startValues.size() != channels.size() ||
+                endValues.size() != channels.size()) {
+                error = AtLine(items[i].line,
+                               L"animateParameter 的多元组有 " + std::to_wstring(channels.size()) +
+                                   L" 个参数，值却有 " + std::to_wstring(startValues.size()) +
+                                   L" 个初值和 " + std::to_wstring(endValues.size()) + L" 个末值");
+                return false;
+            }
+
+            std::vector<Item> grown;
+            for (std::size_t c = 0; c < channels.size(); ++c) {
+                std::wstring channel = channels[c];
+                Trim(channel);
+                std::wstring probe = Lower(channel);
+                if (probe == L"shape" || probe == L"object.shape" ||
+                    probe == L"window.shape") {
+                    // A whole-outline blend reads two outlines, not two numbers, so
+                    // it cannot share a value tuple with numeric channels. Naming
+                    // it here beats silently treating it as a number.
+                    error = AtLine(items[i].line,
+                                   L"animateParameter 的多元组里不能放 object.shape：它要两端形状，"
+                                   L"不是两个数字，请单独写一条");
+                    return false;
+                }
+                std::vector<std::wstring> rebuilt;
+                for (std::size_t p = 0; p < pieces.size(); ++p) {
+                    if (p == paramAt) {
+                        std::wstring key;
+                        std::wstring unused;
+                        SplitNamed(pieces[p], key, unused);
+                        rebuilt.push_back(key + L": " + channel);
+                    } else if (p == valueAt) {
+                        rebuilt.push_back(L"value: (" + startValues[c] + L", " +
+                                          endValues[c] + L")");
+                    } else {
+                        rebuilt.push_back(pieces[p]);
+                    }
+                }
+                std::wstring joined;
+                for (std::size_t p = 0; p < rebuilt.size(); ++p) {
+                    if (p != 0) {
+                        joined += L", ";
+                    }
+                    joined += rebuilt[p];
+                }
+                Item made = items[i];
+                made.kind = ItemKind::Statement;
+                made.text = verb + L"(" + joined + L")";
+                grown.push_back(std::move(made));
+            }
+            items.erase(items.begin() + static_cast<std::ptrdiff_t>(i),
+                        items.begin() + static_cast<std::ptrdiff_t>(i + consumed));
+            items.insert(items.begin() + static_cast<std::ptrdiff_t>(i), grown.begin(),
+                         grown.end());
+            --i;   // a channel statement could itself be a tuple, in theory
+        }
+    }
+
     std::vector<Call> calls;
 
     // Resolved scope of an open block; nested blocks inherit it as their default.

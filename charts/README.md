@@ -16,6 +16,7 @@
 | `demo\shape-blend.wmc` | 形状互变：`parameter: object.shape` + `value: (identity, …)`，align 与 field 两种做法并排 |
 | `demo\plugin-star.wmc` | 插件形状：`pentagram` 来自内置插件 `star-pack`，尖数 5 → 9 → 5 |
 | `demo\plugin-syntax.wmc` | 插件语法：一行 `basicRow(…)` 被插件 `basic-shapes` 展开成两排形状与对象，动画照常写 |
+| `demo\param-tuple.wmc` | 多元组：一条 `animateParameter` 同时驱动 x / y / scale / transparent，和一行一通道完全等价 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：

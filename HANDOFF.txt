@@ -3126,3 +3126,70 @@ f) selftest 的语句用例一开始只写 createColor 不写 createWindow，结
   style（特效层）、template（对象模板）、render（分层绘制）同理，现在一律拒收。
 - 文档已同步：SYNTAX.md（1.1 节 + 5.4.3 节）、README.md（--plugins 与插件目录）、
   charts\README.md（插件形状与语句、plugin-syntax.wmc）。
+
+
+================================================================================
+2026-12-05  animateParameter 多元组（多参数一条语句）
+================================================================================
+
+【为什么是「派发前拆开」而不是改 dispatcher】
+用户的原话：animateParameter 现在只有 from,to，这个先保留；既然连 shape 都能
+当参数，多参数是自然的，但多参数要用**多元组**表明要控制什么，以及 from/to。
+
+实现选择：在 src\chart.cpp 里、插件语句展开之后、`std::vector<Call> calls;`
+之前，加了一个独立的预处理段。它认出
+    animateParameter(0, 900, object: obj(1),
+                     parameter: (object.x, object.y, object.scale),
+                     value: ((0.10, 0.20, 0.50), (0.60, 0.70, 1.50)))
+就按通道逐条重建语句（只替换 `parameter:` 与 `value:` 两个片段，时间、目标、
+作用域、`key: ` 前缀都逐字保留），然后原地 erase/insert 替换掉那一条。
+
+这样 dispatcher 及其之后的所有环节（重叠检查、tangent、编译、.wmb）都不知道
+世界上存在过元组。单位也自然沿用：每条通道的文本原样带走，所以 `10px` 与
+裸比例可以并存。代价是：`object.shape`（整体轮廓变形）不能进元组——它要两端
+轮廓而不是两个数字，遇到就直接报错并让人单独写一条。
+
+【必须注意的结构事实】
+- items 里每个 Statement 只对应**一行物理文本**，跨行续写是 dispatcher 自己
+  在 `while (ParenDepth(statement) > 0)` 里拼起来的。所以预处理段必须先自己
+  按 ParenDepth 把续行拼成一条再判断，且只有真的发现元组时才改写 items；
+  普通的多行调用原样留给 dispatcher，否则行号归属会变。
+- 一处 C4457：形参叫 text，循环里又写了 `const std::wstring& text = ends[e];`，
+  /W4 /WX 直接当错误。改名 side。
+
+【错误信息（都是新加的）】
+- parameter 是空元组            → 「parameter 多元组是空的」
+- 有元组但没写 value            → 「就要用 value: ((初值…), (末值…)) 给同样多的值」
+- value 不是两段元组            → 「要写成 ((初值…), (末值…))」，并报出现在几组
+- 通道数与两端值个数不等        → 报出三个数字（通道 / 初值 / 末值）
+- 元组里放 object.shape         → 「要两端形状，不是两个数字，请单独写一条」
+
+【新增示例与测试】
+- charts\demo\param-tuple.wmc：四通道同时走（x/y/scale/transparent）、
+  两通道（degree/scale）、以及和单通道写法混用的回程；--check params 7。
+- selftest 新增：
+  [OK] animateParameter tuple: 3 channels spelled out to the same 3 spans as longhand
+       —— 元组写法与三行 longhand 逐字段比对（prop/object/from/to/percent/时段）
+  [OK] animateParameter tuple units: 10px and a bare ratio in one tuple,
+       each channel keeps its own suffix
+  [OK] rejected: animateParameter tuple without a pair of value tuples
+  [OK] rejected: animateParameter tuple with uneven values
+  [OK] rejected: animateParameter tuple with a whole outline channel
+
+【顺手确认的一条限制（不是新行为）】
+view 空间里对象字段的单位在 createObject 时就定了，动画只能继续用那套：
+`20%` 想插进一个 px 声明的字段会被拒（"px 与 pt 按客户区换算，不能互插"）。
+元组不会绕过这条——它只是把文本原样分发给每条通道。
+
+【验证（2026-12-05）】
+- build.bat：0 error 0 warning，[OK] built bin\WindowsMove.exe。
+- --selftest：0 failure。
+- 谱面回归：hello / modules / plugin-star / plugin-syntax / shape-blend /
+  shape-morph / shapes-any / object-grouped / param-tuple 全部 --check=0 --diff=0。
+- 文档：SYNTAX.md 4.2 增加「多参数」小节 + 错误表三行；charts\README.md 增加
+  param-tuple.wmc 一行。
+
+【还没做】
+- movePosition / controlSize / controlState 收窄成库级（或插件级）还没动代码；
+  template 进插件（语义=复制）、切线移出内核（内核只留 linear）同样只有决策。
+- 编译选项表（bake / lazy / auto）仍只在文档里，面板没有实现。

@@ -1551,6 +1551,99 @@ int RunSelfTest() {
             }
         }
 
+        // 13) animateParameter tuples: one statement, several channels. The tuple
+        // form is spelled out as one ordinary statement per channel, so it has to
+        // land exactly where the longhand form does -- same properties, same
+        // numbers, same per-channel units.
+        {
+            const wchar_t* tupleChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"createWindow(index: 0, x: 0, y: 0, width: 1, height: 1, layer: 0)\n"
+                L"createColor(index: 0, type: pure, rgb: \"#FFFFFF\", transparent: 0)\n"
+                L"createObject(index: 0, window: 0, space: view, "
+                L"size: (width: 0.2, height: 0.2), position: (x: 0.1, y: 0.1), "
+                L"fill: (type: color, color: 0), shape: (type: rect))\n"
+                L"animateParameter(0, 1000, object: obj(0),\n"
+                L"                 parameter: (object.x, object.y, object.scale),\n"
+                L"                 value: ((0.10, 0.20, 0.50), (0.50, 0.60, 1.50)))\n";
+            const wchar_t* longChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                L"createWindow(index: 0, x: 0, y: 0, width: 1, height: 1, layer: 0)\n"
+                L"createColor(index: 0, type: pure, rgb: \"#FFFFFF\", transparent: 0)\n"
+                L"createObject(index: 0, window: 0, space: view, "
+                L"size: (width: 0.2, height: 0.2), position: (x: 0.1, y: 0.1), "
+                L"fill: (type: color, color: 0), shape: (type: rect))\n"
+                L"animateParameter(0, 1000, object: obj(0), parameter: object.x, "
+                L"value: (0.10, 0.50))\n"
+                L"animateParameter(0, 1000, object: obj(0), parameter: object.y, "
+                L"value: (0.20, 0.60))\n"
+                L"animateParameter(0, 1000, object: obj(0), parameter: object.scale, "
+                L"value: (0.50, 1.50))\n";
+            wmove::Chart big;
+            wmove::Chart small;
+            std::wstring err;
+            if (!wmove::ParseChartText(tupleChart, big, err) ||
+                !wmove::ParseChartText(longChart, small, err)) {
+                printf("[FAIL] animateParameter tuple: ");
+                WriteStdout(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const std::vector<wmove::ObjectParamSegment>& a = big.clocks[0].objParams;
+                const std::vector<wmove::ObjectParamSegment>& b = small.clocks[0].objParams;
+                bool same = a.size() == 3 && b.size() == 3;
+                for (std::size_t k = 0; same && k < 3; ++k) {
+                    same = a[k].prop == b[k].prop && a[k].object == b[k].object &&
+                           std::fabs(a[k].from - b[k].from) < 1e-9 &&
+                           std::fabs(a[k].to - b[k].to) < 1e-9 &&
+                           a[k].percent == b[k].percent &&
+                           std::fabs(a[k].startMs - b[k].startMs) < 1e-9 &&
+                           std::fabs(a[k].endMs - b[k].endMs) < 1e-9;
+                }
+                if (!same) {
+                    printf("[FAIL] animateParameter tuple: %zu channels vs %zu, values differ\n",
+                           a.size(), b.size());
+                    ++failures;
+                } else {
+                    printf("[OK] animateParameter tuple: 3 channels spelled out to the "
+                           "same 3 spans as longhand\n");
+                }
+            }
+
+            // Per-channel suffixes: a channel keeps whatever unit it was written with,
+            // so a tuple is not forced into one unit -- but a field still only
+            // accepts the unit the object was declared in.
+            const wchar_t* unitChart =
+                L"Units:ms\nDuration:1000\nCoordUnits:px\n"
+                L"createWindow(index: 0, x: 0, y: 0, width: 400, height: 400, layer: 0)\n"
+                L"createColor(index: 0, type: pure, rgb: \"#FFFFFF\", transparent: 0)\n"
+                L"createObject(index: 0, window: 0, space: view, "
+                L"size: (width: 200, height: 200), position: (x: 0, y: 0), "
+                L"fill: (type: color, color: 0), shape: (type: rect))\n"
+                L"animateParameter(0, 1000, object: obj(0), parameter: (object.x, object.scale),\n"
+                L"                 value: ((10px, 0.5), (110px, 1.5)))\n";
+            wmove::Chart units;
+            if (!wmove::ParseChartText(unitChart, units, err)) {
+                printf("[FAIL] animateParameter tuple units: ");
+                WriteStdout(err);
+                printf("\n");
+                ++failures;
+            } else {
+                const std::vector<wmove::ObjectParamSegment>& u = units.clocks[0].objParams;
+                const bool ok = u.size() == 2 && !u[0].percent && u[0].from == 10.0 &&
+                                u[0].to == 110.0 && std::fabs(u[1].from - 0.5) < 1e-9 &&
+                                std::fabs(u[1].to - 1.5) < 1e-9;
+                if (!ok) {
+                    printf("[FAIL] animateParameter tuple units: %zu channels, first percent=%d\n",
+                           u.size(), u.empty() ? -1 : (u[0].percent ? 1 : 0));
+                    ++failures;
+                } else {
+                    printf("[OK] animateParameter tuple units: 10px and a bare ratio in one "
+                           "tuple, each channel keeps its own suffix\n");
+                }
+            }
+        }
+
         struct AnimBad { const wchar_t* text; const wchar_t* needle; const char* what; };
         const AnimBad animBad[] = {
             { L"Units:ms\nDuration:1000\nanimateParameter(0, 500, x: (0.2))\n",
@@ -1611,6 +1704,30 @@ int RunSelfTest() {
               L"shape: 0)\nanimateParameter(0, 500, object: object[0], "
               L"parameter: object.shape.innr, value: (0.42, 0.1))\n",
               L"没用到参数", "animateParameter misspelled generator param" },
+            { L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+              L"createWindow(index: 0, x: 0, y: 0, width: 1, height: 1, layer: 0)\n"
+              L"createColor(index: 0, type: pure, rgb: \"#FFFFFF\", transparent: 0)\n"
+              L"createObject(index: 0, size: (width: 0.2, height: 0.2), "
+              L"position: (x: 0, y: 0), fill: (type: color, color: 0))\n"
+              L"animateParameter(0, 500, object: obj(0), parameter: (object.x, object.y), "
+              L"value: (0, 1))\n",
+              L"初值", "animateParameter tuple without a pair of value tuples" },
+            { L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+              L"createWindow(index: 0, x: 0, y: 0, width: 1, height: 1, layer: 0)\n"
+              L"createColor(index: 0, type: pure, rgb: \"#FFFFFF\", transparent: 0)\n"
+              L"createObject(index: 0, size: (width: 0.2, height: 0.2), "
+              L"position: (x: 0, y: 0), fill: (type: color, color: 0))\n"
+              L"animateParameter(0, 500, object: obj(0), parameter: (object.x, object.y), "
+              L"value: ((0, 0), (1, 1, 1)))\n",
+              L"末值", "animateParameter tuple with uneven values" },
+            { L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+              L"createWindow(index: 0, x: 0, y: 0, width: 1, height: 1, layer: 0)\n"
+              L"createColor(index: 0, type: pure, rgb: \"#FFFFFF\", transparent: 0)\n"
+              L"createObject(index: 0, size: (width: 0.2, height: 0.2), "
+              L"position: (x: 0, y: 0), fill: (type: color, color: 0))\n"
+              L"animateParameter(0, 500, object: obj(0), parameter: (object.shape, object.x), "
+              L"value: ((0, 0), (1, 1)))\n",
+              L"object.shape", "animateParameter tuple with a whole outline channel" },
         };
         for (const AnimBad& b : animBad) {
             wmove::Chart bc;
