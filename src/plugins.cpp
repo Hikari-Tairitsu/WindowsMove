@@ -81,6 +81,7 @@ const wchar_t* KindName(Kind kind) {
         case Kind::Statement: return L"statement";
         case Kind::Render:    return L"render";
         case Kind::Function:  return L"function";
+        case Kind::Track:     return L"track";
     }
     return L"?";
 }
@@ -155,7 +156,8 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
         entry.kind = static_cast<Kind>(raw.kind);
         if (entry.kind != Kind::Shape && entry.kind != Kind::Style &&
             entry.kind != Kind::Template && entry.kind != Kind::Statement &&
-            entry.kind != Kind::Render && entry.kind != Kind::Function) {
+            entry.kind != Kind::Render && entry.kind != Kind::Function &&
+            entry.kind != Kind::Track) {
             error = L"插件 “" + plugin.name + L"” 的 “" + raw.name + L"” 类型编号 " +
                     std::to_wstring(raw.kind) + L" 不认识";
             return false;
@@ -448,6 +450,30 @@ std::vector<std::wstring> ActiveShapeNames() {
     return names;
 }
 
+bool TrackProvided(std::wstring_view name) {
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Track && SameName(entry.name, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<std::wstring> ActiveTrackNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Track) {
+                names.push_back(entry.name);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 namespace {
 
 // The C sink the kernel hands to a plugin: it appends to a PathOp vector and
@@ -456,6 +482,8 @@ struct SinkState {
     std::vector<platform::PathOp>* out = nullptr;
     std::wstring plugin;                  // who to file emitted chunks under
     std::wstring text;                    // statement expansions only
+    std::vector<std::vector<double>>* moves = nullptr;   // track expansions only
+    std::wstring trackProblem;            // why a trajectory was refused
 };
 
 void SinkMove(void* user, double x, double y) {
@@ -531,6 +559,24 @@ void SinkText(void* user, const wchar_t* statements) {
         state->text += L'\n';
     }
     state->text += statements;
+}
+
+// The trajectory sink. Numbers arrive already in the chart's units, in the same
+// order `movePosition` takes them; the kernel resolves them later, so this only
+// checks the shape -- a trajectory needs at least two times and two points, and
+// its points have to be whole pairs.
+void SinkMoveTrack(void* user, const double* numbers, int count) {
+    SinkState* state = static_cast<SinkState*>(user);
+    if (state->moves == nullptr || numbers == nullptr) {
+        return;
+    }
+    if (count < 6 || (count - 2) % 2 != 0) {
+        state->trackProblem =
+            L"插件交上来的轨迹要写成 t1, t2, x0, y0, … （两个时间 + 至少两对坐标），现在是 " +
+            std::to_wstring(count) + L" 个数";
+        return;
+    }
+    state->moves->emplace_back(numbers, numbers + count);
 }
 
 } // namespace
@@ -615,6 +661,7 @@ bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstri
     request.kind = static_cast<int>(Kind::Shape);
     request.params = raw.empty() ? nullptr : raw.data();
     request.paramCount = static_cast<int>(raw.size());
+    request.stepMs = kDefaultStepMs;
 
     SinkState state;
     state.out = &out;
@@ -679,6 +726,7 @@ bool ExpandStatement(std::wstring_view name,
     request.kind = static_cast<int>(Kind::Statement);
     request.params = raw.empty() ? nullptr : raw.data();
     request.paramCount = static_cast<int>(raw.size());
+    request.stepMs = kDefaultStepMs;
 
     SinkState state;
     state.plugin = OwnerOf(Kind::Statement, name);
@@ -708,6 +756,71 @@ bool ExpandStatement(std::wstring_view name,
         return false;
     }
     text = std::move(state.text);
+    return true;
+}
+
+bool ExpandTrack(std::wstring_view name,
+                 const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                 double stepMs, std::vector<std::vector<double>>& moves,
+                 std::wstring& why) {
+    moves.clear();
+    const Entry* entry = Find(Kind::Track, name);
+    if (entry == nullptr) {
+        for (const Plugin& plugin : Table()) {
+            for (const Entry& e : plugin.entries) {
+                if (e.kind == Kind::Track && SameName(e.name, name)) {
+                    why = L"语句 “" + std::wstring(name) + L"” 由插件 “" + plugin.name +
+                          L"” 提供，谱面最前面写 #plugin " + plugin.name;
+                    return false;
+                }
+            }
+        }
+        why = L"不认识的语句 “" + std::wstring(name) + L"”";
+        return false;
+    }
+
+    std::vector<WmParam> raw;
+    raw.reserve(params.size());
+    for (const auto& p : params) {
+        raw.push_back(WmParam{ p.first.c_str(), p.second.c_str() });
+    }
+
+    WmRequest request;
+    request.name = entry->name.c_str();
+    request.kind = static_cast<int>(Kind::Track);
+    request.params = raw.empty() ? nullptr : raw.data();
+    request.paramCount = static_cast<int>(raw.size());
+    // The table resolution belongs to the kernel; a plugin that emits one row per
+    // step reads it here instead of picking its own number.
+    request.stepMs = (stepMs > 0.0) ? stepMs : kDefaultStepMs;
+
+    SinkState state;
+    state.moves = &moves;
+    state.plugin = OwnerOf(Kind::Track, name);
+    WmSink sink{};
+    sink.user = &state;
+    sink.emit_move = &SinkMoveTrack;
+
+    wchar_t message[512] = L"";
+    WmError error{ message, static_cast<int>(std::size(message)) };
+
+    const int ok = entry->expand(entry->user, &request, &sink, &error);
+    if (ok == 0) {
+        why = message[0] != L'\0' ? std::wstring(message)
+                                  : L"语句 “" + std::wstring(name) +
+                                        L"” 的插件报告失败但没说原因";
+        moves.clear();
+        return false;
+    }
+    if (!state.trackProblem.empty()) {
+        why = state.trackProblem;
+        moves.clear();
+        return false;
+    }
+    if (moves.empty()) {
+        why = L"语句 “" + std::wstring(name) + L"” 的插件没有交出任何轨迹";
+        return false;
+    }
     return true;
 }
 

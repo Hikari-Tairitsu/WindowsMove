@@ -1,0 +1,37 @@
+// 插件演示之三：插件自己写 .wmb —— 曲线运动。
+//
+// animateParameter 是「过点」的：两个端点，直线过去。movePosition 会拐弯，但
+// 它是内核编译层的动词，不是插件能加的东西。所以这里给插件一个自己的动词：
+//
+//   bezierMove(t1, t2, x0, y0, c1x, c1y, c2x, c2y, x1, y1)
+//      两个时间 + 2 到 4 对坐标，单位就是谱面的 CoordUnits
+//
+// 插件交出来的是**数字**（几个控制点），内核把它当成一条 movePosition 处理：
+// 单位、<reference=N>、<transform:(A,B)>、=[group:N] 全都照旧，然后由内核按
+// 自己的采样步长铺进 .wmb —— 插件不决定精度，需要知道时向内核要（stepMs）。
+//
+// 下面三条：一条抛物线式的回旋、一条 S 形、一条两对点的直线做对照。
+
+#plugin path-move(1.0+)
+
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:3000
+Loop:1
+
+createWindow(index: 0, x: 0.12, y: 0.15, width: 0.34, height: 0.24, layer: 0)
+createWindow(index: 1, x: 0.54, y: 0.15, width: 0.34, height: 0.24, layer: 0)
+createWindow(index: 2, x: 0.33, y: 0.58, width: 0.34, height: 0.24, layer: 1)
+
+// 0 号：先向上冲，再落回原处 —— 单条三次贝塞尔画出来的回旋。
+<window=(0)>
+bezierMove(0, 2600, 0.14, 0.20, 0.30, -0.10, 0.50, 0.62, 0.78, 0.20)
+
+// 1 号：横向 S 形，两个控制点各拉向一边。
+<window=(1)>
+bezierMove(300, 2700, 0.58, 0.55, 0.72, -0.05, 0.80, 0.95, 0.90, 0.20)
+
+// 2 号：只有两对点，等价于一条直线——同一个动词，点数不同而已。
+<window=(2)>
+bezierMove(0, 3000, 0.35, 0.60, 0.65, 0.80)

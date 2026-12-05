@@ -29,7 +29,7 @@
  * If a plugin hands over a curve, the kernel is what turns it into rows, so one
  * curve cannot play at two precisions depending on who produced it.
  *
- * Three things a plugin may add to the language, and how each one is delivered
+ * Four things a plugin may add to the language, and how each one is delivered
  * as ordinary data:
  *
  *   - a new object   -- WM_ENTRY_STATEMENT: the plugin's statement expands into
@@ -40,6 +40,11 @@
  *                       looked up in the active plugins and, if found, replaced
  *                       by the text the plugin writes. The kernel never learns
  *                       the verb; it only ever sees the expansion.
+ *   - a new motion   -- WM_ENTRY_TRACK: numbers written straight into the move
+ *                       track (`emit_move`). This is for paths the kernel's own
+ *                       verbs cannot spell without changing their shape -- a
+ *                       Bezier through more than two points. The plugin writes
+ *                       the trajectory; the kernel writes the table.
  *   - a new function -- WM_ENTRY_FUNCTION is the place for a curve of the
  *                       plugin's own, but this kernel does not dispatch it yet
  *                       (easing is a closed enum all the way down to the .wmb).
@@ -63,7 +68,7 @@ extern "C" {
 
 /* Bumped whenever the structs below change shape. A plugin built against a
  * different number is refused at load time rather than called into. */
-#define WMOVE_PLUGIN_ABI 3
+#define WMOVE_PLUGIN_ABI 4
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -76,7 +81,16 @@ typedef enum WmEntryKind {
                              * time, not a reference resolved at playback */
     WM_ENTRY_STATEMENT = 4, /* a statement of its own, expanded to chart text */
     WM_ENTRY_RENDER = 5,    /* drawing only; must also provide `expand` -- refused */
-    WM_ENTRY_FUNCTION = 6   /* a curve of the plugin's own -- refused for now */
+    WM_ENTRY_FUNCTION = 6,  /* a curve of the plugin's own -- refused for now */
+    /* A trajectory of its own, written straight into the compiled move track:
+     * the plugin emits numbers (times and control points), the kernel resolves
+     * units, reference windows and transform blocks exactly as it does for a
+     * hand-written `movePosition`, and the result is rows in the .wmb. This is
+     * the channel for motion the kernel's own verbs cannot spell -- a Bezier
+     * that passes through more than two points, for instance -- and it exists
+     * because reducing such motion to the straight from/to of `animateParameter`
+     * would change the shape of the path, not just its spelling. */
+    WM_ENTRY_TRACK = 7
 } WmEntryKind;
 
 /* One named argument exactly as the chart wrote it, trimmed but not parsed.
@@ -91,6 +105,17 @@ typedef struct WmRequest {
     int              kind;       /* WmEntryKind */
     const WmParam*   params;     /* may be NULL when paramCount is 0 */
     int              paramCount;
+    /* How finely the kernel will sample the compiled table for this chart, in
+     * milliseconds (4.0 is the convention: 250 rows per second).
+     *
+     * A plugin that writes a table itself, or that emits one row per step, has
+     * to ask here rather than pick a number: the value belongs to the kernel.
+     * Reading it is expected; there is no field to write it back, deliberately,
+     * because a curve sampled at one plugin's precision and another plugin's
+     * would put two different smoothness levels into one timeline. A plugin that
+     * emits continuous geometry (control points, times) does not have to care --
+     * the kernel samples it. */
+    double           stepMs;
 } WmRequest;
 
 /* Where a plugin writes its result. Coordinates are the chart's 0..1 box space
@@ -123,6 +148,15 @@ typedef struct WmSink {
      * animation, the compiler) keeps working unchanged. Write nothing and the
      * statement is an error, not a silent no-op. NULL for other kinds. */
     void (*emit_text)(void* user, const wchar_t* statements);
+    /* WM_ENTRY_TRACK only: one trajectory for the windows this statement is
+     * scoped to, in the chart's own numbers -- `count` doubles, read as
+     * t1, t2, x0, y0, x1, y1, ... exactly like the arguments of `movePosition`,
+     * so the kernel applies CoordUnits, the clock's time base, `<reference=N>`
+     * and `<transform:(A,B)>` the same way it does for a hand-written move.
+     * Three point pairs give a cubic Bezier, two a straight line, four the
+     * kernel's longer form. Call it once per trajectory; the times must not
+     * overlap other trajectories of the same window. NULL for other kinds. */
+    void (*emit_move)(void* user, const double* numbers, int count);
 } WmSink;
 
 /* A buffer the plugin may write one line of Chinese into. Writing is optional;

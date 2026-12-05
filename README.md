@@ -15,7 +15,7 @@ bin\WindowsMove.exe --plugins                 :: 插件装了什么、提供了�
 bin\WindowsMove.exe --selftest                :: 自测
 ```
 
-插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出的第一个插件是 `basic-shapes`：`star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句都在它里面，内核不认识这些名字。
+插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出两个：`basic-shapes` 提供 `star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句；`path-move` 提供 `bezierMove(…)`，把贝塞尔轨迹直接交给内核编译成 move 轨道。内核不认识这些名字。插件能加的东西有三类：形状（`shape.*`）、语句（`statement.*`）、轨迹（`track.*`）；采样精度不在此列——那是内核的。
 
 Release 用 `MSBuild WindowsMove.sln /p:Configuration=Release /p:Platform=x64`。
 

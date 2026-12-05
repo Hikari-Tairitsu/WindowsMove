@@ -37,6 +37,25 @@ bool ParseCase(const std::wstring& text, wmove::Chart& chart, std::wstring& erro
     return wmove::ParseChartSource(text, L"selftest.wmc", chart, error);
 }
 
+// A track entry that writes one cubic Bezier and remembers the step the kernel
+// told it about, so the test can check both sides of the bargain.
+bool gTrackSawStep = false;
+double gTrackStep = 0.0;
+
+int TrackExpand(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
+    if (request == nullptr || sink == nullptr || sink->emit_move == nullptr) {
+        return 0;
+    }
+    gTrackStep = request->stepMs;
+    gTrackSawStep = request->stepMs > 0.0;
+    // 0 ms -> 1000 ms, from (100,100) through two control points to (500,100):
+    // numbers in the chart's own units, exactly what movePosition takes.
+    const double numbers[] = { 0.0, 1000.0, 100.0, 100.0, 200.0, 0.0, 400.0, 0.0, 500.0, 100.0 };
+    sink->emit_move(sink->user, numbers, static_cast<int>(std::size(numbers)));
+    (void)error;
+    return 1;
+}
+
 } // namespace
 int RunSelfTest() {
     int failures = 0;
@@ -3438,6 +3457,56 @@ int RunSelfTest() {
             printf("[OK] plugin statements: an undeclared verb names its plugin, a declared "
                    "one expands into shape/object statements, unknown arguments refused, "
                    "undispatchable kinds refused at install\n");
+        }
+        wmove::plugins::Deactivate();
+    }
+
+    // A plugin may also write motion instead of text. The trajectory it emits is
+    // numbers in the chart's units -- the same list `movePosition` takes -- so it
+    // lands in the ordinary move track and the compiler writes the rows. The step
+    // is the kernel's, and the plugin is told it rather than choosing it.
+    {
+        const WmEntry trackEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr };
+        const WmPluginInfo trackInfo{ WMOVE_PLUGIN_ABI, L"selftest-track", L"1.0",
+                                      &trackEntry, 1, nullptr };
+        std::wstring reason;
+        const bool added = wmove::plugins::AddPlugin(trackInfo, L"selftest", reason);
+        gTrackSawStep = false;
+
+        const std::wstring chartText =
+            L"Units:ms\nDuration:1000\nCoordUnits:px\n"
+            L"createWindow(index: 0, x: 0, y: 0, width: 800, height: 600, layer: 0)\n"
+            L"bindWindow(index: 0, target: self)\n";
+        wmove::Chart hinted;
+        std::wstring hintedErr;
+        const bool hintsProvider =
+            !ParseCase(chartText + L"arc(0, 1000, 100, 100, 500, 100)\n", hinted, hintedErr) &&
+            hintedErr.find(L"selftest-track") != std::wstring::npos;
+
+        wmove::Chart curled;
+        std::wstring curledErr;
+        const bool expanded =
+            added && ParseCase(L"#plugin selftest-track(1.0)\n" + chartText +
+                                   L"arc(0, 1000, 100, 100, 500, 100)\n",
+                               curled, curledErr) &&
+            curled.clocks[0].moves.size() == 1 &&
+            curled.clocks[0].moves[0].points.size() == 4 &&
+            curled.clocks[0].moves[0].points[0].x == 100 &&
+            curled.clocks[0].moves[0].points[1].x == 200 &&
+            curled.clocks[0].moves[0].points[3].x == 500 &&
+            std::fabs(curled.clocks[0].moves[0].startMs) < 1e-9 &&
+            std::fabs(curled.clocks[0].moves[0].endMs - 1000.0) < 1e-9;
+
+        if (!hintsProvider || !expanded || !gTrackSawStep) {
+            printf("[FAIL] plugin tracks: hinted %d, expanded %d, step %d (%.2f ms) "
+                   "(%ls / %ls)\n",
+                   hintsProvider ? 1 : 0, expanded ? 1 : 0, gTrackSawStep ? 1 : 0, gTrackStep,
+                   hintedErr.c_str(), curledErr.c_str());
+            ++failures;
+        } else {
+            printf("[OK] plugin tracks: a track verb lands in the move track as %zu control "
+                   "points, the kernel hands the plugin its %.0f ms step\n",
+                   curled.clocks[0].moves[0].points.size(), gTrackStep);
         }
         wmove::plugins::Deactivate();
     }

@@ -1677,6 +1677,11 @@ struct Call {
     std::vector<int> windows;   // <clock=N, window=(…)> targets, may be empty
     std::wstring name;    // as written
     std::wstring args;
+    // A plugin's trajectory arrives as numbers, not text: t1, t2, x0, y0, …
+    // in the chart's units, exactly what `movePosition` would have parsed. It is
+    // carried here so the one resolution path handles both spellings and a
+    // plugin's path obeys the same units, reference and transform rules.
+    std::vector<double> numbers;
     int          reference = -1;   // <reference=N>: coordinates live in window N's frame
     bool         hasTransform = false;   // <transform:(A,B)>
     CoordSystem  fromCoord{};
@@ -4627,7 +4632,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
 
         Call nc{ firstLine, clockNumber, item.tag.number, item.tag, callWindows,
-                 rawName, args, callReference, callHasTransform, callFrom, callTo };
+                 rawName, args, {}, callReference, callHasTransform, callFrom, callTo };
         if (!blocks.empty() && blocks.back().transform >= 0) {
             nc.transform = blocks.back().transform;
             nc.transformSlot = blocks.back().transformSlot;
@@ -4638,6 +4643,32 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
         }
+
+        // A plugin's own motion verb. It is expanded here, where the statement's
+        // scope -- clock, windows, group, reference, transform -- is already
+        // resolved, because that is what makes the result indistinguishable from
+        // a hand-written move: the plugin writes the trajectory, the kernel writes
+        // the row, and the compiler never hears about the plugin.
+        const std::wstring ncVerb = Lower(rawName);
+        if (plugins::TrackProvided(ncVerb)) {
+            std::vector<std::vector<double>> tracks;
+            std::wstring why;
+            std::vector<std::pair<std::wstring, std::wstring>> params;
+            params.emplace_back(std::wstring(), args);
+            if (!plugins::ExpandTrack(ncVerb, params, kDefaultStepMs, tracks, why)) {
+                error = AtLine(firstLine, why);
+                return false;
+            }
+            for (std::vector<double>& one : tracks) {
+                Call made = nc;
+                made.name = L"movePosition";
+                made.args.clear();
+                made.numbers = std::move(one);
+                calls.push_back(std::move(made));
+            }
+            continue;
+        }
+
         calls.push_back(std::move(nc));
     }
 
@@ -7097,21 +7128,29 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         } else if (fn == L"moveposition" || fn == L"move") {
             std::vector<double> v;
             size_t ordinal = 0;
-            for (const std::wstring& part : parts) {
-                double n = 0.0;
-                bool ok = false;
-                if (ordinal < 2) {
-                    ok = TimeValue(part, n);
-                } else {
-                    ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
+            if (!call.numbers.empty()) {
+                // A plugin's trajectory: already numbers, already in the chart's
+                // units (it was told to speak `movePosition`). Units, reference
+                // and transform are applied right below, the same as for a move
+                // somebody typed.
+                v = call.numbers;
+            } else {
+                for (const std::wstring& part : parts) {
+                    double n = 0.0;
+                    bool ok = false;
+                    if (ordinal < 2) {
+                        ok = TimeValue(part, n);
+                    } else {
+                        ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
+                    }
+                    if (!ok) {
+                        error = AtLine(call.line, L"movePosition 的“" + part +
+                                                      L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
+                        return false;
+                    }
+                    v.push_back(n);
+                    ++ordinal;
                 }
-                if (!ok) {
-                    error = AtLine(call.line, L"movePosition 的“" + part +
-                                                  L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
-                    return false;
-                }
-                v.push_back(n);
-                ++ordinal;
             }
             if (v.size() < 6 || (v.size() - 2) % 2 != 0) {
                 error = AtLine(call.line, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");

@@ -228,7 +228,12 @@ struct CompiledChart {
 
 // Resolve the whole timeline. `stepMs` is the table resolution (default 4 ms,
 // i.e. 250 rows per second per window).
-CompiledChart CompileChart(const Chart& chart, double stepMs = 4.0);
+//
+// This is the single place the number lives. `kDefaultStepMs` is what a plugin is
+// told when it asks the kernel how finely a table is sampled (WmRequest::stepMs):
+// the kernel decides it, the plugin never does.
+constexpr double kDefaultStepMs = 4.0;
+CompiledChart CompileChart(const Chart& chart, double stepMs = kDefaultStepMs);
 
 // Binary round trip for the compiled table (".wmb").
 bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wstring& error);

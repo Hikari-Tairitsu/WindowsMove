@@ -17,6 +17,7 @@
 | `demo\plugin-star.wmc` | 插件形状：`pentagram` 来自内置插件 `star-pack`，尖数 5 → 9 → 5 |
 | `demo\plugin-syntax.wmc` | 插件语法：一行 `basicRow(…)` 被插件 `basic-shapes` 展开成两排形状与对象，动画照常写 |
 | `demo\param-tuple.wmc` | 多元组：一条 `animateParameter` 同时驱动 x / y / scale / transparent，和一行一通道完全等价 |
+| `demo\plugin-path.wmc` | 插件写轨迹：`bezierMove(…)` 来自 `path-move`，交数字给内核，编译成 move 轨道，播放器零改动 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -126,6 +127,18 @@ basicRow(index: 10, object: 20, y: 0.20, size: 0.16, gap: 0.04, color: 1)
 的动词，翻译成什么、参数怎么写，全由插件负责。
 
 `src\shapegen.h` 是形状注册的接口，`src\shapegen.cpp` 只管注册表；形状本身在插件里。
+
+插件还能自己写**轨迹**：`charts\demo\plugin-path.wmc` 里的
+
+```
+bezierMove(0, 2600, 0.14, 0.20, 0.30, -0.10, 0.50, 0.62, 0.78, 0.20)
+```
+
+两个时间加 2~4 对坐标，来自外置插件 `path-move`。插件交的是数字，内核把它当
+一条 `movePosition` 处理（单位、`<reference=N>`、`<transform>`、`=[group:N]`
+照旧），然后按内核自己的 `stepMs` 铺成 `.wmb` 里的 move 轨道——播放器完全
+不知道有插件。这条通道存在的理由是：`animateParameter` 是过点的直线，曲线
+不能拆成它，形状会变。
 
 ## 形状会动
 

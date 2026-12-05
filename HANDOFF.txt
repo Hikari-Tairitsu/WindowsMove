@@ -3253,3 +3253,84 @@ c) 组与切线：= [group:N] 让轨迹参与缓动与 transform 过渡，插件
 【验证（2026-12-05）】
 - 本轮只改注释/文档/一句拒收话术，未动逻辑：build.bat 0 error 0 warning，
   --selftest 0 failure。
+
+================================================================================
+2026-12-05  ABI 4：插件自己写轨迹（track 通道），采样频率向内核要
+================================================================================
+
+【用户的裁定（本轮）】
+「插件如果要自己写入 wmb，采样频率需要向内核获取。」
+→ 内核把 stepMs 交给插件（读得到、改不了），插件不得自带采样器。这条和上一轮
+   「精度归内核」是一件事的两面：内核给值，插件照着用。
+
+【契约（ABI 3 → 4）】
+- WmRequest 新增 `double stepMs`：内核本张谱面的表分辨率，4.0 ms 是约定。
+  只读。WmSink 里没有对应的写入口，故意如此。
+- 新增 `WM_ENTRY_TRACK = 7`：插件自己的运动轨迹。
+- WmSink 新增 `emit_move(user, const double* numbers, int count)`：
+  `t1, t2, x0, y0, x1, y1, …`，和 movePosition 的参数同序**同单位**。
+  插件交数字，内核交表。
+
+【为什么是「数字」而不是「文本」或「chunk」】
+- 文本（emit_text）要化归成内核动词；movePosition 是编译层动词，化归回它等于
+  绕圈，化归成 animateParameter 又会把贝塞尔变成折线——过点做不出曲线。
+- chunk（emit_chunk）是给 read_chunk 读回的不透明字节，内核不当轨迹播，屏幕上
+  不会动。
+- 所以第三条路：直接交数字，落进内核**已有**的 move 表。播放器一行未改——
+  这正是用户说的「这个不需要播放器有什么变动」。
+
+【结构关键点：轨迹在哪儿展开】
+插件语句的文本展开在预处理段，那时 <clock=N> / <window=(…)> / =[group:N] /
+<reference=N> / <transform:(A,B)> 都还没解析。所以 track 通道展开在**构造 Call
+的地方**（作用域已算出来），展开结果是一条或多条 name = "movePosition" 的 Call，
+带 `numbers` 载荷：
+
+    Call{ …, name: "movePosition", args: 空, numbers: [t1,t2,x0,y0,…] }
+
+之后单位换算、<reference=N>、<transform> 配对、组与重叠检查全部沿用原有唯一一条
+解析路径，没有第二套语义。`Call` 因此新增 `std::vector<double> numbers;`（放在
+args 之后，聚合初始化同步加了 `{}` 占位）。
+
+【新插件：path-move 1.0】
+- `plugins\path-move\path_move.cpp`，导出唯一符号，entries 里一条
+  `{ L"bezierMove", WM_ENTRY_TRACK, … }`。
+- 语法 `bezierMove(t1, t2, x0, y0[, …])`：两个时间 + 2~4 对坐标（6~10 个数，
+  偶数）。2 对=直线，3 对=二次，4 对=三次贝塞尔。
+- 不 emit_chunk，所以不欠 read_chunk。
+- build.bat 增加了它的编译行；`plugins\plugins.txt` 增加 `path-move = path-move.dll`。
+- `--plugins` 现在列出 basic-shapes 1.1（4 shape + statement basicRow）与
+  path-move 1.0（track bezierMove）。
+
+【示例】
+`charts\demo\plugin-path.wmc`：三个窗口，一条回旋（4 点）、一条 S 形（4 点）、
+一条直线（2 点，对照）。`--check` 报 moves 3；`--diff` 程序档 vs 表档
+2253 个采样、位置最大偏差 0.00 px——说明插件交的曲线确实进了编译表，两边一致。
+
+【selftest 新增】
+[OK] plugin tracks: a track verb lands in the move track as 4 control points,
+     the kernel hands the plugin its 4 ms step
+覆盖：未声明时点名提供者；声明后一条 track 语句变成 1 条 move、4 个控制点、
+时间 0→1000 ms；插件收到的 stepMs 确实是 4。
+
+【踩到的坑】
+a) AddPlugin 里有一份"认识的种类"白名单，忘了加 Track，插件注册直接被拒，
+   症状是 selftest 里 hinted/expanded 全 0、step 从未被调用。加进白名单。
+b) selftest 里 `L"字符串" + chartText` 拼出一个指针错误（C2110）；改成
+   `const std::wstring chartText`。
+c) Call 的聚合初始化在 numbers 插入后错位，必须补 `{}`，否则 int 会去初始化
+   vector<double>。
+
+【已知的测试抖动（不是本轮改动引起的）】
+`[OK] seek jumped to 1500 ms and resume continued from there` 这条用真实墙钟，
+偶发报 "resume restarted at 1883.2 ms instead of 1500"。本轮出现过一次，随后
+连跑三次全 PASS。要根治得把它改成注入时钟，属于测试基础设施，未动。
+
+【验证（2026-12-05）】
+- build.bat：0 error 0 warning（/W4 /WX），主程序 + 两个 DLL 都产出。
+- --selftest：0 failure（三次连跑）。
+- --plugins：installed 2。
+- 谱面回归：hello / modules / param-tuple / plugin-path / plugin-star /
+  plugin-syntax / shape-blend / shape-morph / shapes-any / object-grouped
+  十份 --check 与 --diff 全 0。
+- 文档：SYNTAX.md 1.1（三类通道 + template 归编译层）、charts\README.md
+  （plugin-path 与轨迹通道）、README.md（两个外置插件）。

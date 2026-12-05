@@ -10,3 +10,4 @@
 // 只有插了插件才需要的谱面才会用到这里；一个都不装，程序照常跑。
 
 basic-shapes = basic-shapes.dll
+path-move    = path-move.dll

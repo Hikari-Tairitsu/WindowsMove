@@ -25,7 +25,8 @@ namespace wmove::plugins {
 
 enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
                   Template = WM_ENTRY_TEMPLATE, Statement = WM_ENTRY_STATEMENT,
-                  Render = WM_ENTRY_RENDER, Function = WM_ENTRY_FUNCTION };
+                  Render = WM_ENTRY_RENDER, Function = WM_ENTRY_FUNCTION,
+                  Track = WM_ENTRY_TRACK };
 
 // Prefix used when a kind is spelled in a message or a registry key.
 const wchar_t* KindName(Kind kind);
@@ -126,6 +127,24 @@ bool ExpandStatement(std::wstring_view name,
 bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstring,
                 std::wstring>>& params, std::vector<platform::PathOp>& out,
                 std::wstring& why);
+
+// True when some known plugin (active or not) provides track.<name>, and the
+// names of the active ones. A track entry is a verb of the plugin's own that
+// writes motion instead of text: the dispatcher, which is the only place the
+// statement's clock, windows, group, reference and transform are known, asks
+// here before reporting an unknown verb.
+bool TrackProvided(std::wstring_view name);
+std::vector<std::wstring> ActiveTrackNames();
+
+// Runs track.<name>(params) and collects the trajectories it emits. Each one is
+// the same list of numbers `movePosition` takes -- t1, t2, x0, y0, ... in the
+// chart's units -- so the caller resolves units, reference and transform exactly
+// as for a hand-written move. `stepMs` is the kernel's table resolution, handed
+// to the plugin because it belongs to the kernel and a plugin must ask.
+bool ExpandTrack(std::wstring_view name,
+                 const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                 double stepMs, std::vector<std::vector<double>>& moves,
+                 std::wstring& why);
 
 // The chunks plugins emitted while the chart was being baked. Opaque bytes the
 // kernel only files under the owning plugin.
