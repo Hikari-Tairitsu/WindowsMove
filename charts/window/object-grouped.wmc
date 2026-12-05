@@ -1,7 +1,7 @@
-# 六组写法：size / position / fill / border / text / shape
-# 对象只认这六组参数，模板的扁平参数也可以直接写在 createObject 上。
-# 颜色是独立资源：type:pure 是纯色，type:gradient 走 colorGroup 色标。
-# 这里用 space:view，所以坐标按窗口客户区比例算。
+// 六组写法：size / position / fill / border / text / shape
+// 对象只认这六组参数，模板的扁平参数也可以直接写在 createObject 上。
+// 颜色是独立资源：type:pure 是纯色，type:gradient 走 colorGroup 色标。
+// 这里用 space:view，所以坐标按窗口客户区比例算。
 Target:WindowsMove
 Units:ms
 CoordUnits:percent
@@ -10,10 +10,10 @@ Duration:6000
 createWindow(index: 0, x: 0.05, y: 0.08, width: 0.9, height: 0.84, layer: 0)
 bindWindow(index: 0, target: self)
 
-# ---- 颜色资源 ----
+// ---- 颜色资源 ----
 createColor(index: 0, type: pure, rgb: "#0B1020", transparent: 0)
 createColor(index: 1, colorTemplate: sunset)
-# 径向渐变：controlPoint 相对被填充形状自己的包围盒
+// 径向渐变：controlPoint 相对被填充形状自己的包围盒
 createColor(index: 2, type: gradient, gradientType: radial, controlPoint: (0.35, 0.35),
          colorGroup((0.0, "#FFFFFF", 0), (1.0, "#1F6FEB", 0.1)))
 createColor(index: 3, colorTemplate: rainbow)
@@ -21,14 +21,14 @@ createColor(index: 4, type: pure, rgb: "#E5484D", transparent: 0)
 createColor(index: 5, type: gradient, gradientType: linear, direction: 45,
          colorGroup((0.0, "#031E49", 0), (0.5, "#0B6E99", 0), (1.0, "#4CC9F0", 0)))
 
-# 铺底：layer 越小越靠下，对象和窗口共用同一套层级
+// 铺底：layer 越小越靠下，对象和窗口共用同一套层级
 createObject(index: 0,
           size: (width: 1, height: 1),
           position: (x: 0, y: 0, layer: -10),
           fill: (type: color, color: 0),
           shape: (type: rect), space: view, window: 0)
 
-# linear 90°：sunset 色标从上往下
+// linear 90°：sunset 色标从上往下
 createObject(index: 1,
           size: (width: 0.27, height: 0.34),
           position: (x: 0.04, y: 0.08, layer: -4),
@@ -38,7 +38,7 @@ createObject(index: 1,
                  font: (family: "Microsoft YaHei UI", size: 0.09pt, weight: bold)),
           shape: (type: rounded, radius: 0.08), space: view, window: 0)
 
-# 径向：白心落在 controlPoint(0.35, 0.35)
+// 径向：白心落在 controlPoint(0.35, 0.35)
 createObject(index: 2,
           size: (width: 0.27, height: 0.34),
           position: (x: 0.365, y: 0.08, layer: -4),
@@ -48,7 +48,7 @@ createObject(index: 2,
                  font: (family: "Microsoft YaHei UI", size: 0.09pt)),
           shape: (type: round), space: view, window: 0)
 
-# 环绕渐变：绕中心一圈，首尾同色所以没有接缝
+// 环绕渐变：绕中心一圈，首尾同色所以没有接缝
 createObject(index: 3,
           size: (width: 0.27, height: 0.34),
           position: (x: 0.69, y: 0.08, layer: -4),
@@ -58,7 +58,7 @@ createObject(index: 3,
                  font: (family: "Microsoft YaHei UI", size: 0.09pt)),
           shape: (type: circle), space: view, window: 0)
 
-# 图片填充：路径相对谱面文件所在目录；图片缺失只会打一行 [WARN] 并当空填充
+// 图片填充：路径相对谱面文件所在目录；图片缺失只会打一行 [WARN] 并当空填充
 createObject(index: 4,
           size: (width: 0.38, height: 0.3),
           position: (x: 0.05, y: 0.56, layer: -6),
@@ -66,7 +66,7 @@ createObject(index: 4,
           border: (type: line, lineType: dotted, color: 4, thick: 2px),
           shape: (type: rounded, radius: 0.1), space: view, window: 0)
 
-# anchor 决定 position 指的是哪一点；center 只是缩放/旋转的支点
+// anchor 决定 position 指的是哪一点；center 只是缩放/旋转的支点
 createObject(index: 5,
           size: (width: 0.34, height: 0.24, degree: 16, scale: 1.1),
           position: (x: 0.5, y: 0.58, layer: -3, anchor: (0.5, 0.5), center: (0.2, 0.2)),
@@ -76,7 +76,7 @@ createObject(index: 5,
                  font: (family: "Microsoft YaHei UI", size: 0.08pt, weight: bold, italic: true)),
           shape: (type: rounded, radius: 0.1), space: view, window: 0)
 
-# 双点划线 + 竖排文字 + 无填充
+// 双点划线 + 竖排文字 + 无填充
 createObject(index: 6,
           size: (width: 0.1, height: 0.34),
           position: (x: 0.93, y: 0.56, layer: -2, anchor: (1, 0)),
@@ -86,7 +86,7 @@ createObject(index: 6,
                  font: (family: "Microsoft YaHei UI", size: 0.07pt)),
           shape: (type: rect), space: view, window: 0)
 
-# 模板 + override：模板只接受扁平模板参数，六组要写进 override，override 优先
+// 模板 + override：模板只接受扁平模板参数，六组要写进 override，override 优先
 createObject(index: 7, template: rounded, x: 0.45, y: 0.82, width: 0.2, height: 0.14,
           color: 4,
           override: (size: (width: 0.24, height: 0.14, degree: -4),
@@ -95,5 +95,5 @@ createObject(index: 7, template: rounded, x: 0.45, y: 0.82, width: 0.2, height: 
                             font: (family: "Microsoft YaHei UI", size: 0.11pt))),
           space: view, window: 0)
 
-# 不写 showObject，对象默认在每个舞台窗里从头出现到尾
+// 不写 showObject，对象默认在每个舞台窗里从头出现到尾
 showObject(0, 6000, object: 1, window: 0)

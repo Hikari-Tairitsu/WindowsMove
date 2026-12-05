@@ -1,11 +1,11 @@
 #module core
 
-# 预制对象库。
-#
-# 每个 #define 在这门语言里定义一个对象：名字是它的名字，右边的生成函数
-# 决定它是什么（颜色 / 窗口 / 绘制的对象）。它属于模块，不属于任何谱面：
-# index 由真正要编译的谱面自己分配（color[0]、window[1] 那套编号只活在谱面里），
-# 所以库文件里不写 index。
+// 预制对象库。
+//
+// 每个 #define 在这门语言里定义一个对象：名字是它的名字，右边的生成函数
+// 决定它是什么（颜色 / 窗口 / 绘制的对象）。它属于模块，不属于任何谱面：
+// index 由真正要编译的谱面自己分配（color[0]、window[1] 那套编号只活在谱面里），
+// 所以库文件里不写 index。
 
 #define purple=createColor(type: pure, rgb: "#A78BFA", transparent: 0)
 #define ink=createColor(type: pure, rgb: "#0B1020", transparent: 0)
@@ -14,13 +14,13 @@
 
 #define mainWindow=createWindow(x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)
 
-# 形状也是对象：#define 一个 createShape，谱面里用 shape: tile 引用，
-# 一处声明、多个对象共用。
+// 形状也是对象：#define 一个 createShape，谱面里用 shape: tile 引用，
+// 一处声明、多个对象共用。
 #define tile=createShape(type: rounded, radius: 0.08)
 #define pill=createShape(type: rounded, radius: 0.5)
 #define disc=createShape(type: round)
 
-# 任意形状：polygon 读 points 顶点表，path 读路径命令，其余交给生成函数。
+// 任意形状：polygon 读 points 顶点表，path 读路径命令，其余交给生成函数。
 #define triangle=createShape(type: polygon, points: ((0, 1), (0.5, 0), (1, 1)))
 #define diamond=createShape(type: polygon, points: ((0.5, 0), (1, 0.5), (0.5, 1), (0, 0.5)))
 #define ring=createShape(type: path,

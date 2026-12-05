@@ -1,5 +1,6 @@
 #include "preproc.h"
 
+#include "comments.h"
 #include "platform/file.h"
 #include "platform/system.h"
 
@@ -65,6 +66,46 @@ std::wstring DirOf(const std::wstring& path) {
     return (slash == std::wstring::npos) ? std::wstring() : path.substr(0, slash);
 }
 
+// A plugin name is a name, not a language identifier: `star-pack` and
+// `studio.glow` are both fine, they only have to start like an identifier so a
+// name can never be confused with a number or an operator.
+bool IsPluginName(const std::wstring& s) {
+    if (s.empty() || !IsIdentStart(s[0])) {
+        return false;
+    }
+    for (wchar_t c : s) {
+        if (!IsIdentChar(c) && c != L'-' && c != L'.') {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Splits a `#plugin` list on the commas that are not inside "( … )", so a
+// version like (>=1.0) stays one entry.
+std::vector<std::wstring> SplitPluginList(const std::wstring& s) {
+    std::vector<std::wstring> parts;
+    std::wstring cur;
+    int depth = 0;
+    for (wchar_t ch : s) {
+        if (ch == L'(') {
+            ++depth;
+        } else if (ch == L')' && depth > 0) {
+            --depth;
+        }
+        if (ch == L',' && depth == 0) {
+            parts.push_back(cur);
+            cur.clear();
+            continue;
+        }
+        cur.push_back(ch);
+    }
+    if (!Trimmed(cur).empty() || !parts.empty()) {
+        parts.push_back(cur);
+    }
+    return parts;
+}
+
 std::wstring NameOf(const std::wstring& path) {
     const size_t slash = path.find_last_of(L"\\/");
     return (slash == std::wstring::npos) ? path : path.substr(slash + 1);
@@ -79,20 +120,12 @@ bool IsAbsolute(const std::wstring& path) {
            (path[2] == L'\\' || path[2] == L'/');
 }
 
-// A trailing "# …" or "// …" comment, honouring "quoted" text.
+// Comments are C/C++ style only (see comments.h); `#` starts a directive.
 std::wstring StripComment(const std::wstring& s) {
-    bool inQuote = false;
-    for (size_t i = 0; i < s.size(); ++i) {
-        const wchar_t ch = s[i];
-        if (ch == L'"') {
-            inQuote = !inQuote;
-        } else if (!inQuote && ch == L'#') {
-            return s.substr(0, i);
-        } else if (!inQuote && ch == L'/' && i + 1 < s.size() && s[i + 1] == L'/') {
-            return s.substr(0, i);
-        }
-    }
-    return s;
+    std::wstring line = s;
+    CommentScanner scanner;
+    scanner.Strip(line);
+    return line;
 }
 
 std::vector<std::wstring> SplitLines(const std::wstring& text) {
@@ -426,9 +459,13 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
     std::wstring moduleName;
     bool seenStatement = false;
     std::vector<std::wstring> lines = SplitLines(text);
+    // Comments are cut here, once, so a directive is recognised on what is left
+    // and the parser below never sees a comment at all.
+    CommentScanner comments;
 
     for (size_t n = 0; n < lines.size(); ++n) {
         const Origin origin{ isEntry ? std::wstring() : display, n + 1 };
+        comments.Strip(lines[n]);
         const std::wstring trimmed = Trimmed(lines[n]);
 
         if (!trimmed.empty() && trimmed[0] == L'#') {
@@ -576,11 +613,63 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
                 continue;
             }
 
-            // `#` has always started a comment in this language, and every chart
-            // written before modules existed relies on that. An unknown word
-            // after `#` therefore stays a comment instead of becoming an error.
-            Emit(c, L"", origin);
-            continue;
+            if (keyword == L"plugin") {
+                // `#plugin glow(1.2+), star-pack` — one line may name several.
+                // The version text is kept verbatim; whether it is satisfied is
+                // the loader's business, because only the loader knows what is
+                // installed. Declaring is what makes a plugin loadable at all.
+                if (seenStatement) {
+                    error = Err(origin, L"#plugin 要写在文件最前面（任何语句之前）");
+                    return false;
+                }
+                if (Trimmed(args).empty()) {
+                    error = Err(origin, L"#plugin 后面要跟插件名，例如 #plugin glow(1.2+)");
+                    return false;
+                }
+                for (const std::wstring& raw : SplitPluginList(args)) {
+                    const std::wstring entry = Trimmed(raw);
+                    if (entry.empty()) {
+                        error = Err(origin, L"#plugin 的列表里有一个空项");
+                        return false;
+                    }
+                    PluginRequirement need;
+                    need.file = origin.file;
+                    need.line = origin.line;
+                    const size_t paren = entry.find(L'(');
+                    if (paren == std::wstring::npos) {
+                        need.name = entry;
+                    } else {
+                        if (entry.back() != L')') {
+                            error = Err(origin, L"#plugin 的版本要写成 名字(版本)，例如 glow(1.2+)");
+                            return false;
+                        }
+                        need.name = Trimmed(entry.substr(0, paren));
+                        need.version = Trimmed(entry.substr(paren + 1,
+                                                           entry.size() - paren - 2));
+                    }
+                    if (!IsPluginName(need.name)) {
+                        error = Err(origin, L"#plugin 后面的插件名要以字母开头，只能有字母、"
+                                            L"数字、下划线、短横线和点（例如 glow、star-pack）");
+                        return false;
+                    }
+                    for (const PluginRequirement& seen : c.out.plugins) {
+                        if (seen.name == need.name) {
+                            error = Err(origin, L"插件 “" + need.name + L"” 已经声明过了");
+                            return false;
+                        }
+                    }
+                    c.out.plugins.push_back(need);
+                }
+                Emit(c, L"", origin);
+                continue;
+            }
+
+            // `#` no longer starts a comment. Anything left over is a typo, and
+            // silently dropping it would delete a statement instead of saying so.
+            error = Err(origin, L"未知的 # 指令 “#" + keyword +
+                                    L"”；可用的是 #module / #include / #define / #plugin / "
+                                    L"#using，注释请用 // 或 /* */");
+            return false;
         }
 
         // `using` is a keyword of the language itself, so it is written without `#`.

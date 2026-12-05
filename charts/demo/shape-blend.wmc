@@ -1,25 +1,25 @@
-# 形状变身：整个轮廓作为一个参数组来动画，仍然走 animateParameter。
-#
-#   animateParameter(0, 1600, object: obj(1),
-#                    parameter: object.shape,
-#                    value: (identity, ngon(sides: 7)))     # 可选的 type: align / field
-#
-# `parameter: object.shape` 是「整个形状」这一组参数，`value:` 的两端各写一个形状：
-#   identity        对象此刻的形状——这一句之前还有变形没走完，就接着它的终点；
-#                   没有在变形的段落时，才是 createObject 里 shape: N 那一份
-#   shape[5]        另一个 createShape 声明的形状
-#   ngon(sides: 7)  内联写一个；没写的参数跟对象自己的形状同类型时沿用它的值，
-#                   类型不同时用该类型的默认值
-#
-# type 只影响变换方式，可以省略：
-#   align  两端顶点数不同也能对齐，角保持是角；结果对 blend 是线性的，
-#          所以 .wmb 里这条轨道只需要几个关键帧。
-#   field  把两个形状都变成有符号距离场再取零等值线；不需要对应关系，
-#          孔洞能凭空出现，代价是角被磨圆。
-# 省略时自动选：能对齐就用 align，子路径数不同才退到 field。
-#
-# 形状在 rest 状态下就是对象自己的形状；两端写同一个形状会直接报错
-# （注意链式写法：identity 已经接到前一段终点，回程要显式写 shape[N]）。
+// 形状变身：整个轮廓作为一个参数组来动画，仍然走 animateParameter。
+//
+//   animateParameter(0, 1600, object: obj(1),
+//                    parameter: object.shape,
+//                    value: (identity, ngon(sides: 7)))     # 可选的 type: align / field
+//
+// `parameter: object.shape` 是「整个形状」这一组参数，`value:` 的两端各写一个形状：
+//   identity        对象此刻的形状——这一句之前还有变形没走完，就接着它的终点；
+//                   没有在变形的段落时，才是 createObject 里 shape: N 那一份
+//   shape[5]        另一个 createShape 声明的形状
+//   ngon(sides: 7)  内联写一个；没写的参数跟对象自己的形状同类型时沿用它的值，
+//                   类型不同时用该类型的默认值
+//
+// type 只影响变换方式，可以省略：
+//   align  两端顶点数不同也能对齐，角保持是角；结果对 blend 是线性的，
+//          所以 .wmb 里这条轨道只需要几个关键帧。
+//   field  把两个形状都变成有符号距离场再取零等值线；不需要对应关系，
+//          孔洞能凭空出现，代价是角被磨圆。
+// 省略时自动选：能对齐就用 align，子路径数不同才退到 field。
+//
+// 形状在 rest 状态下就是对象自己的形状；两端写同一个形状会直接报错
+// （注意链式写法：identity 已经接到前一段终点，回程要显式写 shape[N]）。
 
 Target:WindowsMove
 Units:ms
@@ -35,10 +35,10 @@ createColor(index: 2, type: pure, rgb: "#F59E0B", transparent: 0)
 createColor(index: 3, type: pure, rgb: "#22C55E", transparent: 0)
 createColor(index: 4, type: pure, rgb: "#EC4899", transparent: 0)
 
-# 三个对象的「本体」形状。
+// 三个对象的「本体」形状。
 createShape(index: 0, type: star, points: 5, inner: 0.45)
 createShape(index: 1, type: cross, arm: 0.30)
-# ring 有两条子路径（外框 + 孔），另一端只有一个子路径：自动落到 field。
+// ring 有两条子路径（外框 + 孔），另一端只有一个子路径：自动落到 field。
 createShape(index: 2, type: path,
             path: "M0.5,0 L1,0.5 L0.5,1 L0,0.5 Z M0.5,0.28 L0.72,0.5 L0.5,0.72 L0.28,0.5 Z")
 
@@ -63,20 +63,20 @@ createObject(index: 3, shape: 2,
           position: (x: 0.68, y: 0.15, layer: 0),
           fill: (type: color, color: 3), space: view, window: 0)
 
-# 星变七边形：内联写另一端，省略 type，自动 align。
-# 回程要写回原形状本身（shape[0]）：这时 identity 已经是七边形了。
+// 星变七边形：内联写另一端，省略 type，自动 align。
+// 回程要写回原形状本身（shape[0]）：这时 identity 已经是七边形了。
 animateParameter(0, 1600, object: obj(1), parameter: object.shape,
                  value: (identity, ngon(sides: 7)))
 animateParameter(1600, 3600, object: obj(1), parameter: object.shape,
                  value: (ngon(sides: 7), shape[0]))
 
-# 十字变箭头：两端都内联，写明 type: align。
+// 十字变箭头：两端都内联，写明 type: align。
 animateParameter(0, 1600, object: obj(2), parameter: object.shape,
                  value: (identity, arrow(shaft: 0.40, head: 0.34)), type: align)
 animateParameter(1600, 3600, object: obj(2), parameter: object.shape,
                  value: (arrow(shaft: 0.40, head: 0.34), shape[1]))
 
-# 方块环变六边形：子路径 2 对 1，自动用 field，中间的孔会被填掉。
+// 方块环变六边形：子路径 2 对 1，自动用 field，中间的孔会被填掉。
 animateParameter(0, 1600, object: obj(3), parameter: object.shape,
                  value: (identity, ngon(sides: 6)))
 animateParameter(1600, 3600, object: obj(3), parameter: object.shape,

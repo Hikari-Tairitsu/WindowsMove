@@ -9,6 +9,7 @@
 
 #include "platform/canvas.h"
 #include "platform/types.h"
+#include "plugin.h"
 #include "shapemorph.h"
 
 namespace wmove {
@@ -566,6 +567,9 @@ struct Chart {
     bool         loop = false;
     double       durationMs = 0.0;   // decided by the master clock
     std::vector<Clock> clocks;       // clocks[0] is the master (number 0)
+    // Plugins this chart (and every module it pulled in) declared with #plugin.
+    // Copied from the preprocessor: the parser itself never loads anything.
+    std::vector<PluginRequirement> plugins;
     std::vector<Group> groups;       // operation groups mentioned by =[group:N]
     std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
     std::vector<ChartWindow> windows;   // createWindow declarations, in file order

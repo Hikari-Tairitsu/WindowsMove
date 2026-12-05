@@ -1,11 +1,11 @@
-# 任意形状演示：同一套内部表示，三种写法。
-#
-# 编译器把三种写法都编译成同一张路径表（0~1 的盒子坐标），所以填充、描边、
-# 图片裁剪、缩放动画全都不分写法。
-#
-#   1. 顶点表    type: polygon, points: ((x,y), ...)
-#   2. 路径命令  type: path, path: "M … L … C … Z"，再写一个 M 就是挖洞
-#   3. 生成函数  type: star / ngon / arrow / cross …（实现在 src\shapegen_gallery.cpp）
+// 任意形状演示：同一套内部表示，三种写法。
+//
+// 编译器把三种写法都编译成同一张路径表（0~1 的盒子坐标），所以填充、描边、
+// 图片裁剪、缩放动画全都不分写法。
+//
+//   1. 顶点表    type: polygon, points: ((x,y), ...)
+//   2. 路径命令  type: path, path: "M … L … C … Z"，再写一个 M 就是挖洞
+//   3. 生成函数  type: star / ngon / arrow / cross …（实现在 src\shapegen_gallery.cpp）
 
 Target:WindowsMove
 Units:ms
@@ -21,14 +21,14 @@ createColor(index: 2, type: pure, rgb: "#F59E0B", transparent: 0)
 createColor(index: 3, type: pure, rgb: "#22C55E", transparent: 0)
 createColor(index: 4, type: pure, rgb: "#EC4899", transparent: 0)
 
-# 1) 顶点表：不等边三角形
+// 1) 顶点表：不等边三角形
 createShape(index: 0, type: polygon, points: ((0.08, 0.96), (0.5, 0.06), (0.92, 0.96)))
 
-# 2) 路径命令流：外框是菱形，第二个 M 开出一个洞
+// 2) 路径命令流：外框是菱形，第二个 M 开出一个洞
 createShape(index: 1, type: path,
     path: "M0.5,0.04 L0.96,0.5 L0.5,0.96 L0.04,0.5 Z M0.5,0.32 L0.68,0.5 L0.5,0.68 L0.32,0.5 Z")
 
-# 3) 生成函数：五角星、六边形、箭头、十字
+// 3) 生成函数：五角星、六边形、箭头、十字
 createShape(index: 2, type: star, points: 5, inner: 0.42)
 createShape(index: 3, type: ngon, sides: 6)
 createShape(index: 4, type: arrow, shaft: 0.42, head: 0.36)
@@ -70,13 +70,13 @@ createObject(index: 6, shape: 5,
           position: (x: 0.36, y: 0.54, layer: 0),
           fill: (type: color, color: 3), space: view, window: 0)
 
-# 行内写法和 createShape 等价，只是这个形状没有编号
+// 行内写法和 createShape 等价，只是这个形状没有编号
 createObject(index: 7, shape: (type: polygon, points: ((0, 1), (0.5, 0), (1, 1))),
           size: (width: 0.24, height: 0.16),
           position: (x: 0.58, y: 0.54, layer: 0),
           fill: (type: color, color: 1), space: view, window: 0)
 
-# 描边跟着同一条轮廓走
+// 描边跟着同一条轮廓走
 createObject(index: 8, shape: 2, border: (type: line, color: 2, thick: 0.012),
           size: (width: 0.2, height: 0.2),
           position: (x: 0.78, y: 0.52, layer: 0),

@@ -1,15 +1,15 @@
-# 形状会动：生成函数的参数可以写进 animateParameter。
-#
-# 编译器不知道 `inner` 是什么意思，它只做两件事：
-#   1. 把参数值交给生成函数，拿到一条新的轮廓；
-#   2. 把整段时间的轮廓烘成一张表（.wmb v12），播放时按表插值。
-# 所以 table 档播放不再调用插件，program 档每帧现算，两条路画出的是同一条曲线。
-#
-# 参数是"小数"就连续变化（inner / shaft / head / arm），
-# 参数是"整数"就整档跳（points / sides）——半个五角星不是形状。
-#
-#   animateParameter(起点, 时长, object: obj(N),
-#                    parameter: object.shape.<生成函数参数名>, value: (from, to))
+// 形状会动：生成函数的参数可以写进 animateParameter。
+//
+// 编译器不知道 `inner` 是什么意思，它只做两件事：
+//   1. 把参数值交给生成函数，拿到一条新的轮廓；
+//   2. 把整段时间的轮廓烘成一张表（.wmb v12），播放时按表插值。
+// 所以 table 档播放不再调用插件，program 档每帧现算，两条路画出的是同一条曲线。
+//
+// 参数是"小数"就连续变化（inner / shaft / head / arm），
+// 参数是"整数"就整档跳（points / sides）——半个五角星不是形状。
+//
+//   animateParameter(起点, 时长, object: obj(N),
+//                    parameter: object.shape.<生成函数参数名>, value: (from, to))
 
 Target:WindowsMove
 Units:ms
@@ -26,7 +26,7 @@ createColor(index: 3, type: pure, rgb: "#22C55E", transparent: 0)
 createColor(index: 4, type: pure, rgb: "#EC4899", transparent: 0)
 createColor(index: 5, type: pure, rgb: "#A855F7", transparent: 0)
 
-# 每个生成函数形状只被一个对象借用：参数动画要落到唯一的身体上。
+// 每个生成函数形状只被一个对象借用：参数动画要落到唯一的身体上。
 createShape(index: 0, type: star, points: 5, inner: 0.42)
 createShape(index: 1, type: ngon, sides: 3)
 createShape(index: 2, type: arrow, shaft: 0.30, head: 0.34)
@@ -40,49 +40,49 @@ createObject(index: 0,
           fill: (type: color, color: 0),
           shape: (type: rect), space: view, window: 0)
 
-# 1) 五角星："内半径"连续变化，星芒在胖瘦之间来回
+// 1) 五角星："内半径"连续变化，星芒在胖瘦之间来回
 createObject(index: 1, shape: 0,
           size: (width: 0.22, height: 0.22),
           position: (x: 0.06, y: 0.10, layer: 0),
           fill: (type: color, color: 1), space: view, window: 0)
 
-# 2) 多边形：边数从 3 跳到 8，一档一档地长
+// 2) 多边形：边数从 3 跳到 8，一档一档地长
 createObject(index: 2, shape: 1,
           size: (width: 0.22, height: 0.22),
           position: (x: 0.38, y: 0.10, layer: 0),
           fill: (type: color, color: 2), space: view, window: 0)
 
-# 3) 箭头：杆宽连续变粗
+// 3) 箭头：杆宽连续变粗
 createObject(index: 3, shape: 2,
           size: (width: 0.26, height: 0.16),
           position: (x: 0.68, y: 0.13, layer: 0),
           fill: (type: color, color: 3), space: view, window: 0)
 
-# 4) 十字：臂宽连续变粗
+// 4) 十字：臂宽连续变粗
 createObject(index: 4, shape: 3,
           size: (width: 0.20, height: 0.20),
           position: (x: 0.06, y: 0.50, layer: 0),
           fill: (type: color, color: 4), space: view, window: 0)
 
-# 5) 五角星："尖数"从 5 跳到 9，拓扑变了只能阶跃
+// 5) 五角星："尖数"从 5 跳到 9，拓扑变了只能阶跃
 createObject(index: 5, shape: 4,
           size: (width: 0.22, height: 0.22),
           position: (x: 0.34, y: 0.50, layer: 0),
           fill: (type: color, color: 5), space: view, window: 0)
 
-# 6) 六边形：整体旋转，形状不变、朝向变
+// 6) 六边形：整体旋转，形状不变、朝向变
 createObject(index: 6, shape: 5,
           size: (width: 0.22, height: 0.22),
           position: (x: 0.66, y: 0.50, layer: 0),
           fill: (type: color, color: 1), space: view, window: 0)
 
-# 连续参数：来回一趟
+// 连续参数：来回一趟
 animateParameter(0, 1200, object: obj(1), parameter: object.shape.inner,
                  value: (0.42, 0.10))
 animateParameter(1500, 2700, object: obj(1), parameter: object.shape.inner,
                  value: (0.10, 0.42))
 
-# 离散参数：整数写成整数，编译期按整数取，播放时一档一档跳
+// 离散参数：整数写成整数，编译期按整数取，播放时一档一档跳
 animateParameter(0, 3000, object: obj(2), parameter: object.shape.sides,
                  value: (3, 8))
 animateParameter(0, 3000, object: obj(5), parameter: object.shape.points,
@@ -90,7 +90,7 @@ animateParameter(0, 3000, object: obj(5), parameter: object.shape.points,
 animateParameter(0, 3000, object: obj(5), parameter: object.shape.inner,
                  value: (0.5, 0.30))
 
-# 同一个对象的两个参数可以各走各的
+// 同一个对象的两个参数可以各走各的
 animateParameter(0, 2500, object: obj(3), parameter: object.shape.shaft,
                  value: (0.30, 0.62))
 animateParameter(0, 2500, object: obj(3), parameter: object.shape.head,
@@ -98,6 +98,6 @@ animateParameter(0, 2500, object: obj(3), parameter: object.shape.head,
 animateParameter(500, 3000, object: obj(4), parameter: object.shape.arm,
                  value: (0.12, 0.42))
 
-# 旋转不是形状参数，走的是老的对象属性轨道
+// 旋转不是形状参数，走的是老的对象属性轨道
 animateParameter(0, 4000, object: obj(6), parameter: object.degree,
                  value: (0, 180))

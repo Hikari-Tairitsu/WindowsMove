@@ -2972,6 +2972,55 @@ int RunSelfTest() {
         }
     }
 
+    // `#` is a directive marker and nothing else, so comments are C/C++ style and
+    // an unclaimed directive is an error; `#plugin` collects what the chart needs.
+    {
+        const std::wstring source =
+            L"#plugin glow(1.2+), star-pack\n"
+            L"// 行注释，整行都会被丢掉\n"
+            L"/* 块注释\n"
+            L"   跨了一行，里面的 # 不是指令 */\n"
+            L"Units:ms\n"
+            L"Duration:1000\n"
+            L"CoordUnits:percent\n"
+            L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
+            L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"   // # inside quotes
+            L"createObject(index: 0, size: (width: 0.2, height: 0.2), "
+            L"position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), "
+            L"shape: (type: rect))\n";
+        wmove::Chart c;
+        std::wstring err;
+        bool ok = wmove::ParseChartSource(source, L"inline.wmc", c, err);
+        const bool manifest = ok && c.plugins.size() == 2 && c.plugins[0].name == L"glow" &&
+                              c.plugins[0].version == L"1.2+" && c.plugins[1].name == L"star-pack" &&
+                              c.plugins[1].version.empty();
+        const bool quoted = ok && c.colors.size() == 1 && c.colors[0].r == 0x44 &&
+                            c.colors[0].g == 0xAA && c.colors[0].b == 0xFF;
+
+        const auto refused = [](const std::wstring& text, const wchar_t* needle) {
+            wmove::Chart bad;
+            std::wstring why;
+            return !wmove::ParseChartSource(text, L"inline.wmc", bad, why) &&
+                   why.find(needle) != std::wstring::npos;
+        };
+        const bool unknownDirective = refused(L"#foo bar\nUnits:ms\n", L"未知的 # 指令");
+        const bool lateDirective = refused(L"Units:ms\nDuration:500\n#plugin glow\n", L"最前面");
+        const bool duplicate = refused(L"#plugin glow\n#plugin glow(1.0)\nUnits:ms\n", L"声明过");
+        const bool bareDirective = refused(L"#plugin\nUnits:ms\n", L"要跟插件名");
+        if (!manifest || !quoted || !unknownDirective || !lateDirective || !duplicate ||
+            !bareDirective) {
+            printf("[FAIL] directives: manifest %d, quoted # %d, unknown %d, late %d, dup %d, "
+                   "bare %d (%ls)\n",
+                   manifest ? 1 : 0, quoted ? 1 : 0, unknownDirective ? 1 : 0,
+                   lateDirective ? 1 : 0, duplicate ? 1 : 0, bareDirective ? 1 : 0,
+                   ok ? L"" : err.c_str());
+            ++failures;
+        } else {
+            printf("[OK] directives: # is never a comment, /* */ spans lines, #plugin builds "
+                   "the manifest, four mistakes refused\n");
+        }
+    }
+
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;
 }

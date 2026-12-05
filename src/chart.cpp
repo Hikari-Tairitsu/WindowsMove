@@ -1,5 +1,7 @@
 #include "chart.h"
 
+#include "comments.h"
+
 #include "framesource.h"
 #include "platform/file.h"
 #include "platform/system.h"
@@ -58,26 +60,12 @@ std::wstring Lower(const std::wstring& s) {
     return r;
 }
 
-// Cuts a trailing "# ..." or "// ..." comment. Text inside "..." is left alone,
-// so an createObject label may contain # or //.
+// Cuts the comments out of a line the way the language defines them: `//` to the
+// end of the line and `/* ... */`, with "..." left alone so a label may contain
+// those characters. `#` is a directive marker, never a comment.
 void StripComment(std::wstring& s) {
-    bool inQuote = false;
-    size_t cut = std::wstring::npos;
-    for (size_t i = 0; i < s.size(); ++i) {
-        const wchar_t ch = s[i];
-        if (ch == L'"') {
-            inQuote = !inQuote;
-        } else if (!inQuote && ch == L'#') {
-            cut = i;
-            break;
-        } else if (!inQuote && ch == L'/' && i + 1 < s.size() && s[i + 1] == L'/') {
-            cut = i;
-            break;
-        }
-    }
-    if (cut != std::wstring::npos) {
-        s = s.substr(0, cut);
-    }
+    CommentScanner scanner;
+    scanner.Strip(s);
 }
 
 // Splits on commas that are neither nested inside parentheses nor inside "...".
@@ -3768,13 +3756,22 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     chart = Chart{};
     error.clear();
 
+    // `#plugin` belongs to the preprocessor, but the parser is the one that owns
+    // the Chart, so the manifest travels through the same channel as the module
+    // table. A chart parsed straight from a string (the self test) simply has none.
+    if (g_modules != nullptr) {
+        chart.plugins = g_modules->plugins;
+    }
+
     if (text.empty()) {
         error = L"谱面是空的";
         return false;
     }
 
-    // Pass 1: split into lines, drop comments and blanks.
+    // Pass 1: split into lines, drop comments and blanks. The scanner is shared
+    // across lines so a /* ... */ block may span them.
     std::vector<RawLine> lines;
+    CommentScanner comments;
     size_t lineNo = 0;
     size_t pos = 0;
     while (pos <= text.size()) {
@@ -3788,7 +3785,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (!raw.empty() && raw.back() == L'\r') {
             raw.pop_back();
         }
-        StripComment(raw);
+        comments.Strip(raw);
         Trim(raw);
         if (raw.empty()) {
             continue;
@@ -3833,6 +3830,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         GroupTag tag;
         const bool hasTag = TakeGroupSuffix(t, tag, line.number, error);
         if (hasTag && !error.empty()) {
+            return false;
+        }
+        // The preprocessor consumes every directive, so a `#` reaching this point
+        // means the text was handed to the parser unprocessed (or the directive is
+        // unknown). Either way it is a mistake, not a comment.
+        if (!t.empty() && t.front() == L'#') {
+            error = AtLine(line.number, L"未知的 # 指令；# 只用于前面的声明（#module / #include / "
+                                        L"#define / #plugin / #using），注释请用 // 或 /* */");
             return false;
         }
 
