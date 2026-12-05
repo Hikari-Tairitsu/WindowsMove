@@ -610,7 +610,8 @@ animateParameter(1600, 3600, object: obj(1), parameter: object.shape,
 * `identity` 要求前一段已经走完：前一段结束时间晚于这一段的起点时，报「前一段变形到这时还没走完」，把两段的接缝对齐即可。
 * **一个形状只能被一个对象变形**：形状轨道按形状存，共用一份 `createShape` 的两个对象各变各的会撞车，编译器会让你给其中一个另开一份。
 * 区间语义与 5.4.3 一致：只在区间内有效，区间结束回到 `createObject` 的形状；要停在新形状上，就让后一段用 `identity` 接下去。
-* `identity` 也能用在位置与尺寸上：`animateParameter(0, 600, object: obj(1), parameter: object.y, value: (identity, 0.7))`。它同样取执行到这一刻的值（前一段还在跑就是它的终点值，没有前一段才是声明值），两端单位（percent / px）要一致。
+* `identity` 也能用在位置与尺寸上：`animateParameter(0, 600, object: obj(1), parameter: object.y, value: (identity, 0.7))`。它同样取执行到这一刻的值（前一段还在跑就是它的终点值，没有前一段才是声明值）。
+* 单位不用操心：`identity` 报的就是这个字段在 `createObject` 里的单位，而 `space:view` 下一个字段的单位终身不变（`px` 与 `pt` 按客户区换算，不能互插），所以两端天然同单位。字段声明成 `pt` 却写 `px` 会直接报错并指出两种单位。
 
 **变换方式**用 `type:` 写在 `animateParameter` 上，可以省略：
 

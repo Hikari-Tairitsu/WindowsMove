@@ -2941,15 +2941,33 @@ int RunSelfTest() {
                                        std::fabs(ys[1]->from - 0.5) < 1e-12 &&
                                        std::fabs(ys[1]->to - 0.2) < 1e-12 &&
                                        std::fabs(ys[2]->from - 0.1) < 1e-12;
-            if (!shapeChained || !scalarChained) {
+            // A `space: view` field keeps one unit for life, so a px literal on a pt field
+            // is refused by naming both units. `identity` reports the declared unit,
+            // so chaining cannot introduce the clash.
+            const std::wstring mixedUnit =
+                std::wstring(L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
+                             L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.5, "
+                             L"layer: 0)\n"
+                             L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"
+                             L"createObject(index: 0, size: (width: 0.2, height: 0.2), "
+                             L"position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), "
+                             L"shape: (type: rect), space: view, window: 0)\n"
+                             L"animateParameter(0, 500, object: obj(0), parameter: y, "
+                             L"value: (identity, 120px))\n");
+            wmove::Chart badChart;
+            std::wstring badError;
+            const bool unitRefused = !wmove::ParseChartText(mixedUnit, badChart, badError) &&
+                                     badError.find(L"不能互插") != std::wstring::npos;
+            if (!shapeChained || !scalarChained || !unitRefused) {
                 printf("[FAIL] identity chain: the second statement did not start from the first "
-                       "one's end (shape %d, scalars %zu, %.4f / %.4f)\n",
+                       "one's end (shape %d, scalars %zu, %.4f / %.4f, units %d)\n",
                        shapeChained ? 1 : 0, ys.size(),
-                       ys.size() > 1 ? ys[1]->from : -1.0, ys.size() > 2 ? ys[2]->from : -1.0);
+                       ys.size() > 1 ? ys[1]->from : -1.0, ys.size() > 2 ? ys[2]->from : -1.0,
+                       unitRefused ? 1 : 0);
                 ++failures;
             } else {
                 printf("[OK] identity chain: second morph starts on the first one's end, "
-                       "a later statement reads the declaration again\n");
+                       "a later statement reads the declaration again, px on a pt field refused\n");
             }
         }
     }

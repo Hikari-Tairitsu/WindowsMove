@@ -6308,6 +6308,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     double to = 0.0;
                     bool percent = chartPercent;
                     if (shape->freeSpace) {
+                        // Screen space: the chart's CoordUnits decides what a bare
+                        // number means, and both units fold into screen coordinates
+                        // here. `identity` reports the unit the field was declared
+                        // with, which is that same one, so the ends always agree.
                         if (fromIdentity) {
                             from = identityValue;
                         } else if (!CoordLiteral(fromLit, xAxis, from)) {
@@ -6324,27 +6328,48 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                         percent = chartPercent;
                     } else {
+                        // A view field keeps one unit for life: `createObject` makes
+                        // it pt (fraction of the client area) or px, and both scale
+                        // against a client area that only exists while painting — so
+                        // switching units mid-chart is refused, and `identity` (which
+                        // reports the declared unit) can never bring in a second one.
+                        // The two ends therefore always agree; only literals can be
+                        // wrong, and that is reported as a unit clash with the
+                        // declaration rather than a bare "wrong unit".
+                        const auto unitClash = [&](const NumberLiteral& lit) {
+                            std::wstring msg = L"space:view 下这个字段在 createObject 里写的是 ";
+                            msg += defaultPercent ? L"pt" : L"px";
+                            msg += L"，动画里只能继续用 ";
+                            msg += defaultPercent ? L"pt" : L"px";
+                            msg += L"（px 与 pt 按客户区换算，不能互插；这一段写的是 ";
+                            msg += (lit.unit == InlineUnit::Pixels) ? L"px" : L"pt";
+                            msg += L"）";
+                            error = AtLine(call.line, msg);
+                        };
                         bool fromPercent = defaultPercent;
                         bool toPercent = defaultPercent;
                         if (fromIdentity) {
                             from = identityValue;
                             fromPercent = identityPercent;
                         } else if (!ViewLiteral(fromLit, defaultPercent, from, fromPercent)) {
-                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
-                                                          L"（可用 px / pt）");
+                            if (fromLit.unit != InlineUnit::Chart) {
+                                unitClash(fromLit);
+                            } else {
+                                error = AtLine(call.line,
+                                               L"animateParameter 的对象坐标单位不对（可用 px / pt）");
+                            }
                             return false;
                         }
                         if (toIdentity) {
                             to = identityValue;
                             toPercent = identityPercent;
                         } else if (!ViewLiteral(toLit, defaultPercent, to, toPercent)) {
-                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
-                                                          L"（可用 px / pt）");
-                            return false;
-                        }
-                        if (fromPercent != toPercent) {
-                            error = AtLine(call.line, L"space:view 对象的动画 from/to 要用同一种单位；"
-                                                          L"px 与 pt 不能直接插值");
+                            if (toLit.unit != InlineUnit::Chart) {
+                                unitClash(toLit);
+                            } else {
+                                error = AtLine(call.line,
+                                               L"animateParameter 的对象坐标单位不对（可用 px / pt）");
+                            }
                             return false;
                         }
                         percent = fromPercent;

@@ -2729,9 +2729,36 @@ createObject 里写的声明值。实现全在解析期，播放期一点没动�
 - 截图：1650 ms 三格已经是第一段的终点（七边形 / 箭头 / 六边形），证明回程
   确实从终点起步；700 ms 三格都在变形中。
 
+【收尾：单位口径 + 去掉 ShapeMorph 残留（2026-12-05）】
+
+单位：查证后确认「两端单位不一致」根本不可达，代码里没有留换算分支。
+- ViewLiteral 早就规定 space:view 下一个字段终身只用一个单位（pt 是客户区
+  比例，px 是客户区像素，两者都按客户区换算，不能互插），写错直接 return false。
+- identity 报的就是该字段声明的单位，前一段动画也只能沿用同一单位，所以
+  fromPercent 恒等于 toPercent。
+- 于是删掉了「两端要写同一种单位」这条死分支，并在解析处写清这条不变量；
+  真正会撞单位的是字面量，报错改成指出双方：
+  「space:view 下这个字段在 createObject 里写的是 pt，动画里只能继续用 pt
+   （px 与 pt 按客户区换算，不能互插；这一段写的是 px）」。
+- 为什么要报错而不是换算：客户区尺寸只有绘制时才有，编译期做换算会把本机的
+  窗口大小烘进 .wmb，同一个文件换台机器就播得不一样——这和「编译期定死」
+  的取向相反。
+
+ShapeMorph：chart.h 里 struct ShapeMorph 与 ChartShape::morph 已无写入者
+（v14 起形状本身不再带变形），连同那段 v13 注释一起删掉，改成一句「形状不
+带变形，混合活在轨道里」。chart.cpp / compiled.cpp 引用的是 ObjectGeometry
+的 morph* 与 ShapeTrackInfo，不受影响。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure；identity chain 那条加了第四项：pt 字段写 px 被拒且
+  报错里带「不能互插」。
+- 全量谱面 --check / --diff 全过，数字与上一轮一致（shape-blend 0.0006、
+  shape-morph 0.0002、其余 0.0000）。
+- 手工核对了合法写法：space:view 对象 y 声明 0.1（pt），
+  value: (identity, 0.6pt) 编译通过、--diff 全 0。
+
 【仍待办】
-- 位置 / 尺寸组的 identity 现在也按「运行到此刻」取值，但两端单位仍要求一致，
-  混单位没有做换算。
 - cross→arrow 底部那条腿、field 的孔在 u≈0.3 闭合，都是已知取舍。
 - stress.wmc / bad-*.wmc / diag-frames.wmc（E:\DoubaoScratch\tmp）还是
   v13 语法，跑起来会报 createShape 不再有 type: morph；要复用得重写。
