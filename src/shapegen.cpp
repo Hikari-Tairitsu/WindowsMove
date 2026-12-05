@@ -20,6 +20,13 @@ std::vector<Entry>& Table() {
     return table;
 }
 
+// The plugin host installs this once; empty until then, which is exactly the
+// behaviour of a build with no plugins at all.
+Fallback& FallbackSlot() {
+    static Fallback fallback = nullptr;
+    return fallback;
+}
+
 std::wstring Trim(std::wstring text) {
     const auto notSpace = [](wchar_t ch) {
         return ch != L' ' && ch != L'\t' && ch != L'\r' && ch != L'\n';
@@ -136,13 +143,18 @@ bool Has(std::wstring_view type) {
 }
 
 bool Build(const Request& request, std::vector<platform::PathOp>& out, std::wstring& why) {
-    const Builder builder = Find(request.type);
+    Builder builder = Find(request.type);
     out.clear();
     if (builder == nullptr) {
+        if (FallbackSlot() != nullptr) {
+            return FallbackSlot()(request, out, why);
+        }
         return false;
     }
     return builder(request, out, why);
 }
+
+void SetFallback(Fallback fallback) { FallbackSlot() = fallback; }
 
 std::vector<std::wstring> Types() {
     std::vector<std::wstring> names;

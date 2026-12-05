@@ -8,6 +8,7 @@
 #include "chart.h"
 #include "compiled.h"
 #include "player.h"
+#include "plugins.h"
 #include "preproc.h"
 #include "shapemorph.h"
 #include "platform/file.h"
@@ -2976,7 +2977,7 @@ int RunSelfTest() {
     // an unclaimed directive is an error; `#plugin` collects what the chart needs.
     {
         const std::wstring source =
-            L"#plugin glow(1.2+), star-pack\n"
+            L"#plugin star-pack(1.0+)\n"
             L"// 行注释，整行都会被丢掉\n"
             L"/* 块注释\n"
             L"   跨了一行，里面的 # 不是指令 */\n"
@@ -2991,9 +2992,8 @@ int RunSelfTest() {
         wmove::Chart c;
         std::wstring err;
         bool ok = wmove::ParseChartSource(source, L"inline.wmc", c, err);
-        const bool manifest = ok && c.plugins.size() == 2 && c.plugins[0].name == L"glow" &&
-                              c.plugins[0].version == L"1.2+" && c.plugins[1].name == L"star-pack" &&
-                              c.plugins[1].version.empty();
+        const bool manifest = ok && c.plugins.size() == 1 && c.plugins[0].name == L"star-pack" &&
+                              c.plugins[0].version == L"1.0+";
         const bool quoted = ok && c.colors.size() == 1 && c.colors[0].r == 0x44 &&
                             c.colors[0].g == 0xAA && c.colors[0].b == 0xFF;
 
@@ -3007,17 +3007,21 @@ int RunSelfTest() {
         const bool lateDirective = refused(L"Units:ms\nDuration:500\n#plugin glow\n", L"最前面");
         const bool duplicate = refused(L"#plugin glow\n#plugin glow(1.0)\nUnits:ms\n", L"声明过");
         const bool bareDirective = refused(L"#plugin\nUnits:ms\n", L"要跟插件名");
+        // The comma split works: the second name is reached and then refused for
+        // not being installed, which is a different error and a later one.
+        const bool splitList =
+            refused(L"#plugin star-pack(1.0), ghost\nUnits:ms\n", L"ghost");
         if (!manifest || !quoted || !unknownDirective || !lateDirective || !duplicate ||
-            !bareDirective) {
+            !bareDirective || !splitList) {
             printf("[FAIL] directives: manifest %d, quoted # %d, unknown %d, late %d, dup %d, "
-                   "bare %d (%ls)\n",
+                   "bare %d, split %d (%ls)\n",
                    manifest ? 1 : 0, quoted ? 1 : 0, unknownDirective ? 1 : 0,
                    lateDirective ? 1 : 0, duplicate ? 1 : 0, bareDirective ? 1 : 0,
-                   ok ? L"" : err.c_str());
+                   splitList ? 1 : 0, ok ? L"" : err.c_str());
             ++failures;
         } else {
             printf("[OK] directives: # is never a comment, /* */ spans lines, #plugin builds "
-                   "the manifest, four mistakes refused\n");
+                   "the manifest, five mistakes refused\n");
         }
 
         // The manifest also has to survive into a .wmb: a compiled file states
@@ -3033,10 +3037,9 @@ int RunSelfTest() {
                 kept = wmove::LoadCompiled(path, back, why);
             }
             wmove::platform::RemoveFile(path);
-            const bool same = kept && back.plugins.size() == 2 &&
-                              back.plugins[0].name == L"glow" &&
-                              back.plugins[0].version == L"1.2+" &&
-                              back.plugins[1].name == L"star-pack";
+            const bool same = kept && back.plugins.size() == 1 &&
+                              back.plugins[0].name == L"star-pack" &&
+                              back.plugins[0].version == L"1.0+";
             if (!same) {
                 printf("[FAIL] plugin manifest: .wmb did not roundtrip the manifest (%d, %ls)\n",
                        kept ? 1 : 0, why.c_str());
@@ -3107,6 +3110,72 @@ int RunSelfTest() {
             printf("[OK] plugin version: 1.2 exact, 1.2+ or newer, empty means any, "
                    ">= and stray dots refused\n");
         }
+    }
+
+    // A plugin extends the kernel through the C contract only: declared in the
+    // chart, registered through the same table a DLL would hand over, baked at
+    // compile time. Nothing undeclared is reachable.
+    {
+        wmove::plugins::RegisterBuiltins();
+        const bool healthy = wmove::plugins::BuiltinProblem().empty();
+
+        const std::wstring source =
+            L"#plugin star-pack(1.0)\n"
+            L"Units:ms\n"
+            L"Duration:1000\n"
+            L"CoordUnits:percent\n"
+            L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
+            L"createColor(index: 0, type: pure, rgb: \"#7FC8FF\")\n"
+            L"createObject(index: 0, size: (width: 0.3, height: 0.3), "
+            L"position: (x: 0.2, y: 0.2), fill: (type: color, color: 0), "
+            L"shape: (type: pentagram, spikes: 5, inner: 0.382))\n";
+        wmove::Chart chart;
+        std::wstring why;
+        const bool built = wmove::ParseChartSource(source, L"inline.wmc", chart, why) &&
+                           chart.shapes.size() == 1 && chart.shapes[0].path.size() >= 11;
+
+        const auto refused = [](const std::wstring& text, const wchar_t* needle) {
+            wmove::Chart bad;
+            std::wstring reason;
+            return !wmove::ParseChartSource(text, L"inline.wmc", bad, reason) &&
+                   reason.find(needle) != std::wstring::npos;
+        };
+        // Same chart, plugin not declared: the message has to name the plugin
+        // rather than pretend the shape does not exist.
+        const std::wstring undeclared = [&] {
+            std::wstring text = source;
+            text.replace(0, text.find(L'\n') + 1, L"");
+            return text;
+        }();
+        const bool needsDeclaration =
+            refused(undeclared, L"由插件 “star-pack” 提供");
+        const bool refusesUnknown =
+            refused(L"#plugin ghost\n" + undeclared, L"没有安装");
+        const bool refusesVersion =
+            refused(L"#plugin star-pack(1.1)\n" + undeclared, L"要的是 1.1");
+
+        // The contract itself: a render entry without a bake is not accepted,
+        // because the compiled file could not carry what it draws.
+        const ::WmEntry badEntry = { L"halo", WM_ENTRY_RENDER, nullptr, nullptr, nullptr };
+        const ::WmPluginInfo badInfo = { WMOVE_PLUGIN_ABI, L"bad-pack", L"1.0", &badEntry, 1 };
+        std::wstring contractWhy;
+        const bool refusesNoBake =
+            !wmove::plugins::AddBuiltin(badInfo, contractWhy) &&
+            contractWhy.find(L"expand") != std::wstring::npos;
+
+        if (!healthy || !built || !needsDeclaration || !refusesUnknown || !refusesVersion ||
+            !refusesNoBake) {
+            printf("[FAIL] plugins: healthy %d, built %d, undeclared %d, unknown %d, "
+                   "version %d, no-bake %d (%ls)\n",
+                   healthy ? 1 : 0, built ? 1 : 0, needsDeclaration ? 1 : 0,
+                   refusesUnknown ? 1 : 0, refusesVersion ? 1 : 0, refusesNoBake ? 1 : 0,
+                   why.c_str());
+            ++failures;
+        } else {
+            printf("[OK] plugins: #plugin star-pack bakes shape.pentagram, undeclared name "
+                   "says who provides it, unknown/old/no-bake refused\n");
+        }
+        wmove::plugins::Deactivate();
     }
 
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);

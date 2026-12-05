@@ -85,6 +85,24 @@ type: star, points: 5, inner: 0.42                                      生成�
 
 演示谱面：`charts\demo\shapes-any.wmc`（三种写法各来一遍，外加描边与外轮廓）。
 
+## 插件提供的形状
+
+形状不必写死在程序里。插件在 `include\wmove_plugin.h` 的 C 契约下注册，把自己
+的几何在编译期烘焙成路径命令，之后和内置形状没有任何区别——一样能填充、描边、
+缩放、随参数动、编译进 `.wmb`。
+
+```
+#plugin star-pack(1.0+)                                  声明：不写就用不到
+createObject(… shape: (type: pentagram, spikes: 5, inner: 0.382))
+```
+
+`star-pack` 是内置插件，提供 `pentagram`（`spikes` 尖数 / `inner` 内外半径比）。
+谱面里没声明它时，编译器会直接说「形状 “pentagram” 由插件 “star-pack” 提供，
+谱面最前面写 #plugin star-pack」，而不是含糊的“不认识”。
+
+演示谱面：`charts\demo\plugin-star.wmc`（左边静态五角星，右边尖数 5 → 9 → 5，
+参数动的时候插件被反复问，内核只负责搬运结果）。
+
 生成函数是插件：`src\shapegen.h` 是接口，`src\shapegen_gallery.cpp` 是参数解析与几何，
 `src\shapegen.cpp` 只管注册表。加一种新形状 = 在 gallery（或自己的 `.cpp`）里写一个
 `Builder` 再 `Registrar` 注册一行，编译器不认识它的名字也能用；从 `build.bat` 里去掉

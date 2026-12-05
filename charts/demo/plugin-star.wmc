@@ -1,0 +1,40 @@
+// 插件演示：形状不是程序里写死的，而是由插件在编译期烘焙出来的。
+//
+//   #plugin star-pack(1.0)      声明要用这个插件；不声明，下面的 pentagram 就用不了
+//   shape: (type: pentagram)    这个形状由插件 star-pack 提供，内核只知道路径命令
+//
+// 插件通过 include\wmove_plugin.h 的 C 契约注册，把自己的几何写进内核的
+// PathOp 表；之后填充、描边、缩放、变形、编译成 .wmb 全都不用知道有插件这回事。
+// 换句话说：插件负责把自己做成内核能搬运的纯数据，内核负责忠实搬运。
+
+#plugin star-pack(1.0+)
+
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:4000
+Loop:1
+
+createWindow(index: 0, x: 0.06, y: 0.12, width: 0.40, height: 0.72, layer: 0)
+createWindow(index: 1, x: 0.54, y: 0.12, width: 0.40, height: 0.72, layer: 0)
+
+createColor(index: 0, type: gradient, gradientType: linear, direction: 90,
+            colorGroup((0.0, "#8BD3FF", 0), (1.0, "#3B82F6", 0)))
+createColor(index: 1, type: gradient, gradientType: linear, direction: 90,
+            colorGroup((0.0, "#FFD98B", 0), (1.0, "#F97316", 0)))
+
+// 左：静态五角星，五条尖。
+createObject(index: 0, size: (width: 0.62, height: 0.62),
+             position: (x: 0.19, y: 0.19),
+             fill: (type: color, color: 0),
+             shape: (type: pentagram, spikes: 5, inner: 0.382))
+
+// 右：尖数从 5 变到 9 再回来。参数在动的时候，插件会被重新问一次，
+// 每次拿到的都是新的路径——内核这边只是一直搬运结果。
+createObject(index: 1, size: (width: 0.62, height: 0.62),
+             position: (x: 0.19, y: 0.19),
+             fill: (type: color, color: 1),
+             shape: (type: pentagram, spikes: 5, inner: 0.45))
+
+animateParameter(0, 1600, object: obj(1), parameter: object.shape.spikes, value: (5, 9))
+animateParameter(1600, 3200, object: obj(1), parameter: object.shape.spikes, value: (9, 5))

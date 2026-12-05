@@ -58,8 +58,16 @@ bool Register(std::wstring_view type, Builder builder);
 bool Has(std::wstring_view type);
 Builder Find(std::wstring_view type);
 
-// Runs the registered builder for `request.type`.
+// Runs the registered builder for `request.type`. When nobody registered the
+// name, the fallback (installed by the plugin host) gets a chance: a shape may
+// come from a `#plugin` the chart declared rather than from the program itself.
 bool Build(const Request& request, std::vector<platform::PathOp>& out, std::wstring& why);
+
+// Installed once by the plugin host. Kept as a function pointer so this file does
+// not have to know what a plugin is.
+using Fallback = bool (*)(const Request& request, std::vector<platform::PathOp>& out,
+                          std::wstring& why);
+void SetFallback(Fallback fallback);
 
 // All registered names, alphabetically, for error messages.
 std::vector<std::wstring> Types();

@@ -1,0 +1,127 @@
+/* wmove_plugin.h -- the WindowsMove plugin contract.
+ *
+ * This file is C, on purpose: a plugin is a DLL built by someone else, possibly
+ * with another language or another compiler, and it must not have to understand
+ * std::wstring, std::vector or anything else that changes shape between
+ * releases. Everything here is plain data and function pointers.
+ *
+ * The kernel's promise is narrow and honest:
+ *
+ *   1. A plugin is declared by the chart (`#plugin name(version)`), and only
+ *      declared plugins are loaded.
+ *   2. Whatever a plugin bakes is carried into the .wmb as ordinary data --
+ *      path commands and numbers -- and plays back without the plugin present.
+ *   3. Nothing a plugin cannot express is guessed at or silently dropped.
+ *
+ * The other side of that bargain: the plugin owns its own completeness. If a
+ * plugin's feature is richer than the kernel's generic vocabulary, the plugin
+ * has to reduce it to that vocabulary itself (bake it), and say so when it
+ * cannot. `expand` is therefore mandatory for every entry; `render` is only a
+ * hook for the program-mode drawing path and never a substitute for baking.
+ */
+
+#ifndef WMOVE_PLUGIN_H
+#define WMOVE_PLUGIN_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Bumped whenever the structs below change shape. A plugin built against a
+ * different number is refused at load time rather than called into. */
+#define WMOVE_PLUGIN_ABI 1
+
+/* What an entry extends. Names are scoped by kind, so `shape.star` and
+ * `style.star` never collide. */
+typedef enum WmEntryKind {
+    WM_ENTRY_SHAPE = 1,     /* a parametric outline, baked to path commands */
+    WM_ENTRY_STYLE = 2,     /* an effect layer (shadow, glow, ...) */
+    WM_ENTRY_TEMPLATE = 3,  /* a prefilled object template */
+    WM_ENTRY_STATEMENT = 4, /* a statement of its own */
+    WM_ENTRY_RENDER = 5     /* drawing only; must also provide `expand` */
+} WmEntryKind;
+
+/* One named argument exactly as the chart wrote it, trimmed but not parsed.
+ * The plugin decides what "5", "38%" or "thin" mean; the kernel does not. */
+typedef struct WmParam {
+    const wchar_t* key;
+    const wchar_t* value;
+} WmParam;
+
+typedef struct WmRequest {
+    const wchar_t*   name;       /* entry name without the kind prefix */
+    int              kind;       /* WmEntryKind */
+    const WmParam*   params;     /* may be NULL when paramCount is 0 */
+    int              paramCount;
+} WmRequest;
+
+/* Where a plugin writes its result. Coordinates are the chart's 0..1 box space
+ * with (0,0) at the top-left corner, the same space `path:` and `points:` use.
+ *
+ * The kernel collects whatever is emitted and treats it as the truth: it will
+ * not re-derive, smooth or otherwise "fix" a plugin's geometry. */
+typedef struct WmSink {
+    void* user;
+    void (*move_to)(void* user, double x, double y);
+    void (*line_to)(void* user, double x, double y);
+    void (*quad_to)(void* user, double cx, double cy, double x, double y);
+    void (*cubic_to)(void* user, double c1x, double c1y, double c2x, double c2y,
+                     double x, double y);
+    void (*close_path)(void* user);
+    /* A scalar the kernel should keep under `name` (a style width, a template
+     * default). Ignored by kinds that only produce geometry. */
+    void (*emit_number)(void* user, const wchar_t* name, double value);
+} WmSink;
+
+/* A buffer the plugin may write one line of Chinese into. Writing is optional;
+ * returning 0 without a message means "failed, no detail", which the kernel
+ * reports as a plugin bug. Never keep the pointer. */
+typedef struct WmError {
+    wchar_t* text;
+    int      capacity;
+} WmError;
+
+/* Returns 1 on success, 0 on failure (fill `error` if you can). Never throws
+ * across the boundary; a plugin that throws through this pointer is broken. */
+typedef int (*WmExpandFn)(void* user, const WmRequest* request, const WmSink* sink,
+                          WmError* error);
+
+typedef struct WmEntry {
+    const wchar_t* name;
+    int            kind;
+    void*          user;    /* handed back to expand / render untouched */
+    WmExpandFn     expand;  /* required for every kind: the bake */
+    WmExpandFn     render;  /* WM_ENTRY_RENDER only; NULL elsewhere */
+} WmEntry;
+
+typedef struct WmPluginInfo {
+    int              abi;      /* must equal WMOVE_PLUGIN_ABI */
+    const wchar_t*   name;     /* as written in `#plugin` */
+    const wchar_t*   version;  /* "1.2" -- no '+', no range: this is a fact */
+    const WmEntry*   entries;
+    int              entryCount;
+} WmPluginInfo;
+
+/* The one symbol a plugin exports. `out` receives a pointer to a table that has
+ * to stay valid for the life of the module (a static const is the usual answer).
+ * Returns 1 on success. The kernel then checks abi, name and version. */
+typedef int (*WmRegisterFn)(const WmPluginInfo** out);
+
+#if defined(_WIN32)
+#define WMOVE_PLUGIN_EXPORT __declspec(dllexport)
+#else
+#define WMOVE_PLUGIN_EXPORT
+#endif
+
+/* Export it like this:
+ *
+ *     WMOVE_PLUGIN_EXPORT int wmove_plugin_register(const WmPluginInfo** out);
+ */
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* WMOVE_PLUGIN_H */

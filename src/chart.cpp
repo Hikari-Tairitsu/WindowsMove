@@ -7,6 +7,7 @@
 #include "platform/system.h"
 #include "platform/window.h"
 #include "preproc.h"
+#include "plugins.h"
 #include "shapegen.h"
 #include "shapepath.h"
 
@@ -1773,8 +1774,28 @@ bool BuildShapeOutline(const std::wstring& type, const std::wstring& pathText, b
         return false;
     }
     if (!shapegen::Has(name)) {
+        // A shape nobody built in may still exist: plugins declare shapes under
+        // `shape.<name>` and are only reachable when this chart turned them on.
+        // The plugin bakes the outline here, so everything downstream keeps
+        // seeing ordinary path commands.
+        if (plugins::ShapeProvided(name)) {
+            std::vector<std::pair<std::wstring, std::wstring>> genParams;
+            for (const auto& param : params) {
+                genParams.emplace_back(param.first, param.second);
+            }
+            if (!plugins::BuildShape(name, genParams, shape.path, why)) {
+                return false;
+            }
+            shape.generator = name;
+            shape.genParams = params;
+            kind = ObjectShapeKind::Path;
+            return true;
+        }
         std::wstring known = L"rectangle / round / rounded / polygon / path";
         for (const std::wstring& extra : shapegen::Types()) {
+            known += L" / " + extra;
+        }
+        for (const std::wstring& extra : plugins::ActiveShapeNames()) {
             known += L" / " + extra;
         }
         why = L"不认识的形状 “" + type + L"”，可以用：" + known;
@@ -3761,6 +3782,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // table. A chart parsed straight from a string (the self test) simply has none.
     if (g_modules != nullptr) {
         chart.plugins = g_modules->plugins;
+    }
+    // Only the declared plugins are turned on, and a name nobody provides is an
+    // error here rather than a mystery later when a shape fails to resolve.
+    if (!plugins::Activate(chart.plugins, error)) {
+        return false;
     }
 
     if (text.empty()) {

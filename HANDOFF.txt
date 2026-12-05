@@ -2874,3 +2874,78 @@ ShapeMorph：chart.h 里 struct ShapeMorph 与 ChartShape::morph 已无写入者
   --compile 仍打「plugins : 2 declared glow(1.2) star-pack」。
 - 踩坑：新块里先声明了 const bool bad，又写了 wmove::Chart bad，同一作用域
   重名，C2373；改名 versionChart。
+
+================================================================
+2026-12-05  插件本体 v1：C 契约 + 宿主 + 编译期烘焙
+================================================================
+
+用户新增的原则（原话）："我们需要给插件提供足够的支持，不过对于插件添加的
+新功能，插件本身也需要保证完备性，在插件没有很好兼容内核的情况下插件本身
+必须做好工作。"
+
+这句话落成了三条硬约定：
+- 内核只承诺三件事：只加载被声明的插件；插件烘焙出的东西以纯数据形式进
+  .wmb 并能脱离插件回放；不能表达的东西不猜、不悄悄丢。
+- 插件对完备性负责：自己的功能若比内核词汇更丰富，插件自己降维成路径命令
+  与数字；降不了就报错，不许静默降级。
+- 于是 expand（编译期烘焙）对每一个扩展点都是必需的，render 只是程序模式
+  下的绘制钩子，不能替代烘焙；声明了 render 却没有 expand 的插件直接拒收。
+
+落地：
+- include\wmove_plugin.h —— 纯 C 契约（WMOVE_PLUGIN_ABI 1）：
+  WmParam / WmRequest / WmSink（move_to / line_to / quad_to / cubic_to /
+  close_path / emit_number）/ WmError（定长缓冲区，插件写中文一句话）/
+  WmEntry（name, kind, user, expand, render）/ WmPluginInfo（abi, name,
+  version, entries, entryCount）/ WmRegisterFn，
+  外加 WMOVE_PLUGIN_EXPORT 与 wmove_plugin_register 的导出约定。
+  头文件里写明：这是给 DLL 用的，不能出现任何会随版本变形的 C++ 类型。
+- src\plugins.h / plugins.cpp —— 宿主：
+  AddBuiltin(WmPluginInfo&, why) 做契约校验（ABI、空名、重复、未知 kind、
+  render 无 render、expand 缺失、未知扩展点重复）；
+  Activate(needs, why) 按谱面清单点亮，未知名字报「没有安装」，版本不够报
+  「要的是 X，装的是 Y」；Deactivate；Find(kind, name) 只在已点亮里找；
+  ShapeProvided(name) 用来区分“没这个形状”和“这个形状要插件”；
+  BuildShape 把 WmParam 喂给插件、把 sink 收成 PathOp。
+- src\builtin_plugins.cpp —— 内置插件 star-pack 1.0，提供 shape.pentagram
+  （spikes 3..64、inner 0..1），完全照 C 契约写，不放任何 std:: 容器进回调；
+  这正是将来挪进 DLL 的模板。
+- shapegen 加了 Fallback 钩子：内置生成函数找不到时交给插件宿主，这样静态
+  形状和“参数在动、需要重新生成”的形状走同一条路。
+- chart.cpp：ParseChartText 开头（plugins 从 g_modules 拿到之后）调用
+  plugins::Activate，点亮失败直接让解析失败；不认识的形状先问
+  plugins::ShapeProvided，报错会指出提供者与要写的那行 #plugin；
+  “可以用：…”列表里也会列出当前点亮的插件形状。
+- build.bat：加 /I include 与 plugins.cpp / builtin_plugins.cpp。
+
+验证（2026-12-05）：
+- build 干净；--selftest 0 failure，四条与本轮相关：
+  [OK] directives: … five mistakes refused（列表切分也覆盖到了）
+  [OK] plugin manifest: .wmb v13 carries the declared plugins
+  [OK] plugin version: 1.2 exact, 1.2+ or newer, …
+  [OK] plugins: #plugin star-pack bakes shape.pentagram, undeclared name says
+       who provides it, unknown/old/no-bake refused
+- 手工四种情形：声明 1.0+ 通过；不声明 →「形状 “pentagram” 由插件
+  “star-pack” 提供，谱面最前面写 #plugin star-pack」；#plugin ghost →
+  「没有安装」；#plugin star-pack(1.1) →「要的是 1.1，装的是 1.0」。
+- 新增 charts\demo\plugin-star.wmc（左静态五角星、右尖数 5→9→5 的参数动画），
+  --check / --diff 全 0，outline 偏差 0.0000，说明插件形状的路径与内置形状
+  在同一张表里、程序档与表档完全一致。
+- 六个旧谱面 --check / --diff 仍全 0。
+
+踩坑：
+- 插件参数不能叫 points：那是本语言 reserved 的顶点表参数，会先被
+  BuildShapeOutline 拦掉（「写了 points 之后不能再带其它参数」）。改叫
+  spikes。
+- wcsncpy_s / OutputDebugStringW 在非 win32 目录的 TU 里不可用；错误文本改成
+  手写拷贝，内置注册失败改成记在 BuiltinProblem() 里由 selftest 断言。
+- 截图为空（grab7.ps1 找不到 WindowsMoveStage）：进程与面板都在，但没抓到
+  舞台窗口；这次没拿到视觉证据，几何证据来自 --check/--diff。
+
+【下一步】
+- plugin_win32.cpp：LoadLibraryEx + wmove_plugin_register 的真加载，只许出现
+  在 src\platform\win32\；plugins.txt 索引；.wmb 清单对账（缺插件拒绝播放）。
+- style.* 还没有落地：效果层（阴影/发光）需要先把“数值通道”定下来
+  （emit_number 现在是空实现，写清楚了它暂时是无操作，等第一个 style 插件
+  再决定去哪）。
+- render.* 的准入规则（仅程序档 + 必须 bake）已在宿主里实现，但还没有任何
+  render 扩展点被真正调用。
