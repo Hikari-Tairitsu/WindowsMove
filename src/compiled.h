@@ -193,6 +193,14 @@ struct CompiledPlugin {
 
 struct CompiledChart {
     double durationMs = 0.0;
+    // Table resolution, and the kernel's decision alone. 4 ms is the convention
+    // (250 rows per second); a chart may ask for 8 or 16 to trade size for
+    // smoothness, and that is the only say anyone gets. A plugin can never
+    // dictate precision: it hands over geometry, text or bytes, and if it hands
+    // over a curve the kernel is the one that turns it into rows, at this step.
+    // Bundling a sampler into the player would put the same curve at two
+    // different precisions depending on who produced it, which is exactly the
+    // kind of quiet inconsistency playback must not have.
     double stepMs = 4.0;       // table resolution
     bool subpixelSamples = false;   // v7 rows carry fractional centre/size
     bool loop = false;

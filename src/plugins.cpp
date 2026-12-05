@@ -96,7 +96,7 @@ const wchar_t* Refusal(Kind kind) {
         case Kind::Style:
             return L"内核没有特效层，style 声明了也不会被调用";
         case Kind::Template:
-            return L"对象模板还没接通（对象目前只从语句来），template 声明了也不会被调用";
+            return L"模板是编译层的东西（按模板复制出一个新对象），由内核自己展开，插件不能加";
         case Kind::Render:
             return L"程序模式的分层绘制还没有接插件，render 声明了也不会被调用";
         case Kind::Function:

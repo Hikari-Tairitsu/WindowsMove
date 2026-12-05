@@ -23,6 +23,12 @@
  * cannot. `expand` is therefore mandatory for every entry; `render` is only a
  * hook for the program-mode drawing path and never a substitute for baking.
  *
+ * Precision is not part of the bargain. Sample spacing belongs to the kernel
+ * alone (4 ms is the convention; a chart may trade smoothness for size). A
+ * plugin emits geometry, text or bytes -- never samples and never a step size.
+ * If a plugin hands over a curve, the kernel is what turns it into rows, so one
+ * curve cannot play at two precisions depending on who produced it.
+ *
  * Three things a plugin may add to the language, and how each one is delivered
  * as ordinary data:
  *
@@ -64,7 +70,10 @@ extern "C" {
 typedef enum WmEntryKind {
     WM_ENTRY_SHAPE = 1,     /* a parametric outline, baked to path commands */
     WM_ENTRY_STYLE = 2,     /* an effect layer (shadow, glow, ...) -- refused */
-    WM_ENTRY_TEMPLATE = 3,  /* a prefilled object template -- refused */
+    WM_ENTRY_TEMPLATE = 3,  /* a prefilled object template -- refused: templates
+                             * belong to the compile layer and the kernel owns
+                             * them, because a template is a copy made at compile
+                             * time, not a reference resolved at playback */
     WM_ENTRY_STATEMENT = 4, /* a statement of its own, expanded to chart text */
     WM_ENTRY_RENDER = 5,    /* drawing only; must also provide `expand` -- refused */
     WM_ENTRY_FUNCTION = 6   /* a curve of the plugin's own -- refused for now */
