@@ -2763,3 +2763,81 @@ ShapeMorph：chart.h 里 struct ShapeMorph 与 ChartShape::morph 已无写入者
 - stress.wmc / bad-*.wmc / diag-frames.wmc（E:\DoubaoScratch\tmp）还是
   v13 语法，跑起来会报 createShape 不再有 type: morph；要复用得重写。
 - SYNTAX.pdf 仍是 add* 时代旧版（SYNTAX.md 已改到 v14）。
+================================================================
+2026-12-05  语言层：# 只做指令 + #plugin 清单进 .wmb
+================================================================
+
+用户拍板的规则（原话要点）：
+- 谱面与模块开头必须声明用了什么插件；.wmb 必须记录用了什么插件。
+- 插件要向程序注册，可选启用，不用的插件不加载。
+- 插件可以介入编译与渲染流程，像游戏 mod；内核保持泛用（长方形能变五角
+  星），不需要变换时走专用快路径。
+- 「这种约定和预处理性质的一律以 # 开头」；「注释只认 c/c++ 风格」。
+
+落地（提交 885b92e，已推送）：
+- 新增 src\comments.h / comments.cpp：CommentScanner，// 到行尾、/* */
+  跨行、引号内不动；chart 与 preproc 共用同一个扫描器实例（状态跨行）。
+- # 不再是注释。未认领的 # 一律硬错误：
+  「未知的 # 指令 "#xxx"；可用的是 #module / #include / #define /
+   #plugin / #using，注释请用 // 或 /* */」。
+- 新增 src\plugin.h：PluginRequirement{name, version, file, line}，版本
+  原文保留（1.2 / 1.2+ / >=1.0 都收，语义留给将来的加载器判）。
+- preproc 新增 #plugin：必须在任何语句之前，逗号分隔（只在括号外切），
+  名字(版本) 形式，重名报错。名字以字母开头，可含字母数字 _ - .，
+  所以 glow、star-pack、studio.glow 都合法。
+- chart.h 的 Chart 加 plugins；ParseChartText 从 g_modules 抄过来，所以
+  ParseChartSource 出来的 Chart 自带清单。
+- 七份 .wmc 的 # 注释批量改成 //（charts\basic\hello、demo\modules、
+  demo\shape-blend、demo\shape-morph、demo\shapes-any、
+  window\object-grouped、lib\core），备份在 E:\DoubaoScratch\tmp\bak-*.wmc。
+
+.wmb 记清单（v12 → v13）：
+- compiled.h 新增 CompiledPlugin{name, version, abi, fingerprint}，
+  CompiledChart::plugins；CompileChart 从 chart.plugins 抄过来（abi 先留 0，
+  fingerprint 先留空，等插件真的能加载再填）。
+- Save 在对象表之后写 count + 每条 (name, version, abi, fingerprint)；
+  Load 在 version >= 13 时读回来，老文件按空清单处理。
+- --compile 与 --check(.wmb) 都会多打一行
+  「plugins : 2 declared glow(1.2) star-pack」。
+- 为什么清单进文件而不是运行时读文本：编译的意义就是脱离文本，播放器只
+  看 .wmb 就得知道该加载谁。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure，新增两条：
+  [OK] directives: # 不是注释、/* */ 跨行、#plugin 建清单、四种错被拒
+  [OK] plugin manifest: .wmb v13 带着声明过的插件往返
+- 手工跑 #plugin glow(1.2), star-pack + hello.wmc → --compile 打出
+  「plugins : 2 declared glow(1.2) star-pack」，--check 该 .wmb 也打同一行。
+- charts 下六个谱面 --check / --diff 全 0（lib\core.wmc 是模块，单独
+  --check 仍按老规矩报「谱面里没有任何 movePosition…」，一直如此）。
+
+踩坑记录：
+- selftest 里 #plugin star-pack 一开始报「插件名要是标识符」，根因是
+  star - pack 的 '-' 不是标识符字符；改成独立的 IsPluginName 允许 _ - .。
+- directives 用例一开始 manifest 0 / quoted # 0，原因不是解析器：谱面里
+  一个对象都没有，ParseChartText 在「没有任何 movePosition / controlSize /
+  animateParameter / createObject」处就 return false 了。补一个 createObject
+  即通过。顺带发现 printf("%ls") 在重定向到文件时中文会整段丢掉，所以那条
+  失败信息看起来是空括号——以后看 selftest 的空括号先怀疑编码，不要怀疑
+  错误没设置。
+
+【下一步：插件系统本体（尚未动工）】
+- 纯 C 契约 plugin.h（对外那层）：WmValue / WmSink / WmExpandFn /
+  wmove_plugin_abi / wmove_plugin_register。
+- 宿主：plugin_host + src\platform\win32\plugin_win32.cpp（LoadLibraryEx
+  只能出现在 win32 目录里）。
+- 注册表：内置实现与插件项同一张表，扩展点 shape./template./style./
+  statement./render.；render 只给程序档，且必须同时提供 bake，否则编译拒绝。
+- 加载策略：只加载被 #plugin 声明过的插件；plugins.txt 索引 + 每份 .wmb
+  的清单对账，缺插件就拒绝播放而不是静默降级。
+- 对象 style 组（shadow / glow 等效果层）还没写；设计仍是「效果层是闭集
+  词汇（偏移剪影 / 光环 / 叠加）+ 注册表」，数值进 ChartObject 与
+  CompiledObject，播放器只用 Canvas::Fill/Stroke。
+
+【仍待办】
+- 插件清单里版本表达式（1.2+ / >=1.0 / 精确）的语义还没和用户敲定。
+- Target: / Units: / Duration: 这些既有头部键要不要也改成 # 形式，用户
+  没表态（本轮只改了注释与新增 #plugin）。
+- SYNTAX.md 1.1 已写 #/注释/#plugin；README 与 charts\README 同步了；
+  SYNTAX.pdf 仍是旧版。

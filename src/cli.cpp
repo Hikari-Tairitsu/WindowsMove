@@ -148,6 +148,19 @@ int RunCompile(const std::wstring& file, const std::wstring& outPath) {
     const double wmbKb = fileSize(out);
     printf("file    : %.1f KB compiled from %.1f KB of text (%zu rows x %.0f ms)\n", wmbKb,
            textKb, rows, step);
+    if (!compiled.plugins.empty()) {
+        printf("plugins : %zu declared", compiled.plugins.size());
+        for (const wmove::CompiledPlugin& p : compiled.plugins) {
+            printf(" ");
+            WriteStdout(p.name);
+            if (!p.version.empty()) {
+                printf("(");
+                WriteStdout(p.version);
+                printf(")");
+            }
+        }
+        printf("\n");
+    }
     return 0;
 }
 
@@ -169,6 +182,19 @@ int RunCheckCompiled(const std::wstring& file) {
            "colors %zu   shapes %zu\n",
            c.moves, c.sizes, c.clocks, c.params, c.objects, c.shows, c.colors.size(),
            c.shapes.size());
+    if (!c.plugins.empty()) {
+        printf("plugins : %zu declared", c.plugins.size());
+        for (const wmove::CompiledPlugin& p : c.plugins) {
+            printf(" ");
+            WriteStdout(p.name);
+            if (!p.version.empty()) {
+                printf("(");
+                WriteStdout(p.version);
+                printf(")");
+            }
+        }
+        printf("\n");
+    }
     for (const wmove::CompiledWindow& w : c.windows) {
         printf("  #%d layer %.2f", w.index, w.layer);
         if (w.hasRect) {

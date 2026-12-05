@@ -178,6 +178,16 @@ struct CompiledWindow {
     bool bindingSelf = false;    // bindWindow asked the player to spawn this window
 };
 
+// One entry of the plugin manifest recorded in a ".wmb" (v13). A compiled file
+// must stand on its own, so it carries the manifest rather than re-reading the
+// text score: the player needs to know what it has to load before it can paint.
+struct CompiledPlugin {
+    std::wstring name;
+    std::wstring version;      // exactly as written after the name, may be empty
+    int abi = 0;               // ABI the compile used, 0 = built in / not loaded
+    std::wstring fingerprint;  // of what the plugin contributed, empty when none
+};
+
 struct CompiledChart {
     double durationMs = 0.0;
     double stepMs = 4.0;       // table resolution
@@ -197,6 +207,7 @@ struct CompiledChart {
     std::vector<CompiledShape> shapes;
     std::vector<CompiledObject> objectTable;            // ascending index
     std::vector<std::vector<CompiledSample>> samples;   // one row per window
+    std::vector<CompiledPlugin> plugins;                // v13 manifest, in chart order
 
     bool Empty() const { return windows.empty() || durationMs <= 0.0; }
     int SlotOf(int windowIndex) const;

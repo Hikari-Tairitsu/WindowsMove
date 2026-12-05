@@ -32,14 +32,17 @@ bin\WindowsMove.exe --play  charts\window\object-grouped.wmc
 谱面当编程语言用：编译器只负责编译，预制对象放在库里（`lib\`），用 `#include` 引进来。
 
 ```
-#module core                         这个文件是模块 core
-#include "util.wmc"                  同级目录里的文件
-#include <core>                      库搜索路径：<exe>\lib、<谱面>\lib、%WINDOWS_MOVE_PATH%
+#plugin glow(1.2+)                 这张谱面要用插件 glow，版本至少 1.2
+#module core                       这个文件是模块 core
+#include "util.wmc"                同级目录里的文件
+#include <core>                     库搜索路径：<exe>\lib、<谱面>\lib、%WINDOWS_MOVE_PATH%
 #define purple=createColor(type: pure, rgb: "#A78BFA")
-using namespace core;                省掉 core:: 前缀
-using core::purple;                  只省掉这一个名字
-using core as c;                     给模块起别名，作用范围同 C++（块内有效）
+using namespace core;              // 省掉 core:: 前缀
+using core::purple;                // 只省掉这一个名字
+using core as c;                   // 给模块起别名，作用范围同 C++（块内有效）
 ```
+
+`#` 开头的都是预处理指令，必须排在所有语句前面；注释只有 C/C++ 两种，别再用 `#` 写注释——那会被当成未知指令直接报错。
 
 `#define 名字=生成函数(参数…)` 定义的是**模块里的一个对象**，不是文本宏：
 生成函数（`createColor` / `createWindow` / `createObject` …）决定它是什么。`color[0]`、`window[1]`

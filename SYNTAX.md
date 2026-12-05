@@ -11,18 +11,40 @@ WindowsMove 把一个真实窗口当作动画模型：谱面（`.txt`）规定�
 谱面是纯文本，一行一条语句，从上到下按出现顺序解析。
 
 ```
-# 这是注释，整行忽略             // 也可以用双斜杠
-Target:  MoveTarget            ← 头部指令：Key: Value
+// 这是注释，整行忽略
+#plugin glow(1.2+), star-pack   ← 预处理指令：声明这张谱面用到的插件
+Target:  MoveTarget             ← 头部指令：Key: Value
 Units:   ms
 Duration: 5000
 
 movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
 ```
 
-- `#` 或 `//` 之后到行尾都是注释（字符串里不会误判，因为谱面里没有字符串）
+- 注释只有 C/C++ 两种写法：`//` 到行尾，`/* … */` 可以跨行，字符串里的不算
+- `#` 不是注释，是**指令标记**：只认 `#module` / `#include` / `#define` / `#plugin` / `#using`，其余一律报错（见 1.1）
 - 空行随意
 - 编码用 UTF-8；带 BOM 也能读
 - 头部指令默认只在顶层写，写进 `<clock=N>{…}` 块里会报错
+
+### 1.1 预处理指令与 `#plugin`
+
+凡是"约定、开关、预处理"性质的东西都写在 `#` 后面，一条一行，且必须排在所有头部与语句前面。写晚了、写错了都是硬错误，不会被悄悄忽略——`#` 曾经是注释符，现在拿它当注释会直接失败，这是有意的。
+
+| 指令 | 含义 |
+| --- | --- |
+| `#module` / `#include` / `#using` | 模块、模块引入、命名空间（见 `charts/` 下的例子） |
+| `#plugin 名字(版本), 名字2` | 声明这张谱面用到的插件；不写就用不到，写了才加载 |
+
+```
+#plugin glow(1.2+), star-pack
+```
+
+- 只写名字表示"任意版本"；`(1.2)`、`(1.2+)`、`(>=1.0)` 里版本号原样保留，交给加载时判断
+- 名字以字母开头，可含字母、数字、`_`、`-`、`.`
+- 同一个插件在一张谱面里只能声明一次
+- 声明是**许可**也是**要求**：编译器只在这张谱面声明了它时才让插件介入，`.wmb` 里也会记下这份清单（v13 起），播放器据此决定加载谁
+
+> 插件系统本身还在施工中：这一版落地的是"声明 + 记录清单"，插件如何注册、如何在编译与渲染里介入还没接上。
 
 ---
 
@@ -80,9 +102,9 @@ movePosition(0ms, 2s, 0.05, 0.22, 0.35, 0.22)=[group:1, 0bt, 4bt]
 ## 3. 位置：`movePosition(t1, t2, 点…)`
 
 ```
-movePosition(t1, t2, x0, y0, x1, y1)            # 两个点 = 直线
-movePosition(t1, t2, x0,y0, cx,cy, x1,y1)       # 三个点 = 二次贝塞尔
-movePosition(t1, t2, x0,y0, c1x,c1y, c2x,c2y, x1,y1)   # 四个点 = 三次贝塞尔
+movePosition(t1, t2, x0, y0, x1, y1)            // 两个点 = 直线
+movePosition(t1, t2, x0,y0, cx,cy, x1,y1)       // 三个点 = 二次贝塞尔
+movePosition(t1, t2, x0,y0, c1x,c1y, c2x,c2y, x1,y1)   // 四个点 = 三次贝塞尔
 ```
 
 - `t1`/`t2` 是这条动画的起止时间，`t2 > t1`
@@ -113,7 +135,7 @@ controlState(0, 400,
     size: (0.2, 0.2, 0.5, 0.4))
 
 controlState(0, 400,
-    position: (0.2, 0.3, 0.5, 0.2, 0.8, 0.6),   # 三个点照样是二次贝塞尔
+    position: (0.2, 0.3, 0.5, 0.2, 0.8, 0.6),   // 三个点照样是二次贝塞尔
     size: (0.2, 0.2, 0.5, 0.4))=[group:1, 0, 400]
 ```
 
@@ -222,21 +244,21 @@ createWindow(index: 3, x: 0.20, y: 0.45, width: 0.25, height: 0.25, layer: 0.5)
 
 ```
 <clock=0, window=(1, 2)>
-movePosition(0, 2000, 0.1, 0.1, 0.5, 0.5)     # 1 号和 2 号窗口一起动
+movePosition(0, 2000, 0.1, 0.1, 0.5, 0.5)     // 1 号和 2 号窗口一起动
 
-<window=(2)>{                                 # 只写 window 也可以，时钟默认为 0
+<window=(2)>{                                 // 只写 window 也可以，时钟默认为 0
 movePosition(0, 1000, 0.2, 0.2, 0.6, 0.6)
 controlSize(0, 1000, 0.2, 0.2, 0.3, 0.3)
 }
 
-<window=(1)>{                                 # 块可以嵌套，内侧继承外侧
+<window=(1)>{                                 // 块可以嵌套，内侧继承外侧
 movePosition(0, 500, 0.1, 0.1, 0.4, 0.4)
-<window=(2)>{                             # 内侧写了 window，就只打 2 号
+<window=(2)>{                             // 内侧写了 window，就只打 2 号
 controlSize(500, 1000, 0.2, 0.2, 0.4, 0.3)
 }
 }
 
-controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       # 什么都不写 → 默认窗口 0
+controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       // 什么都不写 → 默认窗口 0
 ```
 
 规则：
@@ -263,9 +285,9 @@ controlSize(0, 500, 0.3, 0.3, 0.5, 0.5)       # 什么都不写 → 默认窗口
 createWindow(index: 0, x: 0.10, y: 0.15, width: 0.20, height: 0.15, layer: 0)
 createWindow(index: 1, x: 0.60, y: 0.15, width: 0.20, height: 0.15, layer: 1)
 
-bindWindow(index: 0, target: "无标题 - 记事本")            # 默认「包含」匹配
+bindWindow(index: 0, target: "无标题 - 记事本")            // 默认「包含」匹配
 bindWindow(index: 1, target: "记事本", match: fuzzy)
-bindWindow(index: 2, target: "Visual Studio Code", match: exact)   # 标题必须完全一致
+bindWindow(index: 2, target: "Visual Studio Code", match: exact)   // 标题必须完全一致
 ```
 
 | 参数 | 别名 | 说明 |
@@ -738,11 +760,11 @@ tangent(group: 2, mod: transform)
 子计时器用 `createClock` 引入：
 
 ```
-createClock(number: 1)                                  # 从 0 开始，活到谱面结束，bpm 继承主
-createClock(number: 2, start: 1000)                     # 1000 ms 才出生
-createClock(number: 3, start: 2000, duration: 1500)     # 存在 2000~3500 ms
-createClock(number: 4, bpm: 240)                        # 自己的 bpm，比主快一倍
-createClock(number: 5, start: 800, priority: 3)         # 和别的计时器抢同一时刻时，它最优先
+createClock(number: 1)                                  // 从 0 开始，活到谱面结束，bpm 继承主
+createClock(number: 2, start: 1000)                     // 1000 ms 才出生
+createClock(number: 3, start: 2000, duration: 1500)     // 存在 2000~3500 ms
+createClock(number: 4, bpm: 240)                        // 自己的 bpm，比主快一倍
+createClock(number: 5, start: 800, priority: 3)         // 和别的计时器抢同一时刻时，它最优先
 ```
 
 | 参数 | 别名 | 默认 | 说明 |
@@ -798,11 +820,11 @@ BPM:120
 Duration:16
 Loop:on
 
-createClock(number: 1, bpm: 120)     # 大窗口：8 拍 / 圈，跟基准一样快
-createClock(number: 2, bpm: 360)     # 小窗口：8 拍 / 圈，但本地时间快 3 倍 → 快 3 倍
+createClock(number: 1, bpm: 120)     // 大窗口：8 拍 / 圈，跟基准一样快
+createClock(number: 2, bpm: 360)     // 小窗口：8 拍 / 圈，但本地时间快 3 倍 → 快 3 倍
 
 <clock=1, window=(1), reference=0>{
-    movePosition(0, 0.333, 0.2000, 0.0000, 0.1950, 0.0550)   # 一圈拆 24 段，每段 1/3 拍
+    movePosition(0, 0.333, 0.2000, 0.0000, 0.1950, 0.0550)   // 一圈拆 24 段，每段 1/3 拍
     ...
 }
 
@@ -811,7 +833,7 @@ createClock(number: 2, bpm: 360)     # 小窗口：8 拍 / 圈，但本地时间
     ...
 }
 
-adjustClock(4, 12, number: 1, bpm: (120, 240))   # 第 4~12 拍转速翻倍
+adjustClock(4, 12, number: 1, bpm: (120, 240))   // 第 4~12 拍转速翻倍
 ```
 
 要点：
@@ -869,9 +891,9 @@ tangent(group: 1, mod: sine)
 `tangent` 换掉整组的动画节奏——也就是"进度怎么走"。曲线/起终点都不变，变的只是快慢分布。
 
 ```
-tangent(group: 1, mod: sine)        # 两头慢、中间快
-tangent(group: 2, mod: cubic-out)   # 起步慢、收尾急停
-tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
+tangent(group: 1, mod: sine)        // 两头慢、中间快
+tangent(group: 2, mod: cubic-out)   // 起步慢、收尾急停
+tangent(group: 3, mod: bounce-out)  // 撞到终点后弹几下
 ```
 
 规则：
@@ -1086,12 +1108,12 @@ tangent(group: 3, mod: bounce-out)  # 撞到终点后弹几下
 ### 10.3 命令行
 
 ```
-WindowsMove.exe --compile charts\orbit-demo.wmc            # 生成 charts\orbit-demo.wmb
-WindowsMove.exe --compile charts\orbit-demo.wmc out\x.wmb  # 指定输出路径
-WindowsMove.exe --check   charts\orbit-demo.wmb            # 只读编译文件并打印结构（--check 认后缀）
-WindowsMove.exe --diff    charts\orbit-demo.wmc            # 两种模式逐 4 ms 对撞
-WindowsMove.exe --play    charts\orbit-demo.wmb            # 直接播放编译文件（table 模式）
-WindowsMove.exe --check   charts\window\object-grouped.wmc  # 六组对象谱面
+WindowsMove.exe --compile charts\orbit-demo.wmc            // 生成 charts\orbit-demo.wmb
+WindowsMove.exe --compile charts\orbit-demo.wmc out\x.wmb  // 指定输出路径
+WindowsMove.exe --check   charts\orbit-demo.wmb            // 只读编译文件并打印结构（--check 认后缀）
+WindowsMove.exe --diff    charts\orbit-demo.wmc            // 两种模式逐 4 ms 对撞
+WindowsMove.exe --play    charts\orbit-demo.wmb            // 直接播放编译文件（table 模式）
+WindowsMove.exe --check   charts\window\object-grouped.wmc  // 六组对象谱面
 ```
 
 `--diff` 是验收手段：不打开任何窗口，把 program 模式（解析一次、每帧求值）和 table 模式（查表）逐 4 ms 对撞，报位置、尺寸、对象几何三条最大偏差，外加时长 / 循环是否一致。`object-grouped.wmc` 是 0.00 px，`animate-demo` 最差 0.50 px（参数动画段的插值），都在 1 px 判定线以内。
@@ -1158,12 +1180,12 @@ WindowsMove.exe --check   charts\window\object-grouped.wmc  # 六组对象谱面
 ## 11. 校验与调试
 
 ```
-WindowsMove.exe --play  charts\basic\demo.txt       # 直接播放（载入时就编译成表）
-WindowsMove.exe --check charts\basic\demo.txt       # 只解析 + 采样，不动窗口
-WindowsMove.exe --compile charts\basic\demo.txt     # 编译成 charts\basic\demo.wmb
-WindowsMove.exe --diff  charts\basic\demo.txt       # 对比直接采样与编译表的最大偏差
-WindowsMove.exe --bench                       # 测帧节奏
-WindowsMove.exe --info                        # 环境信息
+WindowsMove.exe --play  charts\basic\demo.txt       // 直接播放（载入时就编译成表）
+WindowsMove.exe --check charts\basic\demo.txt       // 只解析 + 采样，不动窗口
+WindowsMove.exe --compile charts\basic\demo.txt     // 编译成 charts\basic\demo.wmb
+WindowsMove.exe --diff  charts\basic\demo.txt       // 对比直接采样与编译表的最大偏差
+WindowsMove.exe --bench                       // 测帧节奏
+WindowsMove.exe --info                        // 环境信息
 ```
 
 `--check` 会打印摘要（段数、计时器、组、总时长）、按计时器分组的段表（带 `group=N`）、9 个时间点的采样值——写谱面时最有用的一步。

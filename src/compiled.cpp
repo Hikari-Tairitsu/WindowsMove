@@ -343,7 +343,7 @@ void SimplifyTrack(std::vector<ShapeKey>& track, double tol) {
 }
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 12;
+constexpr uint32_t kVersion = 13;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -474,6 +474,15 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
     out.params = static_cast<int>(chart.ParamAnimCount());
     out.objects = static_cast<int>(chart.ObjectCount());
     out.targetTitle = chart.targetTitle;
+
+    // The manifest travels into the file, not into a side table: a .wmb states
+    // what it was built with, and the player decides what to load from that.
+    for (const PluginRequirement& p : chart.plugins) {
+        CompiledPlugin cp;
+        cp.name = p.name;
+        cp.version = p.version;
+        out.plugins.push_back(std::move(cp));
+    }
 
     for (const ChartColor& c : chart.colors) {
         CompiledColor cc;
@@ -952,6 +961,17 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutI32(out, o.shapeSlot);
     }
 
+    // v13: the plugin manifest, so a file states what has to be loaded with it.
+    // Version text stays verbatim, the same way the parser keeps it: deciding
+    // what "1.2+" means is the loader's business, not the writer's.
+    PutU32(out, static_cast<uint32_t>(chart.plugins.size()));
+    for (const CompiledPlugin& p : chart.plugins) {
+        PutWString(out, p.name);
+        PutWString(out, p.version);
+        PutI32(out, p.abi);
+        PutWString(out, p.fingerprint);
+    }
+
     FILE* fp = nullptr;
     if (_wfopen_s(&fp, path.c_str(), L"wb") != 0 || !fp) {
         error = L"无法写入 " + path;
@@ -1414,6 +1434,23 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             c.objectTable.push_back(std::move(o));
         }
         c.objects = static_cast<int>(c.objectTable.size());
+    }
+
+    if (version >= 13) {
+        uint32_t plugins = 0;
+        if (!Reader(in, pos, plugins) || plugins > 256) {
+            error = L"编译文件的插件清单损坏";
+            return false;
+        }
+        for (uint32_t k = 0; k < plugins; ++k) {
+            CompiledPlugin p;
+            if (!ReaderWString(in, pos, p.name) || !ReaderWString(in, pos, p.version) ||
+                !ReaderI32(in, pos, p.abi) || !ReaderWString(in, pos, p.fingerprint)) {
+                error = L"编译文件的插件清单损坏";
+                return false;
+            }
+            c.plugins.push_back(std::move(p));
+        }
     }
 
     chart = std::move(c);

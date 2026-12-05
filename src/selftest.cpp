@@ -3019,6 +3019,32 @@ int RunSelfTest() {
             printf("[OK] directives: # is never a comment, /* */ spans lines, #plugin builds "
                    "the manifest, four mistakes refused\n");
         }
+
+        // The manifest also has to survive into a .wmb: a compiled file states
+        // what it was built with, otherwise the player cannot know what to load.
+        if (ok) {
+            wmove::CompiledChart cc = wmove::CompileChart(c);
+            std::wstring why;
+            wmove::CompiledChart back;
+            const std::wstring path =
+                wmove::platform::TempDirectory() + L"wmove-plugin-selftest.wmb";
+            bool kept = wmove::SaveCompiled(cc, path, why);
+            if (kept) {
+                kept = wmove::LoadCompiled(path, back, why);
+            }
+            wmove::platform::RemoveFile(path);
+            const bool same = kept && back.plugins.size() == 2 &&
+                              back.plugins[0].name == L"glow" &&
+                              back.plugins[0].version == L"1.2+" &&
+                              back.plugins[1].name == L"star-pack";
+            if (!same) {
+                printf("[FAIL] plugin manifest: .wmb did not roundtrip the manifest (%d, %ls)\n",
+                       kept ? 1 : 0, why.c_str());
+                ++failures;
+            } else {
+                printf("[OK] plugin manifest: .wmb v13 carries the declared plugins\n");
+            }
+        }
     }
 
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
