@@ -1,4 +1,4 @@
-﻿# WindowsMove
+# WindowsMove
 
 用「谱面」驱动窗口运动的 Win32 小工具：像音游读 `.aff` 一样读一个 `.wmc`，按里面写好的时间轴把**任意一个真实窗口**一步步移过去、缩放到目标尺寸。纯 C++20 + Win32 API，无第三方依赖。
 
@@ -15,7 +15,7 @@ bin\WindowsMove.exe --plugins                 :: 插件装了什么、提供了�
 bin\WindowsMove.exe --selftest                :: 自测
 ```
 
-插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出三个：`basic-shapes` 提供 `star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句；`path-move` 提供 `bezierMove(…)`，把贝塞尔轨迹直接交给内核编译成 move 轨道；`easings` 提供整套缓动曲线（`sine` / `cubic` / `back` / `elastic` / `bounce` … 共 53 个名字），喂给 `tangent(group: N, mod: …)`。内核不认识这些名字——**包括缓动：内核自己只认 `linear`**。插件能加的东西有四类：形状（`shape.*`）、语句（`statement.*`）、轨迹（`track.*`）、曲线（`function.*`）；采样精度不在此列——那是内核的。
+插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出三个：`basic-shapes` 提供 `star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句；`path-move` 提供 `bezierMove(…)`，把贝塞尔轨迹直接交给内核编译成 move 轨道；`easings` 提供整套缓动曲线（`sine` / `cubic` / `back` / `elastic` / `bounce` … 共 56 个名字），喂给 `tangent(group: N, mod: …)`。内核不认识这些名字——**包括缓动：内核自己只认 `linear`**。插件能加的东西有四类：形状（`shape.*`）、语句（`statement.*`）、轨迹（`track.*`）、曲线（`function.*`）；采样精度不在此列——那是内核的。
 
 内核为插件准备的是**一整套公共设施**：坐标系（`<transform>` / `<reference>`）、计时器、窗口作用域、操作组、采样精度。插件借这些成事，不需要自己造一套，也不该自己造一套。操作组（`=[group:N]`）就是典型的例子：它留在内核里不是因为"最基本"，而是因为它可组合——区间、缓动、多条轨迹一齐起落，插件交出的曲线挂上去就和手写轨迹一样。
 
@@ -51,14 +51,15 @@ controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
 - **谱面逻辑**：Arcaea —— 用一份带时间轴的谱面（`.aff` 那种思路）驱动动画，配合操作组、缓动切线来做「手感」。
 - **程序功能**：Rhythm Doctor —— 用「节奏事件」去操控画面上的东西做演出，这里是拿真窗口代替贴图。
 
-`charts\basic\hello.txt` 是这两点最小的结合：窗口从左上角平抛出去（二次贝塞尔正好是精确抛物线），落到右下角后砸扁。（记得先把里面的 `Target:` 改成你要折腾的窗口标题。）
+`charts\basic\hello.wmc` 是这两点最小的结合：窗口从左上角平抛出去（二次贝塞尔正好是精确抛物线），落到右下角后砸扁。（记得先把里面的 `Target:` 改成你要折腾的窗口标题。）
 
 ## 文档
 
-- **`SYNTAX.pdf`** —— 完整语法说明（含第 10 节「编译中间文件：.txt → .wmb」）：头部指令、坐标/时间单位（全局 `Units` / `CoordUnits` + 单个值的 `ms` / `s` / `m` / `bt` / `px` / `pt`）、贝塞尔、尺寸动画、计时器（`createClock` / `<clock=N>` / `adjustClock`）、操作组与组时间区间、`tangent` 缓动家族、坐标系（`<reference=N>` 含 `screen` / `-1`、`<transform:(起点,终点)>` 里的 `window(-1)`、窗口可选 `anchor` 锚点）、两条轨迹的过渡 `<… transform=(A,B) …>{…}~>{…}`、窗口绑定 `bindWindow`（绑定真实窗口 / `target: self` 自行生成 / 留空）、显示对象 `createObject` / `showObject`（对象只有 `size` / `position` / `fill` / `border` / `text` / `shape` 六组参数：`createColor` 提供纯色与 `linear` / `radial` / `surround` 渐变、`fill.type:img` 图片填充、边框线型、字体、`anchor` / `center` 分离、`position.layer`；`animateParameter` 支持 `object[1].scale`、`object[1].shape.radius`、`window[0].x` 这类点路径）、报错规则、调试方法。同名 `SYNTAX.md` 是它的 markdown 源。
-- **六组对象写法** —— `createObject` 只有 `size` / `position` / `fill` / `border` / `text` / `shape` 六组参数，没有别的写法可切；模板用 `template:` 加扁平模板参数，要写六组就放进 `override`。示例 `charts\window\object-grouped.txt`（六组 + 三种渐变 + 图片填充 + 虚线边框 + 旋转），详见 SYNTAX 5.4。
-- `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单见 `charts\README.md`；旧写法的示例与旧源码整体收在 `archive\2026-12-04-pre-grouped\`
-- 操作面板 —— 载入 / 重载 / 播放（暂停、继续）/ 编译；进度和倍速都是「滑条 + 输入框」，填数字回车就能精确跳转或改倍速（详见 SYNTAX 第 10.4 节）
+- **`docs\SYNTAX.md`** —— 语法参考。内核认的每条语句：形态、语义、约束，带目录、错误速查与一份完整示例。只讲语法本身，不讲怎么写好看，也不讲命令怎么用。
+- **`docs\PLUGINS.md`** —— 插件编写参考。契约与生命周期、四类扩展点逐条讲、烘焙的规矩、`.wmb` 数据块、安装与版本、错误话术、ABI 变更史、四个范例解剖。
+- `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单与玩法见 `charts\README.md`；旧写法的示例与旧源码整体收在 `archive\2026-12-04-pre-grouped\`
+- 操作面板 —— 载入 / 重载 / 播放（暂停、继续）/ 编译；进度和倍速都是「滑条 + 输入框」，填数字回车就能精确跳转或改倍速。面板上的绑定也在这里：可以临时把某个 `index` 绑到别的窗口、改成自行生成、或解绑（覆盖谱面里的 `bindWindow`，重新载入谱面时清空）。
 - `HANDOFF.txt` —— 交接文档：源码结构、构建陷阱、常见坑、待办。
+- `archive\` —— 冻结快照与已过时的产物，不参与构建。
 
 

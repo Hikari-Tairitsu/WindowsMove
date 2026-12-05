@@ -1,0 +1,548 @@
+# WindowsMove 插件编写参考
+
+写给要写插件的人：插件能扩展什么、必须交什么、内核替你做什么、出错时你该说什么。
+
+语法本身（谱面怎么写）在 `SYNTAX.md`；程序怎么用（命令行、面板）在 `README.md`。
+
+本文的示例都取自仓库里三个真实插件，可以对照源码读：`plugins/basic-shapes`、`plugins/path-move`、`plugins/easings`，以及编在程序里的 `src/builtin_plugins.cpp`。
+
+## 目录
+
+1. [插件是什么](#1-插件是什么)
+2. [契约](#2-契约)
+3. [四类扩展点](#3-四类扩展点)
+4. [被拒绝的三类](#4-被拒绝的三类)
+5. [内核替你做什么](#5-内核替你做什么)
+6. [烘焙的规矩](#6-烘焙的规矩)
+7. [`.wmb` 数据块](#7-wmb-数据块)
+8. [安装与版本](#8-安装与版本)
+9. [会被拒绝的情形](#9-会被拒绝的情形)
+10. [ABI 变更史](#10-abi-变更史)
+11. [四个范例解剖](#11-四个范例解剖)
+12. [写完之后的调试](#12-写完之后的调试)
+
+---
+
+## 1. 插件是什么
+
+一个插件是 **一个 DLL**，导出**一个符号**，交回**一张 entry 表**。
+
+```
+plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
+                                     bin\plugins\plugins.txt 加一行
+```
+
+四步走完它才真正生效：
+
+| 阶段 | 发生什么 | 失败会怎样 |
+| --- | --- | --- |
+| **安装** | `plugins.txt` 里的一行被读到，DLL 被 `LoadLibrary`，`wmove_plugin_register` 被调用 | 记一条"问题"，**不致命**：不点名它的谱面照常播 |
+| **声明** | 谱面写 `#plugin my-thing(1.0)` | 谱面报"没有安装"或"版本要的是…，装的是…" |
+| **激活** | 编译一份谱面前，把该谱面声明的插件标成 active | 只有 active 插件里的名字会被查到 |
+| **调用** | 内核遇到不认识的动词/形状/曲线时，去 active 插件里查 | 查不到就报错，绝不猜 |
+
+**"装好了"不等于"打开了"**：`plugins.txt` 里装着、但谱面没写 `#plugin` 的插件，它的名字一律不可见。这是故意的——同一份谱面在不同机器上不能因为"谁多装了一个插件"而表现不同。
+
+**能扩展的四件事**，一句话对照：
+
+| 种类 | 你交什么 | 谱面里长什么样 | 谁把它变成数据 |
+| --- | --- | --- | --- |
+| `shape` | 一串路径命令（0~1 盒坐标） | `createShape(type: star, …)` | 内核把你的命令写进形状表 |
+| `statement` | **谱面文本**（内核已有的动词） | `basicRow(index: 10, …)` | 内核原地替换这句，再照常解析 |
+| `track` | 一串数字（时间 + 控制点） | `bezierMove(0, 2000, …)` | 内核按自己的规则解单位、参考、坐标系、组，再采样成行 |
+| `function` | 一个纯函数 `double f(u)` | `tangent(group: 1, mod: sine)` | 内核在编译期采样成行 |
+
+四者的共同点只有一条：**最终都变成内核认得的普通数据**（路径命令、谱面文本、采样行），所以播放器不需要你，`.wmb` 也不需要你——除非你主动往 `.wmb` 里塞自己的字节（见 [7](#7-wmb-数据块)）。
+
+---
+
+## 2. 契约
+
+头文件 `include/wmove_plugin.h`，**纯 C**，不用 `std::`、不用异常、不用 C++ ABI。你用什么编译器、什么语言都行，只要能导出 `extern "C"` 的那个符号。
+
+### 2.1 ABI
+
+```c
+#define WMOVE_PLUGIN_ABI 5
+```
+
+结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
+
+### 2.2 `WmPluginInfo`
+
+```c
+typedef struct WmPluginInfo {
+    int              abi;          // 必须等于 WMOVE_PLUGIN_ABI
+    const wchar_t*   name;         // 与 #plugin 写的名字逐字一致
+    const wchar_t*   version;      // "1.2"：一个事实，不是范围，不带 '+'
+    const WmEntry*   entries;
+    int              entryCount;
+    int (*read_chunk)(const wchar_t* name, const void* data, size_t size, WmError* error);
+} WmPluginInfo;
+```
+
+- `name`：与 `#plugin` 比较、与 `plugins.txt` 声明比较，都**不区分大小写**。名字里不要写种类前缀（不是 `shape.my-thing`，而是 `my-thing`）。
+- `version`：点分数字，如 `1.0`、`1.2.3`；`1` 与 `1.0` 等价。写 `1.2+` 或范围没有意义（那是谱面那边的语法，插件只报告自己是什么）。
+- `read_chunk`：只有你会往 `.wmb` 里写字节时才需要，见 [7](#7-wmb-数据块)。不发 chunk 就填 `nullptr`。
+- 整张表必须**活到进程结束**：`static const` 是标准答案。
+
+### 2.3 `WmEntry`
+
+```c
+typedef struct WmEntry {
+    const wchar_t* name;
+    int            kind;
+    void*          user;    // 原样传回给你
+    WmExpandFn     expand;  // 除 function 外都必须给
+    WmExpandFn     render;  // 目前只能是 NULL
+    WmCurveFn      curve;   // 仅 function，其它必须 NULL
+} WmEntry;
+```
+
+`kind` 取值：
+
+| 常量 | 值 | 状态 |
+| --- | --- | --- |
+| `WM_ENTRY_SHAPE` | 1 | 可用 |
+| `WM_ENTRY_STYLE` | 2 | 拒收 |
+| `WM_ENTRY_TEMPLATE` | 3 | 拒收 |
+| `WM_ENTRY_STATEMENT` | 4 | 可用 |
+| `WM_ENTRY_RENDER` | 5 | 拒收 |
+| `WM_ENTRY_FUNCTION` | 6 | 可用（唯一不需要 `expand` 的） |
+| `WM_ENTRY_TRACK` | 7 | 可用 |
+
+规则由内核在注册时逐条检查，任何一条不符整个插件都不被接受：
+
+- `name` 不能空；同一个插件内 `(kind, name)` 不能重复（比较不区分大小写）。
+- `kind == FUNCTION` → `curve` 必须非空；`expand` 可空。
+- 其它 `kind` → `expand` 必须非空；`curve` 必须为空。
+- 未知的 `kind` 值、以及 2 / 3 / 5 三种拒收种类，都直接报错。
+
+### 2.4 `WmRequest`
+
+```c
+typedef struct WmRequest {
+    const wchar_t* name;        // entry 名，不带种类前缀
+    int            kind;        // WmEntryKind
+    const WmParam* params;      // 可能为 NULL
+    int            paramCount;
+    double         stepMs;      // 内核的采样步长（4.0）
+} WmRequest;
+
+typedef struct WmParam { const wchar_t* key; const wchar_t* value; } WmParam;
+```
+
+- `key` / `value` 都是**谱面原文**（已去首尾空白），没有解析：`"5"`、`"38%"`、`"thin"` 原样给你，怎么解释是你的自由。
+- 同一个键写两次，后写的覆盖先写的（`Param()` 取最后一次）。
+- `stepMs` **只读**。它是内核的采样精度，你没有字段能改——否则两条曲线会以不同平滑度混进同一条时间轴。你输出连续几何（控制点、时间）时根本不用管它。
+
+### 2.5 `WmSink`
+
+你往这里写结果，内核照单全收——**不重新推导、不平滑、不"顺手修正"你的几何**。
+
+```c
+typedef struct WmSink {
+    void* user;
+    void (*move_to)(void*, double x, double y);
+    void (*line_to)(void*, double x, double y);
+    void (*quad_to)(void*, double cx, double cy, double x, double y);
+    void (*cubic_to)(void*, double c1x, double c1y, double c2x, double c2y, double x, double y);
+    void (*close_path)(void*);
+    void (*emit_number)(void*, const wchar_t* name, double value);
+    void (*emit_chunk)(void*, const wchar_t* name, const void* data, size_t size);
+    void (*emit_text)(void*, const wchar_t* statements);
+    void (*emit_move)(void*, const double* numbers, int count);
+} WmSink;
+```
+
+| 成员 | 谁用 | 说明 |
+| --- | --- | --- |
+| `move_to` / `line_to` / `quad_to` / `cubic_to` / `close_path` | shape | 坐标是 0~1 盒空间，`(0,0)` 左上，与 `path:` / `points:` 同一个空间 |
+| `emit_number` | 预留（style / template 用） | 目前没有派发通道，留着不改 ABI |
+| `emit_text` | statement | 交回谱面文本，一行一条 |
+| `emit_move` | track | 交回一串数字，`t1, t2, x0, y0, …` |
+| `emit_chunk` | 任意 | 往 `.wmb` 里写你自己的字节 |
+
+指针可能为 `NULL`（内核没提供该通道）。**用之前判空**，别假设都在。
+
+### 2.6 `WmError`
+
+```c
+typedef struct WmError { wchar_t* text; int capacity; } WmError;
+```
+
+往 `text` 里写**一行中文**，说明"哪里错了"。规矩：
+
+- 写不下就截断，但**别不写**：返回 0 且一个字都没写，内核只能报"插件失败了，没说原因"，那是把调试成本丢给用户。
+- 不要保存这个指针，调用返回后它就失效。
+- 拿到的是你的原话，内核会加上行号与"插件 X 说的"再抛给用户，所以**别在消息里重复插件名和行号**，也别写"error:"。
+
+### 2.7 注册函数
+
+```cpp
+extern "C" WMOVE_PLUGIN_EXPORT int wmove_plugin_register(const WmPluginInfo** out) {
+    if (out == nullptr) {
+        return 0;
+    }
+    *out = &kInfo;
+    return 1;
+}
+```
+
+- 一个 DLL **只导出这一个符号**。名字写死为 `wmove_plugin_register`。
+- 返回 1 表示握手成功；返回 0 或 `*out` 为空，内核记"注册函数拒绝握手"。
+- 这个函数会在**每次安装扫描时**被调用一次，做轻量检查就好，别在这里读文件、开窗口、起线程。
+
+---
+
+## 3. 四类扩展点
+
+### 3.1 `shape`：参数化轮廓
+
+把形状算成路径命令。谱面侧是 `createShape(type: 你的名字, 参数…)`，或者对象里 `shape: (type: 你的名字, …)`。
+
+```cpp
+int Star(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
+    int points = 5;
+    bool wrote = false;
+    if (!p::TryCount(request, L"points", points, wrote, error) && wrote) {
+        return 0;                       // 写了但不对 → 报错
+    }                                   // 没写 → 用默认值 5，继续
+    double inner = 0.38;
+    if (!p::TryFraction(request, L"inner", inner, wrote, error) && wrote) {
+        return 0;
+    }
+
+    std::vector<std::pair<double, double>> ring;
+    for (int i = 0; i < points * 2; ++i) {
+        const double radius = (i % 2 == 0) ? 0.5 : 0.5 * inner;
+        const double turns = -0.25 + static_cast<double>(i) / (points * 2.0);
+        ring.push_back(p::OnCircle(0.5, 0.5, radius, radius, turns));
+    }
+    p::Polygon(sink, ring);             // move_to + line_to… + close_path
+    return 1;
+}
+```
+
+要点：
+
+- **盒坐标**：`(0,0)` 左上、`(1,1)` 右下。对象改尺寸、对 `scale` 做动画时，轮廓跟着伸缩，你不用关心真实像素。
+- **可以画多条子路径**：`move_to` 又一次就是新子路径。第一条是外形，后面的按挖洞填充——空心形状就是外圈 + 内圈，方向不用管。
+- **参数怎么读**：`Param()` / `Written()` / `TryNumber()` / `TryFraction()` / `TryCount()` 返回"写了没有"，让你区分"没写，用默认"和"写了但错"。
+- **参数名会被校验**：编译期内核会用试探值重建轮廓，如果某个参数写错名字而轮廓毫无变化，会报"这个参数好像没被读过"。所以别偷偷忽略不认识的键——要么读它，要么报错。
+- **可以动**：`points`（整数）一档一档跳，`inner`（小数）连续插值。整数与小数是内核判断的依据，你的参数类型要稳定。
+- **一个生成函数形状只能被一个对象引用**（参数轨道是按形状存的，两个对象会打架）。
+
+### 3.2 `statement`：自己的语句
+
+把一句你不认识的语句，翻译成若干句内核认识的语句。
+
+```cpp
+int BasicRow(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
+    const std::vector<std::wstring> args = p::SplitArgs(p::RawArgs(request));
+    // …解析 index / object / y / size / gap / color…
+    std::wstring text;
+    for (int i = 0; i < 4; ++i) {
+        text += L"createShape(index: " + std::to_wstring(baseShape + i) + L", type: …)\n";
+        text += L"createObject(index: " + std::to_wstring(baseObject + i) + L", …)\n";
+    }
+    p::EmitText(sink, text);
+    return 1;
+}
+```
+
+- 进来的是**整串参数原文**：`RawArgs()` 拿到的就是括号里那一坨，怎么切是你的事。用 `SplitArgs()`（按不在括号/引号里的逗号切）与 `SplitNamed()`（切 `key: value`）能省不少事。
+- 交回去的是**谱面文本**：一行一条，只用内核已有的动词（`createShape` / `createObject` / `animateParameter` / `movePosition`…）。内核把它原地替换掉这一句，再照常解析——所以错了会指到你生成的那一行，动画、编译、`.wmb` 全都照常在做事，没有人知道中间有过插件。
+- **交回空文本 = 错误**，不是"什么都不做"。你要"条件性什么都不做"，就自己报一句为什么。
+- 这条通道也能造对象：`basicRow` 一句话造出四个形状 + 四个对象，内核从没听说过 `basicRow`。
+- 展开发生在**解析期**，所以你在展开文本里写的单位、参考、组，全都按谱面规则生效。原语句自带的作用域（尖括号）与组标记会跟着搬过去，你不必处理。
+
+### 3.3 `track`：自己的轨迹
+
+把一条运动直接写进 move 轨道——给"内核的动词写不出来"的形状用（比如穿过两个以上控制点的贝塞尔）。
+
+```cpp
+int ExpandBezierMove(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
+    const std::vector<std::wstring> parts = SplitArgs(RawArgs(request));
+    if (parts.size() < 6 || parts.size() > 10 || parts.size() % 2 != 0) {
+        SetError(error, L"bezierMove 要写成 bezierMove(t1, t2, x0, y0[, x1, y1 …])");
+        return 0;
+    }
+    std::vector<double> numbers;
+    for (const std::wstring& part : parts) {
+        double value = 0.0;
+        if (!ParseNumber(part, value)) { /* 报错 */ return 0; }
+        numbers.push_back(value);
+    }
+    sink->emit_move(sink->user, numbers.data(), static_cast<int>(numbers.size()));
+    return 1;
+}
+```
+
+- 数字布局固定：`t1, t2, x0, y0, x1, y1, …`，与 `movePosition` 的参数同序同义。
+  - 两对点 = 直线；三对 = 二次贝塞尔；四对 = 三次。更多对即更高阶。
+- **单位和参考由内核解**：`CoordUnits`、计时器时间基准、`<reference=N>`、`<transform:(A,B)>`、`=[group:N]` 全部照谱面规则作用，你交的是"谱面单位下的数字"，不用自己换算。
+- **一句一条轨迹**：`emit_move` 一条语句调一次。同一窗口的轨迹时间段不能重叠，重叠了内核报错并指出前一段。
+- 你交的是**窗口中心轨迹**，不是左上角；尺寸轨道不归你管。
+- 语句自带的作用域会跟着过来：你的轨迹可以挂在 `<transform:(…)>` 里、可以出现在 `}~>{` 过渡块里，你和内核都不需要为此做任何事。
+
+### 3.4 `function`：自己的曲线
+
+一条进度曲线：组进度进，动画进度出。
+
+```cpp
+double SineIn(void*, double u) { return 1.0 - std::cos(u * kPi * 0.5); }
+
+const WmEntry kEntries[] = {
+    { L"sine-in",      WM_ENTRY_FUNCTION, nullptr, nullptr, nullptr, &SineIn },
+    { L"easein",       WM_ENTRY_FUNCTION, nullptr, nullptr, nullptr, &SineIn },
+    { L"cubic-out",    WM_ENTRY_FUNCTION, nullptr, nullptr, nullptr, &CubicOut },
+    // …56 个名字共用十几个函数
+};
+```
+
+- `u` 是组进度，恒在 0~1。返回值是"成员应该被查到哪个进度"，**可以跑出 0~1**：`back` 先低于 0，`elastic` 冲过 1，内核不夹紧，因为过冲正是它们的意义。
+- **没有 `expand`**：你没有什么要烘焙的，采样时钟与写入行都在内核手里。也因此 `.wmb` 里**不存曲线**，只存采样结果——播放器不需要你，table 档完全无视你。
+- **名字可以面向人**：`cubic-out` 这种带连字符的名字没问题。查找时双方都把名字规范成"小写 + 去掉非字母数字"，所以 `cubic-out`、`CubicOut`、`cubicout` 是同一个名字，`cubic_out` 也是。
+- 谱面必须 `#plugin 你的插件`，否则 `mod:` 会报"由插件 X 提供，先写 `#plugin X`"（插件装好了不等于打开了）。
+- 曲线要**连续、单值、无状态**：别在里面读时间、读窗口、用静态计数器。内核只保证按 0~1 的进度查你，其它一概不保证。
+
+---
+
+## 4. 被拒绝的三类
+
+`style` / `template` / `render` 在枚举里占着号，但这一版**注册时就拒绝**，理由是"收了却永远不调用"比"说不"更糟。
+
+| 种类 | 内核的原话 | 意思 |
+| --- | --- | --- |
+| `style` | 内核没有特效层，style 声明了也不会被调用 | 没有派发点，等特效层真做出来再开 |
+| `template` | 模板是编译层的东西（按模板复制出一个新对象），由内核自己展开，插件不能加 | 模板是编译期复制，不是运行期引用，属于内核 |
+| `render` | 程序模式的分层绘制还没有接插件，render 声明了也不会被调用 | 目前只有 `expand` 一条路，`render` 不能替代烘焙 |
+
+一个插件里只要有一条 entry 落在这些种类上，**整个插件都不被接受**，错误信息会点名是哪一条 entry。
+
+---
+
+## 5. 内核替你做什么
+
+这是"插件借公共设施成事"的具体清单。你**能用**这些，但**不能改**它们：
+
+| 设施 | 你怎么碰到它 | 你不能做什么 |
+| --- | --- | --- |
+| 坐标系 | 在语句作用域里（`<reference=N>`、`<transform:(A,B)>`），你收到的仍是数字 | 自己解析参考窗口、自己换算屏幕像素 |
+| 计时器 | 语句挂在 `<clock=N>` 里，你收到的时间是那个计时器的本地时间 | 自己算 bpm、自己折算成主时间轴 |
+| 窗口作用域 | 语句的 `<window=(…)>` | 自己决定打到哪个窗口 |
+| 操作组 | `=[group:N]` 与 `tangent` 在外面套着 | 自己实现缓动 |
+| 采样精度 | `request->stepMs` 只读 | 改步长、自己写时间表 |
+| 单位 | 谱面写的 `1.2s` / `0.5pt` 已在内核侧解析 | 在插件里二次换算单位 |
+
+一句话：**你只负责"这条轨迹/这个形状/这条曲线长什么样"，其余全部属于内核**。想让插件知道组区间、缓动曲线？那要等内核把展开推迟到区间算完之后——现在没有。
+
+---
+
+## 6. 烘焙的规矩
+
+内核与插件之间只有一条硬约定：**你交出来的东西必须是完备的**。
+
+1. **必须 `expand`**（除 `function`）。插件不能把"怎么画"留到播放期，因为播放期没有你。
+2. **不许静默降级**。算不出来就返回 0 并写清原因；不要"少画一点"、"大概画一下"、"忽略这个参数"。用户看到的是"某一句报错了"，而不是"某个形状莫名其妙缺了一块"。
+3. **不许让异常穿过边界**。`expand` 是 C 函数指针，抛出去会穿过内核栈。用 `try` / `catch` 兜住，转成 `SetError` + 返回 0。
+4. **返回值的含义**：1 = 成功，0 = 失败。失败但没写错误信息，内核会报"插件失败了，没说原因"——那算插件 bug。
+5. **不要缓存内核指针**。`request` / `sink` / `error` 只在这次调用里有效。
+6. **不要有全局可变状态**。同一个插件可能在编译多份谱面时被反复调用；状态会让结果依赖顺序。
+
+错误文本的风格（照抄现成的就好）：
+
+```
+bezierMove 要写成 bezierMove(t1, t2, x0, y0[, x1, y1 …])，时间两个、坐标 2 到 4 对
+“points” 要写 1 到 512 之间的整数
+arrow 的 shaft 和 head 都要大于 0，head 还要小于 1
+```
+
+说清"哪个名字、什么要求、现在写的是什么"。别写"参数错误"。
+
+---
+
+## 7. `.wmb` 数据块
+
+不想只交几何、还想在编译文件里留点自己的东西？可以，但要**成对**。
+
+```cpp
+// 写：编译期
+if (sink->emit_chunk != nullptr) {
+    const double payload[2] = { spikes, inner };
+    sink->emit_chunk(sink->user, L"pentagram", payload, sizeof(payload));
+}
+
+// 读：装载 .wmb 时，逐块交回给你
+int ReadPentagram(const wchar_t* name, const void* data, size_t size, WmError* error) {
+    if (name == nullptr || std::wcscmp(name, L"pentagram") != 0) { /* 报错 */ return 0; }
+    if (data == nullptr || size != sizeof(double) * 2) {
+        Fail(error, L"pentagram 的数据长度不对，可能是别的版本写下的");
+        return 0;
+    }
+    return 1;
+}
+```
+
+规则：
+
+- `emit_chunk(name, data, size)` 的数据**按字节原样**存进 `.wmb`，内核不解释；`data` 会被复制，所有权仍在你。
+- 块归属于**发出它的插件**：文件里记着"这份数据属于 my-thing"，装载时只交回给 my-thing 的 `read_chunk`。
+- `read_chunk` 返回 0 → **整份文件拒绝播放**，并显示你的原话。这是故意的：一份你担保不了的文件不该带着空洞播出去。
+- `read_chunk` 是 `WmPluginInfo` 上的，不是 entry 上的：一个插件只有一个读函数，靠 `name` 区分自己的多种块。
+- 不发 chunk 就 `nullptr`，这是最常见的状态。`star-pack` 是唯一发块的例子，它连"数据越界"都要在装载时验一遍。
+- 块里**别放指针、别放结构体内存布局**（编译器不同、版本不同都会变）。放定长数字、UTF-8 文本、明确写好的字节序。
+
+`.wmb` 里同时记着**插件清单**：文件需要哪些插件、要什么版本。缺了或版本不够，装载就报"这份 .wmb 用了插件 X，但程序里没有安装"，不会带着缺口播。
+
+---
+
+## 8. 安装与版本
+
+### 8.1 放哪、怎么登记
+
+```
+bin\
+  WindowsMove.exe
+  plugins\
+    plugins.txt
+    basic-shapes.dll
+    path-move.dll
+    easings.dll
+```
+
+`plugins.txt` 一行一个：
+
+```
+// 井号不行，注释用双斜杠
+basic-shapes = basic-shapes.dll
+path-move    = path-move.dll
+easings      = easings.dll
+```
+
+- 左边是**声明名**，右边是文件名（可加引号）。
+- 声明名与 DLL 自称的 `WmPluginInfo::name` 必须一致，不一致报"安装单写的是 A，但文件自称 B，没有注册（可能拿错了文件）"。
+- 只写文件名也可以，此时不校验名字。
+- **搜索路径只有 exe 同目录的 `plugins\`**，不读系统目录、不读 PATH。
+
+### 8.2 版本
+
+- 插件报的 `version` 是一个事实：`1.0`、`1.2.3`。
+- 谱面写的 `#plugin name(1.2+)` 是要求：不低于 1.2。补零比较，`1.2` 与 `1.2.0` 等价。
+- 版本不够时的原话：`插件 "x"(1.2+) 要的是 1.2+，装的是 1.0`。
+
+### 8.3 加载失败不致命
+
+任何一步失败（文件不在、`LoadLibrary` 失败、注册函数拒绝、ABI 不符、名字对不上、entry 不合规）都只**记一条问题**：
+
+- 没点名这个插件的谱面，照常编译、照常播；
+- 点名了的谱面，在它自己那一行报错，说清是"没安装""版本不符"还是"安装单里没有这个文件"。
+
+问题清单在 `WindowsMove.exe --plugins` 里能看到：装了什么、每个插件自称什么版本、提供了哪些扩展点、哪些没装上以及为什么。
+
+---
+
+## 9. 会被拒绝的情形
+
+注册阶段（整个插件不被接受）：
+
+| 情形 | 原话（节选） |
+| --- | --- |
+| ABI 不符 | 插件 ABI 版本不对（插件是 4，程序是 5） |
+| 没名字 | 插件没有名字 |
+| 没有 entry | 插件 "x" 没有提供任何扩展点 |
+| 重名插件 | 插件 "x" 重复注册 |
+| 版本看不懂 | 插件 "x" 的版本 "1.x" 看不懂 |
+| entry 没名字 | 插件 "x" 有一个扩展点没写名字 |
+| function 没曲线 | 插件 "x" 的 "sine" 声称是 function，却没有给出曲线函数 |
+| 非 function 没 expand | 插件 "x" 的 "star" 没有提供 expand（编译期烘焙），插件必须自己完成这件事 |
+| 非 function 给了曲线 | 插件 "x" 的 "star" 不是 function，却给了曲线函数 |
+| 种类编号不认识 | 插件 "x" 的 "y" 类型编号 9 不认识 |
+| entry 重复 | 插件 "x" 重复提供 shape.star |
+| 拒收种类 | 插件 "x" 提供了 style.glow，可是 内核没有特效层…：这一版不收这个扩展点 |
+
+使用阶段（谱面报错，你写的话术会被转述）：
+
+| 情形 | 结果 |
+| --- | --- |
+| 谱面没 `#plugin` | 名字不可见：`不认识的缓动 "sine"：内核只有 linear，其它曲线要靠插件提供` |
+| 装了但没声明 | `缓动 "sine" 由插件 "easings" 提供，这份谱面没有写 #plugin easings（插件装好了不等于打开了）` |
+| 没装 | `插件 "easings"(1.0) 没有安装（程序里找不到这个名字）` |
+| 版本不够 | `插件 "easings"(2.0+) 要的是 2.0+，装的是 1.1` |
+| `expand` 失败 | 谱面报你给的那句话，带行号 |
+| `expand` 失败但没写原因 | `插件 "x" 失败了，没说原因`（这算你的 bug） |
+| `read_chunk` 返回 0 | 装载时报你的原话，并拒绝打开这份 `.wmb` |
+
+---
+
+## 10. ABI 变更史
+
+| ABI | 加了什么 | 影响 |
+| --- | --- | --- |
+| 1 | 初版：`WmPluginInfo` / `WmEntry` / `WmRequest` / `WmSink` / `WmError`，只有 shape 通道（`emit_number` 当时就预留着） | — |
+| 2 | `emit_chunk` + `read_chunk`（`.wmb` 数据块，`.wmb` v14） | 插件能扩格式，代价是必须自带读者 |
+| 3 | `emit_text`（statement 通道）；`WM_ENTRY_FUNCTION` 占号但仍拒收 | 插件能加语句、造对象 |
+| 4 | `WmRequest::stepMs`、`WM_ENTRY_TRACK`、`emit_move`（track 通道） | 插件交数字，内核写轨迹行 |
+| 5 | `WmCurveFn` 与 `WmEntry::curve`，function 通道真正开通 | 缓动可以离开内核；`WmEntry` 从 5 个字段变 6 个 |
+
+跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
+
+---
+
+## 11. 四个范例解剖
+
+### 11.1 `basic-shapes`：形状 + 语句
+
+`plugins/basic-shapes/basic_shapes.cpp`，约 270 行，四个形状 + 一条语句。
+
+- 形状部分就是 [3.1](#31-shape参数化轮廓) 的 `Star`：读 `points` / `inner` / `start`，算一圈点，`Polygon()` 交出去。
+- 语句部分 `BasicRow` 是这条通道的范本：自己解析 `key: value`，校验范围，然后用 `swprintf` 拼出 `createShape` + `createObject` 文本，`EmitText()` 交回。
+- 值得抄的两个细节：`TryFraction()` 失败时用 `wrote` 区分"没写"与"写错"；所有错误都用中文说清是哪个参数、要求什么。
+
+### 11.2 `path-move`：最小 track
+
+`plugins/path-move/path_move.cpp`，80 行，只干一件事：把 `bezierMove(t1, t2, 点…)` 变成一条轨迹。
+
+- 它**不解析单位**，也不看坐标系：只把参数切成数字，交 `emit_move`。这正是 `track` 的定位——形态归你，语义归内核。
+- 它连贝塞尔都不算：交给内核的只是控制点，采样是内核的事。
+- 校验只有三条：参数个数、每个都是数字、结束时间大于开始时间。
+
+### 11.3 `easings`：表驱动的 function
+
+`plugins/easings/easings.cpp`，约 340 行，56 个名字共用十几个函数。
+
+- 曲线从内核**逐字搬来**（包括那个非标准的 `EaseInOut`：前半段跑两倍速），所以迁移前后同一份谱面的采样点完全一致。
+- 用宏列表减少重复：
+
+```cpp
+#define EASE(name, fn) { name, WM_ENTRY_FUNCTION, nullptr, nullptr, nullptr, &fn }
+const WmEntry kEntries[] = {
+    EASE(L"ease",        TransformInOut),   // 别名，同一函数
+    EASE(L"sine",        SineInOut),
+    EASE(L"sine-in",     SineIn),
+    EASE(L"cubic-out",   CubicOut),
+    // …
+};
+#undef EASE
+```
+
+- `kInfo.read_chunk = nullptr`：这类插件没有自己的字节。
+
+### 11.4 `star-pack`：chunk 的成对义务
+
+`src/builtin_plugins.cpp` 里的 `pentagram`，是唯一往 `.wmb` 写字节的例子。
+
+- 烘焙时 `emit_chunk(L"pentagram", payload, sizeof(payload))`，把 `spikes` / `inner` 两个 `double` 存进去。
+- 装载时 `ReadPentagram` 校验名字、长度、取值范围，任何一条不对就拒绝打开这份文件。
+- 它证明了一件事：内置插件与外部插件写的是同一份契约——`star-pack` 用的是 `AddBuiltin()`，换成 `LoadLibrary` 就是外部插件。
+
+---
+
+## 12. 写完之后的调试
+
+1. **`--plugins`**：确认装上了、名字对、版本对、entry 都在。装不上时的原因也在这里。
+2. **`--check 谱面.wmc`**：只看解析，不播放。插件报的错会带行号出现在这里；形状算出来的点、轨迹的采样也能在摘要里看到。
+3. **`--diff 谱面.wmc`**：program 与 table 两档逐 4 ms 对撞。你写的东西如果只在 program 档对、table 档偏，说明它没有真正烘焙进数据——那是你的 `expand` 有问题。
+4. **`--compile`**：生成 `.wmb`。**关掉插件目录再播一次**，能播就说明你的东西真的烘进去了（这是 `function` 通道天生满足的一条，也是它为什么不需要写 `.wmb`）。
+5. **自测里注册夹具**：`src/selftest.cpp` 的 `RegisterTestCurves()` 在进程内注册了一个 `selftest-curves` 插件，让自测不依赖 `bin\plugins` 里有没有 DLL。你要给自己的插件写单测，照这个套路做最稳。
