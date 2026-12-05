@@ -144,10 +144,13 @@ bezierMove(0, 2600, 0.14, 0.20, 0.30, -0.10, 0.50, 0.62, 0.78, 0.20)
 坐标系两种写法它都吃，见 `charts\demo\plugin-transform.wmc`：
 
 ```
-bezierMove(…)<transform:(screen, (window,2))>                一条曲线从 screen 读到 window(2)
+<window=(0), transform=(screen, window(2))>                  一条曲线从 screen 读到 window(2)
+bezierMove(…)
+
 <transform:(screen, window(1))>{ bezierMove(…) }~>{ bezierMove(…) }   两块各读各的系统
 ```
 
+尖括号一律写在行首、单独一行（管下面那句）或紧跟 `{`（管整块）；写在语句后面是错的。
 只有一条硬规矩：坐标原点不能是这条轨迹自己正在动的窗口——窗口在哪由曲线决定，
 "相对自己"没有答案，写错直接报错。
 

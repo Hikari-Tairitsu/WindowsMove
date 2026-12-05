@@ -4534,33 +4534,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         std::wstring args = statement.substr(open + 1, close - open - 1);
 
-        // Scope may be overridden by a trailing <...> written after the call:
-        //   movePosition(...)<transform:(screen, (window,1))>
+        // Angle brackets live at the start of a line, never after a call. There
+        // used to be a trailing form -- movePosition(...)<transform:(A,B)> -- and
+        // having two spellings of the same scope meant every reader (and every
+        // error message) had to know both. One placement, one rule.
         std::wstring tail = statement.substr(close + 1);
         Trim(tail);
         if (!tail.empty()) {
-            if (tail.size() < 3 || tail.front() != L'<' || tail.back() != L'>') {
-                error = AtLine(firstLine, L"语句后面只能再跟一个 <…> 标记，多了“" + tail + L"”");
+            if (tail.size() >= 3 && tail.front() == L'<' && tail.back() == L'>') {
+                error = AtLine(firstLine, L"尖括号要写在行首。把“" + tail +
+                                              L"”单独放一行，写在这条语句前面");
                 return false;
             }
-            ClockMark mark;
-            if (!ParseMark(tail.substr(1, tail.size() - 2), mark, firstLine, error)) {
-                return false;
-            }
-            if (mark.hasClock) {
-                clockNumber = mark.clock;
-            }
-            if (!mark.windows.empty()) {
-                callWindows = mark.windows;
-            }
-            if (mark.hasReference) {
-                callReference = mark.reference;
-            }
-            if (mark.hasTransform) {
-                callHasTransform = true;
-                callFrom = mark.fromCoord;
-                callTo = mark.toCoord;
-            }
+            error = AtLine(firstLine, L"语句后面多了“" + tail + L"”；尖括号标记要写在行首");
+            return false;
         }
         // transform(overlay: …, offset: …, group: N) is a header for the two
         // "{}" blocks that follow; it is not a call of its own.

@@ -63,10 +63,12 @@ movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
 
   插件若需要知道采样精度（比如自己铺采样行），向内核要：`WmRequest::stepMs`。读得到，改不了——精度是内核的。
 
-  `track.*` 和 `movePosition` 吃同一套坐标系写法，两种都能用：
+  `track.*` 和 `movePosition` 吃同一套坐标系写法，两种都能用（尖括号都在行首）：
 
   ```
-  bezierMove(…)<transform:(screen, (window,2))>       坐标系随曲线进度从 A 滑到 B
+  <window=(0), transform=(screen, window(2))>
+  bezierMove(…)
+
   <transform:(screen, window(1))>{ bezierMove(…) }~>{ bezierMove(…) }
   ```
 
@@ -491,6 +493,12 @@ bindWindow(index: 1, target: self)
 | 某对象 | `(object, N)` | 第 N 号对象的中心（对象要先 `createObject` 声明） |
 
 - `screen` 和 `window(-1)` 是同一个坐标系，写哪个都一样；它就是 5.1 里 `reference=screen` / `reference=-1` 的 transform 写法。
+- **尖括号一律写在行首**，单独一行管下面那条语句，或者接 `{` 管整块：
+  ```
+  <transform:(screen, window(1))>
+  movePosition(0, 1000, 0, 0, 100, 100)
+  ```
+  写在语句**后面**（`movePosition(...)<transform:(…)>`）已经废弃，会直接报「尖括号要写在行首」——同一个作用域留两种写法，读的人和报错的话都得记两套。
 - 括号里的坐标就是**相对这个原点**的偏移；`percent` 谱里偏移是屏幕宽高的比例，`px` 谱里是像素。
 - `A` 和 `B` 可以不同：这时原点随时间从 A 的坐标系滑到 B 的坐标系，一条语句就能「从屏幕上飞进某个窗口」。想要固定坐标系就写同一个（`(screen, screen)`）。
 - `transform` 和 `reference` **互斥**，一条语句只能选一种。`reference=N` 等价于 `transform:((window,N), (window,N))`，老谱子不用改。
@@ -1111,6 +1119,7 @@ tangent(group: 3, mod: bounce-out)  // 撞到终点后弹几下
 | `<window=(…)>` 写了没声明过的编号（`0` 除外） | 报错，带行号 |
 | `<window=(…)>` 挂在 `createClock` / `adjustClock` / `tangent` 上 | 报错："只能给排动作的语句用" |
 | 尖括号里写了不认识的键（如 `layers=`） | 报错："只有 clock / window / reference / transform / overlay / offset / group" |
+| 尖括号写在语句**后面**，如 `movePosition(...)<transform:(…)>` | 报错："尖括号要写在行首"，并指出那一行该怎么放 |
 | `<reference=N>` 的窗口没声明（`0` 之外，`screen` / `-1` 除外） | 报错，带行号 |
 | `<reference=N>` 的 N 不是 0~255 / `screen` / `-1` | 报错，指出范围 |
 | `<reference=N>` 的 N 同时出现在 `window=(…)` 里 | 报错："不能是这个语句自己动的窗口" |

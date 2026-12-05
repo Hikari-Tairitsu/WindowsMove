@@ -832,10 +832,12 @@ int RunSelfTest() {
                 L"tangent(group: 2, mod: transform)\n"
                 L"transform(overlay: 0.4, offset: 0.5, group: 2)\n"
                 L"{\n"
-                L"    movePosition(0, 4000, 300, 300, 900, 300) <transform:(screen, screen)>\n"
+                L"    <transform:(screen, screen)>\n"
+                L"    movePosition(0, 4000, 300, 300, 900, 300)\n"
                 L"}\n"
                 L"{\n"
-                L"    movePosition(0, 4000, -100, 0, 0, 0) <transform:((window,1), (window,1))>\n"
+                L"    <transform:((window,1), (window,1))>\n"
+                L"    movePosition(0, 4000, -100, 0, 0, 0)\n"
                 L"}\n";
             wmove::Chart pc;
             std::wstring err;
@@ -910,6 +912,28 @@ int RunSelfTest() {
                 } else {
                     printf("[OK] transform blocks (new syntax): }~>{ switches screen -> window(1)\n");
                 }
+            }
+        }
+
+        // 13f2) Angle brackets belong at the start of a line. The trailing form
+        // used to be legal too; two spellings of the same scope meant every
+        // reader had to know both, so the old one is now a pointed error.
+        {
+            const wchar_t* tailChart =
+                L"Units:ms\nDuration:1000\n"
+                L"createWindow(index: 0, x: 0, y: 0, width: 100, height: 100, layer: 0)\n"
+                L"movePosition(0, 1000, 0, 0, 100, 100)<transform:(screen, screen)>\n";
+            wmove::Chart tc;
+            std::wstring tailErr;
+            const bool refused = !wmove::ParseChartText(tailChart, tc, tailErr) &&
+                                 tailErr.find(L"尖括号要写在行首") != std::wstring::npos;
+            if (!refused) {
+                printf("[FAIL] trailing angle tag: ");
+                WriteStdout(tailErr);
+                printf("\n");
+                ++failures;
+            } else {
+                printf("[OK] trailing angle tag refused: brackets go at the start of the line\n");
             }
         }
 
@@ -1086,11 +1110,13 @@ int RunSelfTest() {
             const wchar_t* t1 =
                 L"Units:ms\nDuration:1000\n"
                 L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
-                L"movePosition(0, 1000, 0, 0, 100px, 0)<transform=(window(-1), screen)>\n";
+                L"<transform=(window(-1), screen)>\n"
+                L"movePosition(0, 1000, 0, 0, 100px, 0)\n";
             const wchar_t* t2 =
                 L"Units:ms\nDuration:1000\n"
                 L"createWindow(index: 0, x: 100px, y: 100px, width: 200px, height: 100px, layer: 0)\n"
-                L"movePosition(0, 1000, 0, 0, 100px, 0)<transform=(screen, screen)>\n";
+                L"<transform=(screen, screen)>\n"
+                L"movePosition(0, 1000, 0, 0, 100px, 0)\n";
             wmove::Chart c1;
             wmove::Chart c2;
             std::wstring e1;

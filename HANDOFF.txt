@@ -3396,3 +3396,50 @@ toCoord、transform（两块编号）一并带过去，所以：
 - bezierMove 仍是纯位置参数、一次一条轨迹（用户明确说不需要）。
 - 对象轨迹（animateParameter(object:…) 的贝塞尔化）不走 emit_move，emit_move
   只写窗口 move 轨道。
+
+================================================================================
+2026-12-05  尖括号统一放行首：语句尾部的 <…> 取消
+================================================================================
+
+【用户的裁定】
+「尖括号统一放在行首。」
+→ 同一个作用域不再留两种写法。写在语句后面的 `<…>` 直接报错。
+
+【改了什么】（`src\chart.cpp`，构造 Call 之前）
+原来这里认「调用括号之后再跟一个 <…>」的尾标记，把 clock / window /
+reference / transform 覆盖到这一条语句上。现在这段整个删掉，只留两种结果：
+
+- 尾巴是 `<…>`：报「尖括号要写在行首。把“<…>”单独放一行，写在这条语句前面」
+- 尾巴是别的：报「语句后面多了“…”，尖括号标记要写在行首」
+
+行首这一侧本来就是齐的，没有新增语法：
+
+    <window=(0), transform=(screen, window(2))>     单独一行，管下一条语句
+    bezierMove(…)
+
+    <transform:(A,B)>{ … }~>{ … }                   跟“{”管整块，两块各读各的
+
+也就是说「一条语句从 A 系统读到 B 系统」照样能写，只是坐标系那行搬到上面去了。
+
+【`=[group:…]` 不动】
+那是**方括号**，作用在语句或块的末尾，跟尖括号不是一回事，仍然写在后面。
+写块的时候仍然是 `{ … }=[group:2, 0ms, 2s]`。
+
+【迁移的地方】
+- `src\selftest.cpp` 13e（旧 `transform(overlay:…)` + 两个 `{}` 写法）：成员语句的
+  坐标系改成块内行首标记。
+- `src\selftest.cpp` 13k：`<transform=(window(-1), screen)>` 搬到 movePosition 上一行。
+- 新增 13f2：尾标记必须被拒，断言错误里含「尖括号要写在行首」。
+- `charts\demo\plugin-transform.wmc`：① 从 `bezierMove(…)<transform:(…)>` 改成
+  `<window=(0), transform=(screen, window(2))>` 单独一行；② 本来就是行首，不动。
+- 文档：`SYNTAX.md` 5.3.1 加「尖括号一律行首」规则与错误表一行，1.1 的 track 小节
+  示例同步；`charts\README.md` 的轨迹段落同步。
+
+【验证】
+- build.bat：0 error 0 warning（/W4 /WX）。
+- --selftest：[PASS] (0 failure(s))，含新用例
+  [OK] trailing angle tag refused: brackets go at the start of the line。
+- charts 目录下全部 11 份谱面 --check 通过，--diff 位置/尺寸全 0.00 px。
+
+【遗留】
+`SYNTAX.pdf` 是 12-04 生成的，比 `SYNTAX.md` 旧，这一轮的语法改动还没反映到 PDF 里。
