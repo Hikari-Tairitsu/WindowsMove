@@ -155,7 +155,10 @@ typedef struct WmSink {
      * and `<transform:(A,B)>` the same way it does for a hand-written move.
      * Three point pairs give a cubic Bezier, two a straight line, four the
      * kernel's longer form. Call it once per trajectory; the times must not
-     * overlap other trajectories of the same window. NULL for other kinds. */
+     * overlap other trajectories of the same window. The statement's own scope
+     * comes along for free: a track verb may carry `<transform:(A,B)>` or sit
+     * inside a `}~>{` pair, and neither the plugin nor this call hears about
+     * it -- the numbers stay numbers. NULL for other kinds. */
     void (*emit_move)(void* user, const double* numbers, int count);
 } WmSink;
 

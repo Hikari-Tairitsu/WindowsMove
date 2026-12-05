@@ -1,0 +1,38 @@
+// 插件演示之四：曲线 + 坐标系。
+//
+// bezierMove 交出来的是「一串数字」，它和 movePosition 共享同一套坐标系规则：
+//
+//   bezierMove(…)<transform:(起点系统, 终点系统)>   坐标系随曲线进度滑过去
+//   <transform:(A, B)>{ … }~>{ … }                   两块各画一条，各读各的系统
+//
+// 关键约束：坐标原点不能是这条轨迹自己正在动的窗口 —— 窗口在哪由曲线决定，
+// 「相对它自己」没有答案。写错会被拒绝，不会算出一堆废坐标。
+//
+// 两条轨迹分别搬 0 号与 1 号窗口：同一窗口同一时间不要既写单条又写一块，
+// 一块的混合结果会盖住单条。
+
+#plugin path-move(1.0+)
+
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:3200
+Loop:1
+
+// 0、1 号是被搬的；2、3 号只是坐标原点，自己不动。
+createWindow(index: 0, x: 0.62, y: 0.10, width: 0.22, height: 0.22, layer: 1)
+createWindow(index: 1, x: 0.62, y: 0.60, width: 0.22, height: 0.22, layer: 1)
+createWindow(index: 2, x: 0.08, y: 0.08, width: 0.26, height: 0.26, layer: 0)
+createWindow(index: 3, x: 0.08, y: 0.58, width: 0.26, height: 0.26, layer: 0)
+
+// ① 一条曲线跨两种读法：出发时按屏幕绝对坐标，落地时按 2 号窗口的位置。
+<window=(0)>
+bezierMove(200, 1500, 0.70, 0.10, 0.58, 0.02, 0.32, 0.36, 0.04, 0.04)<transform:(screen, (window,2))>
+
+// ② 两块写法：A 块按屏幕坐标画一条弧，B 块按 3 号窗口的坐标画一条弧，
+//    中间按 overlay 过渡。两块都只写数字，坐标系写在尖括号里。
+<window=(1), transform=(screen, window(3)), overlay=0.35, offset=0.5>{
+  bezierMove(1800, 3200, 0.70, 0.60, 0.44, 0.62, 0.16, 0.74, 0.00, 0.00)
+}~>{
+  bezierMove(1800, 3200, 0.00, 0.00, 0.10, 0.18, 0.04, 0.02, 0.00, 0.00)
+}

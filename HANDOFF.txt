@@ -3334,3 +3334,65 @@ c) Call 的聚合初始化在 numbers 插入后错位，必须补 `{}`，否则 
   十份 --check 与 --diff 全 0。
 - 文档：SYNTAX.md 1.1（三类通道 + template 归编译层）、charts\README.md
   （plugin-path 与轨迹通道）、README.md（两个外置插件）。
+
+================================================================================
+2026-12-05  bezierMove 与 transform：本来就通，补上"自己动自己"这条漏洞
+================================================================================
+
+【用户的裁定】
+「bezierMove 在没有需求的情况下不用多加什么；需要让 bezierMove 支持 transform。」
+→ 不加命名参数、不做多段拼接。transform 要能用在轨迹插件上。
+
+【结论：两种写法早就能用，因为作用域随 Call 一起复制】
+轨迹动词的展开点就在构造 Call 的地方（clock / window / group / reference /
+transform 都已解析），展开时 `Call made = nc;` 把 hasTransform、fromCoord、
+toCoord、transform（两块编号）一并带过去，所以：
+
+    bezierMove(…)<transform:(screen, (window,2))>          坐标系随曲线进度滑
+    <window=(1), transform=(screen, window(3))>{ … }~>{ … } 两块各读各的系统
+
+都和手写 movePosition 走同一条解析与求值路径。实测（跨窗口，px）：
+① 单条 `<transform:(screen,(window,1))>`：moves 1、4 pts，终点落在
+   window(1) 中心 + 端点，程序档与表档 0.00 px。
+② 两块 `}~>{`，A 块 screen、B 块 window(1)：终点 150,150 = 50+100，正确。
+插件侧一行代码都没改，它照旧只交数字。
+
+【真正的漏洞：两块写法允许"自己动自己"】
+单条语句早有检查（`<transform> 不能拿这个语句自己动的窗口 N 当坐标原点`），
+但两块 `}~>{` 这条路漏了：如果 transform 的坐标原点正是这一对轨迹自己在搬的
+窗口，求值时 FrameOf 递归地读到"它自己现在在哪"，结果是一串毫无意义的超大
+坐标（实测 0.9 的 percent 坐标算出 10176 px），而且不报错。
+
+修法（`src\chart.cpp`，pairs 校验处）：一对轨迹的两个坐标系如果指向
+`tr.a.windows` / `tr.b.windows` 里的窗口，直接报
+`<transform> 不能拿这条轨迹自己动的窗口 N 当坐标原点`。手写 movePosition 与
+插件轨迹一视同仁——这条检查在 pair 层级，根本看不到动词是谁给的。
+
+【顺带确认的事实（以前文档里没写清楚）】
+`--check` 打印的窗口矩形是按 **1920×1080** 的舞台算的：`x: 0.26` → 499 px、
+`y: 0.10` → 108 px，都与 1920/1080 对得上。percent 的基准就是它，跟实际屏幕
+分辨率无关。之前拿 1280×720 去核数值会"差 1.5 倍"，那是算错了基准，不是程序错。
+
+【新增】
+- `charts\demo\plugin-transform.wmc`：四条窗口，0 号走单条跨坐标系曲线（落点读
+  window(2)），1 号走 `}~>{` 两块（A 读 screen、B 读 window(3)）。`--check`
+  报 moves 1、pairs 1；`--diff` 3204 采样、位置 0.00 px。
+  注意：同一窗口同一时间不要既写单条又写一块——一块的混合结果会盖住单条，
+  第一版示例就是这么翻车的。
+- selftest 新增 `[OK] plugin tracks in a transform pair: each block reads its own
+  system, a self-driving window is refused`：px 下 A 块起点 (100,100)、B 块终点
+  落在 window(1) 中心 (50,50) + (500,100) = (550,150)，并断言自指的一对被拒。
+- 文档：`SYNTAX.md` 1.1 track 小节加"两种坐标系写法 + 自指禁令"，
+  `charts\README.md` 加 plugin-transform 一行与同一段说明，
+  `include\wmove_plugin.h` 的 emit_move 注释补"语句的作用域随语句一起来，
+  插件对此一无所知"。
+
+【验证】
+- build.bat：0 error 0 warning（/W4 /WX）。
+- --selftest：[PASS] (0 failure(s))。
+- 十一份谱面 --diff：位置与尺寸全部 0.00 px（含新加的 plugin-transform）。
+
+【没有做的】
+- bezierMove 仍是纯位置参数、一次一条轨迹（用户明确说不需要）。
+- 对象轨迹（animateParameter(object:…) 的贝塞尔化）不走 emit_move，emit_move
+  只写窗口 move 轨道。

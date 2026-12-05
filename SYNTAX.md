@@ -63,6 +63,15 @@ movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
 
   插件若需要知道采样精度（比如自己铺采样行），向内核要：`WmRequest::stepMs`。读得到，改不了——精度是内核的。
 
+  `track.*` 和 `movePosition` 吃同一套坐标系写法，两种都能用：
+
+  ```
+  bezierMove(…)<transform:(screen, (window,2))>       坐标系随曲线进度从 A 滑到 B
+  <transform:(screen, window(1))>{ bezierMove(…) }~>{ bezierMove(…) }
+  ```
+
+  两块写法里 A 块按第一个坐标系读、B 块按第二个读，中间按 `overlay` 过渡；插件对此一无所知，它只管交数字。一条硬规矩：坐标原点不能是这条轨迹**自己正在动的窗口**（窗口在哪由曲线决定，"相对自己"没有答案），写错会当场报错——这跟手写 `movePosition` 是同一条限制。示例见 `charts\demo\plugin-transform.wmc`。
+
 规则是"谁提供功能，谁负责完备"：
 
 - 每个扩展点都必须提供 `expand`（编译期烘焙），把结果写成内核认识的东西：形状写成路径命令，语句写成谱面文本；`render` 只是程序模式下的绘制钩子，不能代替烘焙

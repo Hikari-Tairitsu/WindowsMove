@@ -3511,6 +3511,67 @@ int RunSelfTest() {
         wmove::plugins::Deactivate();
     }
 
+    // A track verb is a scope-carrying statement like any other, so it can be the
+    // member of a transform pair: both blocks write their own curve, each read in
+    // its own coordinate system, and the pair blends them. What it must not do is
+    // read the frame of a window it is itself driving -- that is circular, and the
+    // pair used to answer with nonsense instead of saying so.
+    {
+        const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr };
+        const WmPluginInfo pairInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-pair", L"1.0",
+                                     &pairEntry, 1, nullptr };
+        std::wstring reason;
+        const bool added = wmove::plugins::AddPlugin(pairInfo, L"selftest", reason);
+        const std::wstring head =
+            L"#plugin selftest-track-pair(1.0)\n"
+            L"Units:ms\nDuration:1000\nCoordUnits:px\n"
+            L"createWindow(index: 0, x: 400, y: 300, width: 100, height: 100, layer: 0)\n"
+            L"createWindow(index: 1, x: 0, y: 0, width: 100, height: 100, layer: 0)\n";
+
+        wmove::Chart blended;
+        std::wstring blendedErr;
+        const bool paired =
+            added &&
+            ParseCase(head + L"<window=(0), transform=(screen, window(1))>{\n"
+                             L"  arc(0, 1000, 0, 0, 0, 0)\n"
+                             L"}~>{\n"
+                             L"  arc(0, 1000, 0, 0, 0, 0)\n"
+                             L"}\n",
+                      blended, blendedErr) &&
+            blended.transforms.size() == 1;
+        const wmove::ChartSample s0 = wmove::SampleChart(blended, 0.0, 0);
+        const wmove::ChartSample s1 = wmove::SampleChart(blended, 1000.0, 0);
+        // Block A speaks screen: it starts where the curve says. Block B speaks
+        // window(1), whose centre is (50,50): the curve's (500,100) lands there.
+        const bool placed = paired && s0.hasPosition && std::fabs(s0.x - 100.0) < 2.0 &&
+                            std::fabs(s0.y - 100.0) < 2.0 && s1.hasPosition &&
+                            std::fabs(s1.x - 550.0) < 2.0 && std::fabs(s1.y - 150.0) < 2.0;
+
+        wmove::Chart circularChart;
+        std::wstring circularErr;
+        const bool circular =
+            !ParseCase(head + L"<window=(0), transform=(screen, window(0))>{\n"
+                              L"  arc(0, 1000, 0, 0, 0, 0)\n"
+                              L"}~>{\n"
+                              L"  arc(0, 1000, 0, 0, 0, 0)\n"
+                              L"}\n",
+                       circularChart, circularErr) &&
+            circularErr.find(L"自己动的窗口") != std::wstring::npos;
+
+        if (!added || !paired || !placed || !circular) {
+            printf("[FAIL] plugin tracks in a transform pair: added %d, paired %d, "
+                   "placed %d, circular %d -- (%ld,%ld) (%.1f,%.1f) (%ls / %ls)\n",
+                   added ? 1 : 0, paired ? 1 : 0, placed ? 1 : 0, circular ? 1 : 0,
+                   static_cast<long>(s0.center.x), static_cast<long>(s0.center.y), s1.x, s1.y,
+                   blendedErr.c_str(), circularErr.c_str());
+            ++failures;
+        } else {
+            printf("[OK] plugin tracks in a transform pair: each block reads its own system, "
+                   "a self-driving window is refused\n");
+        }
+        wmove::plugins::Deactivate();
+    }
+
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;
 }

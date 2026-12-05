@@ -7436,6 +7436,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             error = AtLine(tr.line, L"transform 的两个“{}”块里都要有 movePosition");
             return false;
         }
+        // A pair that reads the frame of the very window it drives is circular:
+        // the window is wherever the curve puts it, so "relative to that window"
+        // has no answer. A single statement is caught earlier; the pair is not,
+        // and used to come out as nonsense coordinates instead of an error.
+        const auto SelfFrame = [](const std::vector<int>& windows, const CoordSystem& cs) {
+            return cs.kind == CoordKind::Window &&
+                   std::find(windows.begin(), windows.end(), cs.index) != windows.end();
+        };
+        for (const CoordSystem& cs : { tr.coordA, tr.coordB }) {
+            if (SelfFrame(tr.a.windows, cs) || SelfFrame(tr.b.windows, cs)) {
+                error = AtLine(tr.line, L"<transform> 不能拿这条轨迹自己动的窗口 " +
+                                            std::to_wstring(cs.index) + L" 当坐标原点");
+                return false;
+            }
+        }
         chart.transforms.push_back(std::move(tr));
     }
 

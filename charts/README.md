@@ -18,6 +18,7 @@
 | `demo\plugin-syntax.wmc` | 插件语法：一行 `basicRow(…)` 被插件 `basic-shapes` 展开成两排形状与对象，动画照常写 |
 | `demo\param-tuple.wmc` | 多元组：一条 `animateParameter` 同时驱动 x / y / scale / transparent，和一行一通道完全等价 |
 | `demo\plugin-path.wmc` | 插件写轨迹：`bezierMove(…)` 来自 `path-move`，交数字给内核，编译成 move 轨道，播放器零改动 |
+| `demo\plugin-transform.wmc` | 插件轨迹 + 坐标系：单条 `<transform:(A,B)>` 随曲线滑过去，两块 `}~>{` 各读各的系统 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -139,6 +140,16 @@ bezierMove(0, 2600, 0.14, 0.20, 0.30, -0.10, 0.50, 0.62, 0.78, 0.20)
 照旧），然后按内核自己的 `stepMs` 铺成 `.wmb` 里的 move 轨道——播放器完全
 不知道有插件。这条通道存在的理由是：`animateParameter` 是过点的直线，曲线
 不能拆成它，形状会变。
+
+坐标系两种写法它都吃，见 `charts\demo\plugin-transform.wmc`：
+
+```
+bezierMove(…)<transform:(screen, (window,2))>                一条曲线从 screen 读到 window(2)
+<transform:(screen, window(1))>{ bezierMove(…) }~>{ bezierMove(…) }   两块各读各的系统
+```
+
+只有一条硬规矩：坐标原点不能是这条轨迹自己正在动的窗口——窗口在哪由曲线决定，
+"相对自己"没有答案，写错直接报错。
 
 ## 形状会动
 
