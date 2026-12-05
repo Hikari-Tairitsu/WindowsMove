@@ -3598,6 +3598,59 @@ int RunSelfTest() {
         wmove::plugins::Deactivate();
     }
 
+    // The kernel's own furniture is what makes a plugin useful: a trajectory is
+    // just rows in the move table, so groups, easing, clocks and coordinate
+    // systems reach it too. Nothing in the plugin knows or cares.
+    {
+        const WmEntry easeEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr };
+        const WmPluginInfo easeInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-ease", L"1.0",
+                                     &easeEntry, 1, nullptr };
+        std::wstring reason;
+        const bool added = wmove::plugins::AddPlugin(easeInfo, L"selftest", reason);
+        const std::wstring body =
+            L"#plugin selftest-track-ease(1.0)\n"
+            L"Units:ms\nDuration:1000\nCoordUnits:px\n"
+            L"createWindow(index: 0, x: 0, y: 0, width: 800, height: 600, layer: 0)\n";
+
+        wmove::Chart plain;
+        wmove::Chart eased;
+        std::wstring plainErr;
+        std::wstring easedErr;
+        const bool built = added && ParseCase(body + L"arc(0, 1000, 0, 0, 0, 0)\n", plain, plainErr) &&
+                           ParseCase(body + L"tangent(group: 2, mod: easein)\n"
+                                             L"arc(0, 1000, 0, 0, 0, 0)=[group:2]\n",
+                                     eased, easedErr);
+        bool ok = built;
+        if (ok) {
+            const wmove::ChartSample p0 = wmove::SampleChart(plain, 0.0, 0);
+            const wmove::ChartSample pm = wmove::SampleChart(plain, 500.0, 0);
+            const wmove::ChartSample p1 = wmove::SampleChart(plain, 1000.0, 0);
+            const wmove::ChartSample q0 = wmove::SampleChart(eased, 0.0, 0);
+            const wmove::ChartSample qm = wmove::SampleChart(eased, 500.0, 0);
+            const wmove::ChartSample q1 = wmove::SampleChart(eased, 1000.0, 0);
+            const bool sameEnds = std::fabs(p0.x - q0.x) < 2.0 && std::fabs(p1.x - q1.x) < 2.0;
+            const bool easedMid = (pm.x - qm.x) > 40.0;   // easein lags the plain midpoint
+            const bool ranged = eased.groups.size() == 1 &&
+                                std::fabs(eased.groups[0].startMs - 0.0) < 1.0 &&
+                                std::fabs(eased.groups[0].endMs - 1000.0) < 1.0;
+            if (!sameEnds || !easedMid || !ranged) {
+                printf("[FAIL] plugin track in a group: ends %d, mid %.1f vs %.1f, range %d "
+                       "(%ls / %ls)\n",
+                       sameEnds ? 1 : 0, pm.x, qm.x, ranged ? 1 : 0, plainErr.c_str(),
+                       easedErr.c_str());
+                ++failures;
+            } else {
+                printf("[OK] plugin track in a group: the group spans the curve and its easing "
+                       "moves it (%.0f vs %.0f at half time)\n", pm.x, qm.x);
+            }
+        } else {
+            printf("[FAIL] plugin track in a group: could not build the pair (%ls / %ls)\n",
+                   plainErr.c_str(), easedErr.c_str());
+            ++failures;
+        }
+        wmove::plugins::Deactivate();
+    }
+
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;
 }
