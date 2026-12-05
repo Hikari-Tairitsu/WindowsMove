@@ -5,7 +5,8 @@
 #                    value: (identity, ngon(sides: 7)))     # 可选的 type: align / field
 #
 # `parameter: object.shape` 是「整个形状」这一组参数，`value:` 的两端各写一个形状：
-#   identity        对象自己的形状（createObject 里 shape: N 那一份）
+#   identity        对象此刻的形状——这一句之前还有变形没走完，就接着它的终点；
+#                   没有在变形的段落时，才是 createObject 里 shape: N 那一份
 #   shape[5]        另一个 createShape 声明的形状
 #   ngon(sides: 7)  内联写一个；没写的参数跟对象自己的形状同类型时沿用它的值，
 #                   类型不同时用该类型的默认值
@@ -17,7 +18,8 @@
 #          孔洞能凭空出现，代价是角被磨圆。
 # 省略时自动选：能对齐就用 align，子路径数不同才退到 field。
 #
-# 形状在 rest 状态下就是对象自己的形状；两端写同一个形状会直接报错。
+# 形状在 rest 状态下就是对象自己的形状；两端写同一个形状会直接报错
+# （注意链式写法：identity 已经接到前一段终点，回程要显式写 shape[N]）。
 
 Target:WindowsMove
 Units:ms
@@ -62,19 +64,20 @@ createObject(index: 3, shape: 2,
           fill: (type: color, color: 3), space: view, window: 0)
 
 # 星变七边形：内联写另一端，省略 type，自动 align。
+# 回程要写回原形状本身（shape[0]）：这时 identity 已经是七边形了。
 animateParameter(0, 1600, object: obj(1), parameter: object.shape,
                  value: (identity, ngon(sides: 7)))
 animateParameter(1600, 3600, object: obj(1), parameter: object.shape,
-                 value: (ngon(sides: 7), identity))
+                 value: (ngon(sides: 7), shape[0]))
 
 # 十字变箭头：两端都内联，写明 type: align。
 animateParameter(0, 1600, object: obj(2), parameter: object.shape,
                  value: (identity, arrow(shaft: 0.40, head: 0.34)), type: align)
 animateParameter(1600, 3600, object: obj(2), parameter: object.shape,
-                 value: (arrow(shaft: 0.40, head: 0.34), identity))
+                 value: (arrow(shaft: 0.40, head: 0.34), shape[1]))
 
 # 方块环变六边形：子路径 2 对 1，自动用 field，中间的孔会被填掉。
 animateParameter(0, 1600, object: obj(3), parameter: object.shape,
                  value: (identity, ngon(sides: 6)))
 animateParameter(1600, 3600, object: obj(3), parameter: object.shape,
-                 value: (ngon(sides: 6), identity))
+                 value: (ngon(sides: 6), shape[2]))

@@ -105,7 +105,7 @@ animateParameter(0, 3000, object: obj(2), parameter: object.shape.sides, value: 
 
 ## 形状之间变形
 
-整个形状是一组参数：`parameter: object.shape`，`value:` 的两端各写一个形状，`identity` 是对象自己的形状。
+整个形状是一组参数：`parameter: object.shape`，`value:` 的两端各写一个形状，`identity` 是「执行到这一句那一刻对象的形状」。
 
 ```
 createShape(index: 0, type: star, points: 5, inner: 0.42)
@@ -115,6 +115,7 @@ animateParameter(0, 1200, object: obj(1), parameter: object.shape,
 ```
 
 * 两端可以写 `identity`、`shape[N]`，或者内联一个 `ngon(sides: 7)`；只写一两端也行。
+* `identity` 会接住紧邻的前一段的终点，所以写成 `(identity, …)` 的两段天然串起来；没有前一段时才是 `createObject` 里那份额。回程要写 `shape[0]`，因为这时候 `identity` 已经是新形状了。
 * 两端就是谱面写的轮廓本身，不是近似，所以静止态与动画首尾都精确。
 * `type: align`（默认优先）建立对应后逐点插值：尖角保持尖，对 blend 线性，体积最小；
   两边子路径数不同时自动退到 `type: field`：混距离场再抽等值线，洞可以张开或消失，代价是尖角变圆、轨道大一个量级。

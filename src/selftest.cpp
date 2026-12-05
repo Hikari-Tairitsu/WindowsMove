@@ -2826,14 +2826,20 @@ int RunSelfTest() {
                 L"fill: (type: color, color: 0), shape: (type: rect))\n"
                 L"animateParameter(0, 400, object: obj(2), parameter: object.shape, "
                 L"value: (identity, ngon(sides: 6)))\n";
-            const size_t negativeCount = 7;
+            const std::wstring overlap = head +
+                L"animateParameter(0, 500, object: obj(0), parameter: object.shape, "
+                L"value: (identity, ngon(sides: 6)))\n"
+                L"animateParameter(250, 800, object: obj(0), parameter: object.shape, "
+                L"value: (identity, star(points: 6)))\n";
+            const size_t negativeCount = 8;
             const bool negatives = rejects(sameEnds, L"a morph onto itself") &&
                                    rejects(missingShape, L"a state that was never declared") &&
                                    rejects(sharedShape, L"two objects morphing one shape") &&
                                    rejects(typeOnPlain, L"type: on a plain parameter") &&
                                    rejects(identityOnScale, L"identity on a scalar") &&
                                    rejects(morphType, L"createShape(type: morph)") &&
-                                   rejects(plainShape, L"object.shape on an inline shape");
+                                   rejects(plainShape, L"object.shape on an inline shape") &&
+                                   rejects(overlap, L"identity while the previous morph is running");
 
             if (!endpoints) {
                 printf("[FAIL] shape blend: blend 0 / 1 did not land on the written states\n");
@@ -2858,6 +2864,92 @@ int RunSelfTest() {
                        count, starShape != nullptr ? starShape->track.size() : 0,
                        ringShape != nullptr ? ringShape->track.size() : 0, fieldCounts,
                        worstAlign, worstField, negativeCount);
+            }
+        }
+    }
+
+    // `identity` is the state the object has at the instant the statement starts,
+    // not the value createObject declared: a second morph chained from identity
+    // must pick up where the first one stopped, and a statement after a gap must
+    // read the declaration again.
+    {
+        const wchar_t* chain =
+            L"Units:ms\nDuration:3000\nCoordUnits:percent\n"
+            L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
+            L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"
+            L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
+            L"createObject(index: 0, size: (width: 0.3, height: 0.3), "
+            L"position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), shape: 0)\n"
+            L"animateParameter(0, 500, object: obj(0), parameter: object.shape, "
+            L"value: (identity, ngon(sides: 7)))\n"
+            L"animateParameter(500, 1000, object: obj(0), parameter: object.shape, "
+            L"value: (identity, arrow(shaft: 0.40, head: 0.34)))\n"
+            L"animateParameter(0, 500, object: obj(0), parameter: y, value: (0.1, 0.5))\n"
+            L"animateParameter(500, 1000, object: obj(0), parameter: y, value: (identity, 0.2))\n"
+            L"animateParameter(2000, 2400, object: obj(0), parameter: y, value: (identity, 0.3))\n";
+        wmove::Chart c;
+        std::wstring err;
+        if (!wmove::ParseChartText(chain, c, err)) {
+            printf("[FAIL] identity chain: ");
+            WriteStdout(err);
+            printf("\n");
+            ++failures;
+        } else {
+            int states[4] = {-1, -1, -1, -1};
+            int morphs = 0;
+            std::vector<const wmove::ObjectParamSegment*> ys;
+            for (const wmove::Clock& clock : c.clocks) {
+                for (const wmove::ObjectParamSegment& p : clock.objParams) {
+                    if (p.object != 0) {
+                        continue;
+                    }
+                    if (p.prop == wmove::ObjectParamProp::ShapeGroup && morphs < 2) {
+                        states[morphs * 2] = p.stateA;
+                        states[morphs * 2 + 1] = p.stateB;
+                        ++morphs;
+                    } else if (p.prop == wmove::ObjectParamProp::Y) {
+                        ys.push_back(&p);
+                    }
+                }
+            }
+            const auto same = [&c](int a, int b) {
+                if (a < 0 || b < 0 || static_cast<size_t>(a) >= c.shapeStates.size() ||
+                    static_cast<size_t>(b) >= c.shapeStates.size()) {
+                    return false;
+                }
+                const auto& pa = c.shapeStates[static_cast<size_t>(a)].path;
+                const auto& pb = c.shapeStates[static_cast<size_t>(b)].path;
+                if (pa.size() != pb.size() || pa.empty()) {
+                    return false;
+                }
+                for (size_t i = 0; i < pa.size(); ++i) {
+                    if (pa[i].cmd != pb[i].cmd) {
+                        return false;
+                    }
+                    for (int k = 0; k < 3; ++k) {
+                        if (std::fabs(pa[i].p[k].x - pb[i].p[k].x) > 1e-9 ||
+                            std::fabs(pa[i].p[k].y - pb[i].p[k].y) > 1e-9) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            const bool shapeChained = morphs == 2 && same(states[1], states[2]) &&
+                                      !same(states[0], states[2]);
+            const bool scalarChained = ys.size() == 3 &&
+                                       std::fabs(ys[1]->from - 0.5) < 1e-12 &&
+                                       std::fabs(ys[1]->to - 0.2) < 1e-12 &&
+                                       std::fabs(ys[2]->from - 0.1) < 1e-12;
+            if (!shapeChained || !scalarChained) {
+                printf("[FAIL] identity chain: the second statement did not start from the first "
+                       "one's end (shape %d, scalars %zu, %.4f / %.4f)\n",
+                       shapeChained ? 1 : 0, ys.size(),
+                       ys.size() > 1 ? ys[1]->from : -1.0, ys.size() > 2 ? ys[2]->from : -1.0);
+                ++failures;
+            } else {
+                printf("[OK] identity chain: second morph starts on the first one's end, "
+                       "a later statement reads the declaration again\n");
             }
         }
     }

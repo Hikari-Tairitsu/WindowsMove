@@ -3358,7 +3358,151 @@ bool ParseShapeStateSpec(const std::wstring& text, ShapeStateSpec& spec, std::ws
 
 // Turns one end of the pair into a concrete outline. Both ends are stored as
 // baked paths, so the compiled side never has to know about generators.
-bool ResolveShapeState(const Chart& chart, const ChartShape& base, const std::wstring& text,
+// `identity` in a value pair means the value the object has at the instant the
+// statement starts -- not what createObject declared. If an earlier statement is
+// still running at that instant, that is what it reads; with a gap in between,
+// the object has fallen back to its declaration, and that is what identity gives.
+// Statements are parsed top-down, so "earlier" is simply what is already in the
+// clock.
+bool IdentityScalarAt(const Clock& clock, int objectIndex, const ChartObject& obj,
+                      ObjectParamProp prop, double atMs, double& value, bool& percent,
+                      size_t line, std::wstring& error, int depth,
+                      const ObjectParamSegment* skip = nullptr) {
+    if (depth > 8) {
+        error = AtLine(line, L"identity 套得太深：前一段自己也用 identity 收的尾");
+        return false;
+    }
+    const ObjectParamSegment* prev = nullptr;
+    for (const ObjectParamSegment& p : clock.objParams) {
+        if (&p == skip || p.object != objectIndex || p.prop != prop) {
+            continue;
+        }
+        if (p.startMs <= atMs && atMs <= p.endMs) {
+            prev = &p;   // a later statement wins, as it does at playback
+        }
+    }
+    if (prev == nullptr) {
+        switch (prop) {
+        case ObjectParamProp::X:
+            value = obj.x;
+            percent = obj.xPercent;
+            return true;
+        case ObjectParamProp::Y:
+            value = obj.y;
+            percent = obj.yPercent;
+            return true;
+        case ObjectParamProp::Width:
+            value = obj.width;
+            percent = obj.wPercent;
+            return true;
+        case ObjectParamProp::Height:
+            value = obj.height;
+            percent = obj.hPercent;
+            return true;
+        default:
+            error = AtLine(line, L"identity 只能用在位置 / 尺寸上");
+            return false;
+        }
+    }
+    const double span = prev->endMs - prev->startMs;
+    double u = (span > 0.0) ? (atMs - prev->startMs) / span : 1.0;
+    u = std::clamp(u, 0.0, 1.0);
+    double from = prev->from;
+    double to = prev->to;
+    bool fromPercent = prev->percent;
+    bool toPercent = prev->percent;
+    if (prev->fromIdentity &&
+        !IdentityScalarAt(clock, objectIndex, obj, prop, prev->startMs, from, fromPercent,
+                          line, error, depth + 1, prev)) {
+        return false;
+    }
+    if (prev->toIdentity &&
+        !IdentityScalarAt(clock, objectIndex, obj, prop, prev->endMs, to, toPercent, line,
+                          error, depth + 1, prev)) {
+        return false;
+    }
+    if (fromPercent != toPercent) {
+        error = AtLine(line, L"identity 前面那一段的两端单位不一致，identity 取不到一个数");
+        return false;
+    }
+    value = from + (to - from) * u;
+    percent = fromPercent;
+    return true;
+}
+
+// Same idea for the shape group: the outline the object draws where this
+// statement starts. A preceding `object.shape` span must already have finished by
+// then (halfway through a morph there is no shape to hand over), and a moving
+// generator parameter is read at that instant.
+bool IdentityShapeAt(const Chart& chart, const Clock& clock, int objectIndex,
+                     const ChartShape& base, double atMs, ChartShape& out, size_t line,
+                     std::wstring& error, int depth,
+                     const ObjectParamSegment* skip = nullptr) {
+    if (depth > 8) {
+        error = AtLine(line, L"identity 套得太深：前一段自己也用 identity 收的尾");
+        return false;
+    }
+    const ObjectParamSegment* prev = nullptr;
+    for (const ObjectParamSegment& p : clock.objParams) {
+        if (&p == skip || p.object != objectIndex) {
+            continue;
+        }
+        if (p.prop != ObjectParamProp::ShapeGroup && p.prop != ObjectParamProp::ShapeGen) {
+            continue;
+        }
+        if (p.startMs <= atMs && atMs <= p.endMs) {
+            prev = &p;
+        }
+    }
+    if (prev == nullptr) {
+        out = base;
+        return true;
+    }
+    const double span = prev->endMs - prev->startMs;
+    double u = (span > 0.0) ? (atMs - prev->startMs) / span : 1.0;
+    u = std::clamp(u, 0.0, 1.0);
+    if (prev->prop == ObjectParamProp::ShapeGroup) {
+        if (u < 0.999) {
+            error = AtLine(line, L"identity 要的是这一句之前的形状，可前一段变形到这时还没走完；"
+                                 L"把前一段的结束时间对齐到这一段的起点");
+            return false;
+        }
+        if (prev->stateB < 0 ||
+            static_cast<size_t>(prev->stateB) >= chart.shapeStates.size()) {
+            error = AtLine(line, L"identity 取不到前一段停下的那个形状");
+            return false;
+        }
+        out = chart.shapeStates[static_cast<size_t>(prev->stateB)];
+        return true;
+    }
+    // A generator parameter was moving: the shape at that instant is the base
+    // shape with the parameter read there.
+    ChartShape copy = base;
+    const double value = prev->from + (prev->to - prev->from) * u;
+    bool written = false;
+    for (auto& entry : copy.genParams) {
+        if (entry.first == prev->genParam) {
+            entry.second = GeneratorParamText(entry.second, value);
+            written = true;
+            break;
+        }
+    }
+    if (!written) {
+        copy.genParams.push_back({prev->genParam, GeneratorParamText(L"", value)});
+    }
+    std::vector<platform::PathOp> baked;
+    std::wstring why;
+    if (!ShapeOutlineAt(copy, {}, baked, why)) {
+        error = AtLine(line, L"identity 取形状参数 “" + prev->genParam + L"” 时出错：" + why);
+        return false;
+    }
+    copy.path = baked;
+    out = copy;
+    return true;
+}
+
+bool ResolveShapeState(const Chart& chart, const Clock& clock, int objectIndex,
+                       const ChartShape& base, double atMs, const std::wstring& text,
                        ChartShape& out, size_t line, std::wstring& error) {
     ShapeStateSpec spec;
     std::wstring why;
@@ -3367,7 +3511,9 @@ bool ResolveShapeState(const Chart& chart, const ChartShape& base, const std::ws
         return false;
     }
     if (spec.identity) {
-        out = base;
+        if (!IdentityShapeAt(chart, clock, objectIndex, base, atMs, out, line, error, 0)) {
+            return false;
+        }
     } else if (spec.byIndex) {
         const ChartShape* other = chart.FindShape(spec.index);
         if (other == nullptr) {
@@ -5631,8 +5777,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     ChartShape shapeA;
                     ChartShape shapeB;
-                    if (!ResolveShapeState(chart, *base, ends[0], shapeA, call.line, error) ||
-                        !ResolveShapeState(chart, *base, ends[1], shapeB, call.line, error)) {
+                    if (!ResolveShapeState(chart, *clock, objectShape, *base, startMs, ends[0], shapeA,
+                                           call.line, error) ||
+                        !ResolveShapeState(chart, *clock, objectShape, *base, startMs, ends[1],
+                                           shapeB, call.line, error)) {
                         return false;
                     }
                     const bool sameOutline = shapeA.path.size() == shapeB.path.size() && [&] {
@@ -6139,24 +6287,36 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                                 : (slot == 1) ? shape->yPercent
                                                 : (slot == 2) ? shape->wPercent
                                                               : shape->hPercent;
-                    // What `identity` resolves to: the object's own declaration.
-                    const double ownerValue = (slot == 0) ? shape->x
-                                             : (slot == 1) ? shape->y
-                                             : (slot == 2) ? shape->width
-                                                           : shape->height;
+                    const ObjectParamProp slotProp =
+                        (slot == 0) ? ObjectParamProp::X
+                      : (slot == 1) ? ObjectParamProp::Y
+                      : (slot == 2) ? ObjectParamProp::Width
+                                    : ObjectParamProp::Height;
+                    // `identity` is the value this object has where the statement
+                    // starts: whatever earlier statement is still running then, or
+                    // its declaration when none is.
+                    double identityValue = 0.0;
+                    bool identityPercent = chartPercent;
+                    if (fromIdentity || toIdentity) {
+                        if (!IdentityScalarAt(*clock, objectShape, *shape, slotProp, startMs,
+                                              identityValue, identityPercent, call.line, error,
+                                              0)) {
+                            return false;
+                        }
+                    }
                     double from = 0.0;
                     double to = 0.0;
                     bool percent = chartPercent;
                     if (shape->freeSpace) {
                         if (fromIdentity) {
-                            from = ownerValue;
+                            from = identityValue;
                         } else if (!CoordLiteral(fromLit, xAxis, from)) {
                             error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
                                                           L"（可用 px / pt）");
                             return false;
                         }
                         if (toIdentity) {
-                            to = ownerValue;
+                            to = identityValue;
                         } else if (!CoordLiteral(toLit, xAxis, to)) {
                             error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
                                                           L"（可用 px / pt）");
@@ -6167,16 +6327,16 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         bool fromPercent = defaultPercent;
                         bool toPercent = defaultPercent;
                         if (fromIdentity) {
-                            from = ownerValue;
-                            fromPercent = defaultPercent;
+                            from = identityValue;
+                            fromPercent = identityPercent;
                         } else if (!ViewLiteral(fromLit, defaultPercent, from, fromPercent)) {
                             error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
                                                           L"（可用 px / pt）");
                             return false;
                         }
                         if (toIdentity) {
-                            to = ownerValue;
-                            toPercent = defaultPercent;
+                            to = identityValue;
+                            toPercent = identityPercent;
                         } else if (!ViewLiteral(toLit, defaultPercent, to, toPercent)) {
                             error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
                                                           L"（可用 px / pt）");
@@ -6219,6 +6379,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.from = from;
                     seg.to = to;
                     seg.percent = percent;
+                    seg.fromIdentity = fromIdentity;
+                    seg.toIdentity = toIdentity;
                     if (call.hasTransform) {
                         seg.hasTransform = true;
                         seg.fromCoord = call.fromCoord;

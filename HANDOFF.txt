@@ -2695,10 +2695,43 @@ Correspond：两端先按 RayStart 旋到同一弧长起点，记下周长与角
 - diag-frames2.wmc（三行 × 八列，每列一条独立 createShape，用不同段落长度
   让 1000 ms 时 u = 0.125…1）：截图 v14b-0.png 三行都对；--diff 0.0007。
 
+【identity = 运行到此刻的值（2026-12-05，用户拍板第 ⑤ 条）】
+
+口径：`identity` 取的是「执行到这条 animateParameter 那一刻」对象的值，不是
+createObject 里写的声明值。实现全在解析期，播放期一点没动（用户明确否掉
+「挪到播放期求值」）：
+
+- chart.h：ObjectParamSegment 加 fromIdentity / toIdentity（只作留痕与调试，
+  值已在解析期落成数字 / 轮廓）。
+- chart.cpp：IdentityScalarAt(clock, object, prop, atMs, ...) 往回扫同一个
+  clock 里仍在运行的段（startMs <= atMs <= endMs，inclusive-end 正好取到前一段
+  的终点），没有就回落到声明值；前一段自己也用 identity 时递归（skip 指针防
+  自匹配，深度上限 8）；两端单位不一致报错。
+- IdentityShapeAt：前一段是 ShapeGroup 时要求 u >= 0.999，否则报「前一段变形
+  到这时还没走完」；前一段是 ShapeGen 时把参数在该时刻的值写回 genParams 再
+  烘焙轮廓。
+- ResolveShapeState 签名加 clock / objectIndex / atMs，两处调用点都传段起点；
+  位置 / 尺寸组的 identity 也走 IdentityScalarAt。
+
+连带改动：
+- charts\demo\shape-blend.wmc 的回程从 (ngon, identity) 改成 (ngon, shape[0])：
+  新口径下 1.6 s 那一刻 identity 已经是七边形，会撞「两端是同一个形状」。
+- SYNTAX.md 5.4.4 与 charts\README.md 按新口径重写：回程要显式写 shape[N]，
+  identity 要求前一段已经走完。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure，新增 identity chain 一条：链式第二段从前一段终点起步
+  （轮廓逐点比对 1e-9）、隔一段空档后 identity 回落声明值（y 段 from = 0.1）、
+  标量链式 from = 0.5；负例增到 8 条（新增「前一段还没走完就用 identity」）。
+- 全量谱面 --check / --diff 全过：shape-blend outline 0.0006 @3236 ms、
+  shape-morph 0.0002、其余 0.0000（lib\core.wmc check=1 是库文件，预期）。
+- 截图：1650 ms 三格已经是第一段的终点（七边形 / 箭头 / 六边形），证明回程
+  确实从终点起步；700 ms 三格都在变形中。
+
 【仍待办】
-- 位置 / 尺寸组的 identity 只在「两端单位一致」时成立，混单位没有做换算。
-- identity 取的是 createObject 里的声明值，不是「运行到此刻的求值状态」；
-  用户没确认过这个口径，若要后者得改成在段起点采样。
+- 位置 / 尺寸组的 identity 现在也按「运行到此刻」取值，但两端单位仍要求一致，
+  混单位没有做换算。
 - cross→arrow 底部那条腿、field 的孔在 u≈0.3 闭合，都是已知取舍。
 - stress.wmc / bad-*.wmc / diag-frames.wmc（E:\DoubaoScratch\tmp）还是
   v13 语法，跑起来会报 createShape 不再有 type: morph；要复用得重写。

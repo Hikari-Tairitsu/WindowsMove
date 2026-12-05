@@ -582,7 +582,7 @@ animateParameter(0, 1200, object: obj(1), parameter: object.shape.inner, value: 
 
 ### 5.4.4 整个形状当作一个参数：`object.shape`（v14）
 
-`parameter: object.shape` 是「整个形状」这一组参数，`value:` 的两端各写一个形状，中间就是两者之间的变形。`identity` 表示**对象自己的形状**，也就是 `createObject` 里 `shape: N` 那一份。
+`parameter: object.shape` 是「整个形状」这一组参数，`value:` 的两端各写一个形状，中间就是两者之间的变形。`identity` 表示**执行到这一句那一刻对象的形状**：这一句之前有变形、且正好走到它的起点，就接住那一段的终点；之前没有变形在跑，才回落到 `createObject` 里 `shape: N` 那一份。
 
 ```
 createShape(index: 0, type: star, points: 5, inner: 0.42)
@@ -593,22 +593,24 @@ createObject(index: 1, shape: 0, size: (width: 0.24, height: 0.683),
 animateParameter(0, 1600, object: obj(1), parameter: object.shape,
                  value: (identity, ngon(sides: 7)))
 animateParameter(1600, 3600, object: obj(1), parameter: object.shape,
-                 value: (ngon(sides: 7), identity))
+                 value: (ngon(sides: 7), shape[0]))
 ```
 
 两端状态的三种写法：
 
 | 写法 | 含义 |
 | --- | --- |
-| `identity` | 对象自己的形状（也可写 `self` / `current` / `原样`） |
+| `identity` | 此刻对象的形状（也可写 `self` / `current` / `原样`）：接住紧邻的前一段的终点，没有前一段就是 `createObject` 里那份 |
 | `shape[5]` | 另一个 `createShape` 声明的形状，必须已经声明过 |
 | `ngon(sides: 7)` | 内联写一个；没写的参数在类型与对象自己的形状相同时沿用它的值，类型不同时用该类型的默认值 |
 
 * 两端都必须是能落成路径轮廓的形状（`path` / `points` / 生成函数）。基本形状 `rect` / `round` 不是轮廓，写不出来——`identity` 也就要求对象本身借的是一份 `createShape`。
 * 两端一样没有意义，直接报错；`identity` 只用一次也可以，例如 `(identity, cross)` 或 `(cross, shape[1])`，不必两头都写全。
+* **回程要写显式的形状**：上一段刚把对象变成七边形，这一刻的 `identity` 就是七边形，再写 `(ngon(sides: 7), identity)` 会撞上「两端是同一个形状」。想变回原样就写 `shape[0]`。
+* `identity` 要求前一段已经走完：前一段结束时间晚于这一段的起点时，报「前一段变形到这时还没走完」，把两段的接缝对齐即可。
 * **一个形状只能被一个对象变形**：形状轨道按形状存，共用一份 `createShape` 的两个对象各变各的会撞车，编译器会让你给其中一个另开一份。
-* 区间语义与 5.4.3 一致：只在区间内有效，区间结束回到 `identity`；要停在新形状上，就让后一段从前一段的终点接下去。
-* `identity` 也能用在位置与尺寸上：`animateParameter(0, 600, object: obj(1), parameter: object.y, value: (identity, 0.7))`。它解析成对象在 `createObject` 里写的那个值，所以两端单位（percent / px）要一致。
+* 区间语义与 5.4.3 一致：只在区间内有效，区间结束回到 `createObject` 的形状；要停在新形状上，就让后一段用 `identity` 接下去。
+* `identity` 也能用在位置与尺寸上：`animateParameter(0, 600, object: obj(1), parameter: object.y, value: (identity, 0.7))`。它同样取执行到这一刻的值（前一段还在跑就是它的终点值，没有前一段才是声明值），两端单位（percent / px）要一致。
 
 **变换方式**用 `type:` 写在 `animateParameter` 上，可以省略：
 

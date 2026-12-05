@@ -226,6 +226,12 @@ struct ObjectParamSegment {
     CoordSystem      toCoord{};
     double           from = 0.0;
     double           to = 0.0;
+    // `identity` stood in for one end of the pair: the value the object had at
+    // the instant the statement starts. The parser resolves it against whatever
+    // earlier statement was still running then, so these two flags only record
+    // that it happened (the resolved numbers are already in from / to).
+    bool             fromIdentity = false;
+    bool             toIdentity = false;
     // Unit of this one property's values: true = fraction of the object's
     // reference box, false = pixels. A segment animates exactly one property,
     // so one flag is enough even when the object itself mixes units.
