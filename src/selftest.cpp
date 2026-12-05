@@ -3010,7 +3010,7 @@ int RunSelfTest() {
         // The comma split works: the second name is reached and then refused for
         // not being installed, which is a different error and a later one.
         const bool splitList =
-            refused(L"#plugin star-pack(1.0), ghost\nUnits:ms\n", L"ghost");
+            refused(L"#plugin star-pack(1.1), ghost\nUnits:ms\n", L"ghost");
         if (!manifest || !quoted || !unknownDirective || !lateDirective || !duplicate ||
             !bareDirective || !splitList) {
             printf("[FAIL] directives: manifest %d, quoted # %d, unknown %d, late %d, dup %d, "
@@ -3120,7 +3120,7 @@ int RunSelfTest() {
         const bool healthy = wmove::plugins::BuiltinProblem().empty();
 
         const std::wstring source =
-            L"#plugin star-pack(1.0)\n"
+            L"#plugin star-pack(1.1)\n"
             L"Units:ms\n"
             L"Duration:1000\n"
             L"CoordUnits:percent\n"
@@ -3152,7 +3152,7 @@ int RunSelfTest() {
         const bool refusesUnknown =
             refused(L"#plugin ghost\n" + undeclared, L"没有安装");
         const bool refusesVersion =
-            refused(L"#plugin star-pack(1.1)\n" + undeclared, L"要的是 1.1");
+            refused(L"#plugin star-pack(1.2)\n" + undeclared, L"要的是 1.2");
 
         // The contract itself: a render entry without a bake is not accepted,
         // because the compiled file could not carry what it draws.
@@ -3174,6 +3174,53 @@ int RunSelfTest() {
         } else {
             printf("[OK] plugins: #plugin star-pack bakes shape.pentagram, undeclared name "
                    "says who provides it, unknown/old/no-bake refused\n");
+        }
+
+        // A plugin may put its own bytes in the .wmb, but the file is only playable
+        // if the plugin can read them back. That bargain is what this checks: the
+        // payload survives the round trip, and a payload nobody can vouch for is
+        // refused instead of being skipped.
+        if (built) {
+            wmove::CompiledChart compiled = wmove::CompileChart(chart);
+            std::wstring reason;
+            const std::wstring path =
+                wmove::platform::TempDirectory() + L"wmove-plugin-chunk-selftest.wmb";
+            wmove::CompiledChart back;
+            bool kept = wmove::SaveCompiled(compiled, path, reason);
+            if (kept) {
+                kept = wmove::LoadCompiled(path, back, reason);
+            }
+            wmove::platform::RemoveFile(path);
+            const bool carried = kept && back.plugins.size() == 1 &&
+                                 back.plugins[0].chunks.size() == 1 &&
+                                 back.plugins[0].chunks[0].bytes.size() == sizeof(double) * 2;
+            const bool accepted = carried && wmove::plugins::Accept(back.plugins, reason);
+
+            wmove::CompiledChart broken = back;
+            bool refusedBadBytes = false;
+            bool refusedMissing = false;
+            if (carried) {
+                broken.plugins[0].chunks[0].bytes.resize(3);
+                std::wstring whyBad;
+                refusedBadBytes = !wmove::plugins::Accept(broken.plugins, whyBad) &&
+                                  whyBad.find(L"长度") != std::wstring::npos;
+
+                std::vector<wmove::CompiledPlugin> ghost(1);
+                ghost[0].name = L"ghost";
+                std::wstring whyGhost;
+                refusedMissing = !wmove::plugins::Accept(ghost, whyGhost) &&
+                                 whyGhost.find(L"没有安装") != std::wstring::npos;
+            }
+            if (!carried || !accepted || !refusedBadBytes || !refusedMissing) {
+                printf("[FAIL] plugin chunks: carried %d, accepted %d, bad bytes %d, "
+                       "missing %d (%ls)\n",
+                       carried ? 1 : 0, accepted ? 1 : 0, refusedBadBytes ? 1 : 0,
+                       refusedMissing ? 1 : 0, reason.c_str());
+                ++failures;
+            } else {
+                printf("[OK] plugin chunks: .wmb carries the plugin's bytes, read back on "
+                       "load, malformed payload or absent plugin refused\n");
+            }
         }
         wmove::plugins::Deactivate();
     }

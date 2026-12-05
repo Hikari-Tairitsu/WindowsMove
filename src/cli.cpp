@@ -9,6 +9,7 @@
 
 #include "compiled.h"
 #include "framesource.h"
+#include "plugins.h"
 #include "platform/file.h"
 #include "platform/system.h"
 #include "platform/window.h"
@@ -168,6 +169,14 @@ int RunCheckCompiled(const std::wstring& file) {
     wmove::CompiledChart c;
     std::wstring error;
     if (!wmove::LoadCompiled(file, c, error)) {
+        printf("[FAIL] ");
+        WriteStdout(error);
+        printf("\n");
+        return 1;
+    }
+    // Playback would refuse this file, so --check must too: a manifest that no
+    // installed plugin can satisfy is a failure, not a footnote.
+    if (!wmove::plugins::Accept(c.plugins, error)) {
         printf("[FAIL] ");
         WriteStdout(error);
         printf("\n");

@@ -20,6 +20,7 @@
 #include "chart.h"
 #include "platform/window.h"
 #include "player.h"
+#include "plugins.h"
 #include "compiled.h"
 
 #pragma comment(lib, "comctl32.lib")
@@ -459,6 +460,13 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
         wmove::CompiledChart compiled;
         if (!wmove::LoadCompiled(path, compiled, error)) {
             SetStatus(L"编译文件读取失败：" + error);
+            return false;
+        }
+        // A compiled file names the plugins it was built with; every one of them
+        // has to be here and has to accept its own bytes, or the file is not
+        // played with a hole in it.
+        if (!wmove::plugins::Accept(compiled.plugins, error)) {
+            SetStatus(L"这个 .wmb 需要的插件不齐：" + error);
             return false;
         }
         g_compiled = compiled;

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "plugin.h"
+#include "compiled.h"
 #include "platform/canvas.h"
 #include "wmove_plugin.h"
 
@@ -44,6 +45,9 @@ struct Plugin {
     int           abi = 0;
     std::wstring  origin;        // "built in" or the DLL path
     std::vector<Entry> entries;
+    // Playback side of the plugin's own bytes; null means "never emits chunks".
+    int (*read_chunk)(const wchar_t* name, const void* data, size_t size, WmError* error) =
+        nullptr;
 };
 
 // Registers a plugin described by the C contract. Used for built-ins today and
@@ -91,6 +95,17 @@ std::vector<std::wstring> ActiveShapeNames();
 bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstring,
                 std::wstring>>& params, std::vector<platform::PathOp>& out,
                 std::wstring& why);
+
+// The chunks plugins emitted while the chart was being baked. Opaque bytes the
+// kernel only files under the owning plugin.
+const std::vector<PluginChunk>& Chunks();
+void ClearChunks();
+
+// Playback side: loads the manifest of a compiled file and hands every chunk to
+// the plugin that wrote it. A missing plugin, a version that no longer matches,
+// or a plugin that refuses its own bytes is an error -- the file is not played
+// with a plugin's part silently missing.
+bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error);
 
 // Converts a plugin's C sink output into the kernel's path commands. Exposed for
 // tests; plugins never see this type.

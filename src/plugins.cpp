@@ -42,6 +42,18 @@ std::wstring Where(const PluginRequirement& need) {
     return where;
 }
 
+// Which active plugin owns `kind.name`; used to file the bytes it emits.
+std::wstring OwnerOf(Kind kind, std::wstring_view name) {
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == kind && SameName(entry.name, name)) {
+                return Table()[index].name;
+            }
+        }
+    }
+    return std::wstring();
+}
+
 } // namespace
 
 const wchar_t* KindName(Kind kind) {
@@ -124,6 +136,7 @@ bool AddBuiltin(const WmPluginInfo& info, std::wstring& error) {
         }
         plugin.entries.push_back(std::move(entry));
     }
+    plugin.read_chunk = info.read_chunk;
 
     Table().push_back(std::move(plugin));
     return true;
@@ -136,6 +149,7 @@ std::vector<Plugin> List() { return Table(); }
 bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error) {
     RegisterBuiltins();
     Active().clear();
+    ClearChunks();
     for (const PluginRequirement& need : needs) {
         const Plugin* plugin = nullptr;
         for (const Plugin& p : Table()) {
@@ -243,6 +257,7 @@ namespace {
 // keeps nothing else, so a plugin's output is pure data the moment it lands.
 struct SinkState {
     std::vector<platform::PathOp>* out = nullptr;
+    std::wstring plugin;                  // who to file emitted chunks under
 };
 
 void SinkMove(void* user, double x, double y) {
@@ -288,7 +303,72 @@ void SinkClose(void* user) {
 // the first style plugin will replace with a real channel.
 void SinkNumber(void*, const wchar_t*, double) {}
 
+std::vector<PluginChunk>& ChunkList() {
+    static std::vector<PluginChunk> chunks;
+    return chunks;
+}
+
+void SinkChunk(void* user, const wchar_t* name, const void* data, size_t size) {
+    if (name == nullptr || data == nullptr) {
+        return;
+    }
+    const SinkState* state = static_cast<const SinkState*>(user);
+    PluginChunk chunk;
+    chunk.plugin = state->plugin;
+    chunk.name = name;
+    const unsigned char* first = static_cast<const unsigned char*>(data);
+    chunk.bytes.assign(first, first + size);
+    ChunkList().push_back(std::move(chunk));
+}
+
 } // namespace
+
+const std::vector<PluginChunk>& Chunks() { return ChunkList(); }
+
+void ClearChunks() { ChunkList().clear(); }
+
+bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error) {
+    RegisterBuiltins();
+    for (const CompiledPlugin& file : manifest) {
+        Plugin* plugin = FindKnown(file.name);
+        if (plugin == nullptr) {
+            error = L"这份 .wmb 用了插件 “" + file.name + L"”，但程序里没有安装";
+            return false;
+        }
+        PluginVersion want;
+        if (!file.version.empty()) {
+            if (!ParsePluginVersion(file.version, want)) {
+                error = L"编译文件里插件 “" + file.name + L"” 的版本 “" + file.version +
+                        L"” 看不懂";
+                return false;
+            }
+            if (!PluginVersionSatisfied(want, plugin->version)) {
+                error = L"这份 .wmb 要插件 “" + file.name + L"” 的 " +
+                        DescribePluginVersion(want) + L"，装的是 " + plugin->versionText;
+                return false;
+            }
+        }
+        if (file.chunks.empty()) {
+            continue;
+        }
+        if (plugin->read_chunk == nullptr) {
+            error = L"这份 .wmb 带着插件 “" + file.name +
+                    L"” 的数据，但这个插件没有提供读取入口";
+            return false;
+        }
+        for (const PluginChunk& chunk : file.chunks) {
+            wchar_t message[512] = L"";
+            WmError raw{ message, static_cast<int>(std::size(message)) };
+            if (plugin->read_chunk(chunk.name.c_str(), chunk.bytes.data(), chunk.bytes.size(),
+                                   &raw) == 0) {
+                error = L"插件 “" + file.name + L"” 读不懂这份 .wmb 里的数据 “" + chunk.name +
+                        L"”" + (message[0] != L'\0' ? std::wstring(L"：") + message : L"");
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstring,
                 std::wstring>>& params, std::vector<platform::PathOp>& out,
@@ -325,6 +405,7 @@ bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstri
 
     SinkState state;
     state.out = &out;
+    state.plugin = OwnerOf(Kind::Shape, name);
     WmSink sink{};
     sink.user = &state;
     sink.move_to = &SinkMove;
@@ -333,6 +414,7 @@ bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstri
     sink.cubic_to = &SinkCubic;
     sink.close_path = &SinkClose;
     sink.emit_number = &SinkNumber;
+    sink.emit_chunk = &SinkChunk;
 
     wchar_t message[512] = L"";
     WmError error{ message, static_cast<int>(std::size(message)) };

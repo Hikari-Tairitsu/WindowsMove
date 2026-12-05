@@ -2949,3 +2949,51 @@ ShapeMorph：chart.h 里 struct ShapeMorph 与 ChartShape::morph 已无写入者
   再决定去哪）。
 - render.* 的准入规则（仅程序档 + 必须 bake）已在宿主里实现，但还没有任何
   render 扩展点被真正调用。
+
+================================================================
+2026-12-05  插件可扩展 .wmb，但必须自带播放端
+================================================================
+
+用户澄清的原则（原话）："我指的是插件可以有自己对 wmb 的改动，但这样必须在
+播放端也写兼容"。
+
+于是契约从"插件降维成内核词汇"扩展成两条腿走路：
+- 插件可以把语义烘成内核认识的路径命令（上一版），也可以往 .wmb 里塞自己
+  的一段字节；
+- 但塞了字节就等于签了合同：必须提供播放端的读回入口，而且读不懂就得让
+  文件开不了，不许带着空洞播放。
+
+落地：
+- include\wmove_plugin.h → ABI 2：
+  * WmSink 新增 emit_chunk(user, name, data, size)，内核只负责原样保存；
+  * WmPluginInfo 新增 read_chunk(name, data, size, error)，加载时按块回调；
+  * 头注释第 4 条写明这条交易。
+- plugin.h 新增 PluginChunk{plugin, name, bytes}；Chart 加 pluginChunks。
+- .wmb v13 → v14：每个插件记录后面追加 chunk 数 + (名字, 长度, 字节)；
+  v13 文件按无 chunk 读回，向前兼容。
+- plugins.cpp：
+  * SinkState 记住当前插件名（OwnerOf），emit_chunk 归到那个插件名下；
+  * Chunks() / ClearChunks()，Activate 时清空，避免上一次解析的字节串进来；
+  * Accept(manifest, error)：逐个插件核对是否安装、版号是否满足，再把每块
+    字节交给 read_chunk；缺插件 / 没有读入口 / 读不懂，一律返回 false 并说
+    清楚是哪一块。
+- chart.cpp：解析成功后把 host 里攒的 chunk 拷进 chart.pluginChunks
+  （ParseChartSource 与 LoadChartFile 两处）。
+- CLI --check(.wmb) 与 ui_win32 打开 .wmb 都先跑 Accept，失败就拒绝。
+- star-pack 升到 1.1：pentagram 烘焙时顺手 emit_chunk("pentagram", 两个
+  double)，read_chunk 校验名字、长度（8*2）、取值域（spikes 3..64、
+  inner 0..1）。
+
+验证（2026-12-05）：
+- build 干净；--selftest 0 failure，新增
+  [OK] plugin chunks: .wmb carries the plugin's bytes, read back on load,
+       malformed payload or absent plugin refused
+  覆盖：往返后 chunk 数与长度正确、Accept 通过、把字节截成 3 字节后 Accept
+  失败且提示"长度"、清单里写不存在的 ghost 失败且提示"没有安装"。
+- charts\demo\plugin-star.wmc --compile → .wmb v14，--check 该 .wmb 打印
+  「plugins : 1 declared star-pack(1.0+)」且 Accept 通过。
+- 七个谱面 --check / --diff 全 0。
+
+踩坑：selftest 里 #plugin star-pack(1.0) 是精确匹配，插件升到 1.1 后就失败了，
+表现为 built 0 / split 0；改成 (1.1) 与 (1.2) 后恢复。这正好说明"精确"这一
+档是真的精确。

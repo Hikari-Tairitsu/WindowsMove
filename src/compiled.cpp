@@ -343,7 +343,7 @@ void SimplifyTrack(std::vector<ShapeKey>& track, double tol) {
 }
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 13;
+constexpr uint32_t kVersion = 14;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -482,6 +482,16 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         cp.name = p.name;
         cp.version = p.version;
         out.plugins.push_back(std::move(cp));
+    }
+    // Chunks belong to the plugin that emitted them; a chunk whose plugin is not
+    // in the manifest is dropped here rather than becoming an unreadable blob.
+    for (const PluginChunk& chunk : chart.pluginChunks) {
+        for (CompiledPlugin& cp : out.plugins) {
+            if (cp.name == chunk.plugin) {
+                cp.chunks.push_back(chunk);
+                break;
+            }
+        }
     }
 
     for (const ChartColor& c : chart.colors) {
@@ -970,6 +980,13 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutWString(out, p.version);
         PutI32(out, p.abi);
         PutWString(out, p.fingerprint);
+        // v14: the plugin's own bytes, length-prefixed and otherwise untouched.
+        PutU32(out, static_cast<uint32_t>(p.chunks.size()));
+        for (const PluginChunk& chunk : p.chunks) {
+            PutWString(out, chunk.name);
+            PutU32(out, static_cast<uint32_t>(chunk.bytes.size()));
+            out.insert(out.end(), chunk.bytes.begin(), chunk.bytes.end());
+        }
     }
 
     FILE* fp = nullptr;
@@ -1448,6 +1465,27 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 !ReaderI32(in, pos, p.abi) || !ReaderWString(in, pos, p.fingerprint)) {
                 error = L"编译文件的插件清单损坏";
                 return false;
+            }
+            if (version >= 14) {
+                uint32_t chunks = 0;
+                if (!Reader(in, pos, chunks) || chunks > 4096) {
+                    error = L"编译文件的插件数据损坏";
+                    return false;
+                }
+                for (uint32_t j = 0; j < chunks; ++j) {
+                    PluginChunk chunk;
+                    uint32_t size = 0;
+                    if (!ReaderWString(in, pos, chunk.name) || !Reader(in, pos, size) ||
+                        size > 1u << 26 || in.size() - pos < size) {
+                        error = L"编译文件的插件数据损坏";
+                        return false;
+                    }
+                    chunk.plugin = p.name;
+                    chunk.bytes.assign(in.begin() + static_cast<std::ptrdiff_t>(pos),
+                                       in.begin() + static_cast<std::ptrdiff_t>(pos + size));
+                    pos += size;
+                    p.chunks.push_back(std::move(chunk));
+                }
             }
             c.plugins.push_back(std::move(p));
         }

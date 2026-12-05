@@ -87,6 +87,33 @@ int ExpandPentagram(void*, const WmRequest* request, const WmSink* sink, WmError
         }
     }
     sink->close_path(sink->user);
+    // The plugin also leaves a note in the compiled file: the two numbers that
+    // define the star. The kernel will not read it -- it only carries the bytes
+    // and calls ReadPentagram() back at load time, so the file states what it was
+    // drawn with even though nothing else needs those values.
+    if (sink->emit_chunk != nullptr) {
+        const double payload[2] = { spikes, inner };
+        sink->emit_chunk(sink->user, L"pentagram", payload, sizeof(payload));
+    }
+    return 1;
+}
+
+// Playback side of those bytes. Refusing bad data is the point: a .wmb whose
+// payload this plugin cannot vouch for must not play with a silent hole in it.
+int ReadPentagram(const wchar_t* name, const void* data, size_t size, WmError* error) {
+    if (name == nullptr || std::wcscmp(name, L"pentagram") != 0) {
+        Fail(error, L"star-pack 不认识这份谱面数据");
+        return 0;
+    }
+    if (data == nullptr || size != sizeof(double) * 2) {
+        Fail(error, L"pentagram 的数据长度不对，可能是别的版本写下的");
+        return 0;
+    }
+    const double* values = static_cast<const double*>(data);
+    if (values[0] < 3.0 || values[0] > 64.0 || values[1] <= 0.0 || values[1] >= 1.0) {
+        Fail(error, L"pentagram 的数据越界");
+        return 0;
+    }
     return 1;
 }
 
@@ -97,9 +124,10 @@ const WmEntry kStarPackEntries[] = {
 const WmPluginInfo kStarPack = {
     WMOVE_PLUGIN_ABI,
     L"star-pack",
-    L"1.0",
+    L"1.1",
     kStarPackEntries,
     static_cast<int>(sizeof(kStarPackEntries) / sizeof(kStarPackEntries[0])),
+    &ReadPentagram,
 };
 
 bool g_registered = false;

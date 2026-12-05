@@ -23,6 +23,15 @@ struct PluginRequirement {
     std::size_t  line = 0;
 };
 
+// A plugin's own bytes for the compiled file: opaque to the kernel, produced by
+// `emit_chunk` during the bake and read back by the plugin's `read_chunk` at
+// load. The kernel only knows whose bytes they are.
+struct PluginChunk {
+    std::wstring plugin;
+    std::wstring name;
+    std::vector<unsigned char> bytes;
+};
+
 // A version is a dotted list of numbers with an optional trailing '+'.
 //
 //   1.2     exactly 1.2

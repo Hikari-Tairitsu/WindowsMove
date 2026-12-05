@@ -12,6 +12,10 @@
  *   2. Whatever a plugin bakes is carried into the .wmb as ordinary data --
  *      path commands and numbers -- and plays back without the plugin present.
  *   3. Nothing a plugin cannot express is guessed at or silently dropped.
+ *   4. A plugin may extend the .wmb with bytes of its own (`emit_chunk`), but
+ *      then it owes the reading side (`read_chunk`): a file whose chunks nobody
+ *      understands is refused at load, never played with the plugin's part
+ *      missing.
  *
  * The other side of that bargain: the plugin owns its own completeness. If a
  * plugin's feature is richer than the kernel's generic vocabulary, the plugin
@@ -31,7 +35,7 @@ extern "C" {
 
 /* Bumped whenever the structs below change shape. A plugin built against a
  * different number is refused at load time rather than called into. */
-#define WMOVE_PLUGIN_ABI 1
+#define WMOVE_PLUGIN_ABI 2
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `style.star` never collide. */
@@ -73,6 +77,13 @@ typedef struct WmSink {
     /* A scalar the kernel should keep under `name` (a style width, a template
      * default). Ignored by kinds that only produce geometry. */
     void (*emit_number)(void* user, const wchar_t* name, double value);
+    /* A blob of the plugin's own bytes for the compiled file. The kernel does
+     * not interpret it: it stores it under the plugin's name and hands it back
+     * through `read_chunk` at load time. This is how a plugin may extend the
+     * .wmb format -- and taking this offer is what obliges it to also ship a
+     * reader, because a file carrying bytes nobody can read is refused, not
+     * played half-way. `data` is copied; the plugin keeps ownership of it. */
+    void (*emit_chunk)(void* user, const wchar_t* name, const void* data, size_t size);
 } WmSink;
 
 /* A buffer the plugin may write one line of Chinese into. Writing is optional;
@@ -102,6 +113,13 @@ typedef struct WmPluginInfo {
     const wchar_t*   version;  /* "1.2" -- no '+', no range: this is a fact */
     const WmEntry*   entries;
     int              entryCount;
+    /* Called when a compiled file is opened, once per chunk the file carries
+     * for this plugin. Return 1 when the bytes are understood, 0 when they are
+     * not -- the program then refuses to play rather than guess. `name` is the
+     * chunk name the bake pass wrote. May be NULL only for a plugin that never
+     * emits chunks. */
+    int            (*read_chunk)(const wchar_t* name, const void* data, size_t size,
+                                 WmError* error);
 } WmPluginInfo;
 
 /* The one symbol a plugin exports. `out` receives a pointer to a table that has

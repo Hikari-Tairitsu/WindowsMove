@@ -7398,6 +7398,11 @@ bool ParseChartSource(const std::wstring& text, const std::wstring& path,
     g_lineOrigins = &source.origins;
     g_modules = &source;
     const bool ok = ParseChartText(source.text, chart, error);
+    if (ok) {
+        // Bytes plugins emitted while baking belong to the chart, not to the host:
+        // the host is a scratchpad that the next parse reuses.
+        chart.pluginChunks = plugins::Chunks();
+    }
     g_modules = nullptr;
     g_lineOrigins = nullptr;
     return ok;
@@ -7416,6 +7421,9 @@ bool LoadChartFile(const std::wstring& path, Chart& chart, std::wstring& error) 
     g_lineOrigins = &source.origins;
     g_modules = &source;
     const bool parsed = ParseChartText(source.text, chart, error);
+    if (parsed) {
+        chart.pluginChunks = plugins::Chunks();
+    }
     g_modules = nullptr;
     g_lineOrigins = nullptr;
     if (!parsed) {

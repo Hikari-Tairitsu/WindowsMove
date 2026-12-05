@@ -186,6 +186,9 @@ struct CompiledPlugin {
     std::wstring version;      // exactly as written after the name, may be empty
     int abi = 0;               // ABI the compile used, 0 = built in / not loaded
     std::wstring fingerprint;  // of what the plugin contributed, empty when none
+    // The plugin's own bytes, in the order the bake emitted them. The kernel
+    // stores and carries them verbatim; only the plugin can read them back.
+    std::vector<PluginChunk> chunks;
 };
 
 struct CompiledChart {

@@ -570,6 +570,9 @@ struct Chart {
     // Plugins this chart (and every module it pulled in) declared with #plugin.
     // Copied from the preprocessor: the parser itself never loads anything.
     std::vector<PluginRequirement> plugins;
+    // Bytes plugins asked the compiled file to carry (see WmSink::emit_chunk).
+    // Still opaque here: the parser only moves them from the host into the Chart.
+    std::vector<PluginChunk> pluginChunks;
     std::vector<Group> groups;       // operation groups mentioned by =[group:N]
     std::vector<TransformSegment> transforms;   // transform(…) { … } { … } blocks
     std::vector<ChartWindow> windows;   // createWindow declarations, in file order

@@ -100,6 +100,9 @@ createObject(… shape: (type: pentagram, spikes: 5, inner: 0.382))
 谱面里没声明它时，编译器会直接说「形状 “pentagram” 由插件 “star-pack” 提供，
 谱面最前面写 #plugin star-pack」，而不是含糊的“不认识”。
 
+插件还能往 `.wmb` 里放自己的一段数据（`emit_chunk`），代价是必须同时提供读回
+入口（`read_chunk`）：读不回来就拒绝打开这份文件，不会带着缺口播放。
+
 演示谱面：`charts\demo\plugin-star.wmc`（左边静态五角星，右边尖数 5 → 9 → 5，
 参数动的时候插件被反复问，内核只负责搬运结果）。
 
