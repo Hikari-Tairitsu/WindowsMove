@@ -3047,6 +3047,68 @@ int RunSelfTest() {
         }
     }
 
+    // Version brackets have one grammar: digits and dots, one optional '+'.
+    {
+        const auto refused = [](const wchar_t* text) {
+            wmove::PluginVersion v;
+            return !wmove::ParsePluginVersion(text, v);
+        };
+        wmove::PluginVersion exact;
+        wmove::PluginVersion atLeast;
+        wmove::PluginVersion any;
+        wmove::PluginVersion major;
+        const bool parsed = wmove::ParsePluginVersion(L"1.2", exact) && !exact.any &&
+                            !exact.atLeast && exact.parts.size() == 2 && exact.parts[0] == 1 &&
+                            exact.parts[1] == 2 &&
+                            wmove::ParsePluginVersion(L"1.2+", atLeast) && atLeast.atLeast &&
+                            !atLeast.any && wmove::ParsePluginVersion(L"", any) && any.any &&
+                            wmove::ParsePluginVersion(L"3", major) && major.parts.size() == 1;
+        const bool bad = refused(L">=1.0") && refused(L"1..2") && refused(L"+1") &&
+                         refused(L"1.2++") && refused(L"1.2.") && refused(L"1.2-beta") &&
+                         refused(L"(1.2)");
+
+        wmove::PluginVersion v12;
+        wmove::PluginVersion v120;
+        wmove::PluginVersion v13;
+        wmove::PluginVersion v11;
+        wmove::PluginVersion v20;
+        wmove::PluginVersion none;
+        wmove::ParsePluginVersion(L"1.2", v12);
+        wmove::ParsePluginVersion(L"1.2.0", v120);
+        wmove::ParsePluginVersion(L"1.3", v13);
+        wmove::ParsePluginVersion(L"1.1", v11);
+        wmove::ParsePluginVersion(L"2.0", v20);
+        wmove::ParsePluginVersion(L"", none);
+        const bool satisfied = wmove::PluginVersionSatisfied(exact, v12) &&
+                               wmove::PluginVersionSatisfied(exact, v120) &&
+                               !wmove::PluginVersionSatisfied(exact, v13) &&
+                               !wmove::PluginVersionSatisfied(exact, v11) &&
+                               wmove::PluginVersionSatisfied(atLeast, v12) &&
+                               wmove::PluginVersionSatisfied(atLeast, v13) &&
+                               wmove::PluginVersionSatisfied(atLeast, v20) &&
+                               !wmove::PluginVersionSatisfied(atLeast, v11) &&
+                               !wmove::PluginVersionSatisfied(atLeast, none) &&
+                               wmove::PluginVersionSatisfied(any, v11) &&
+                               wmove::PluginVersionSatisfied(any, none);
+
+        wmove::Chart versionChart;
+        std::wstring why;
+        const bool refusedAtParse =
+            !wmove::ParseChartSource(L"#plugin glow(>=1.0)\nUnits:ms\n", L"inline.wmc",
+                                      versionChart, why) &&
+            why.find(L"看不懂") != std::wstring::npos;
+
+        if (!parsed || !bad || !satisfied || !refusedAtParse) {
+            printf("[FAIL] plugin version: parse %d, refused %d, satisfy %d, chart %d (%ls)\n",
+                   parsed ? 1 : 0, bad ? 1 : 0, satisfied ? 1 : 0, refusedAtParse ? 1 : 0,
+                   why.c_str());
+            ++failures;
+        } else {
+            printf("[OK] plugin version: 1.2 exact, 1.2+ or newer, empty means any, "
+                   ">= and stray dots refused\n");
+        }
+    }
+
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;
 }

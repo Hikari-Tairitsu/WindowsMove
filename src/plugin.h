@@ -10,16 +10,43 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 namespace wmove {
 
 // One entry of `#plugin name(version), name`. `version` is kept verbatim
-// ("1.2", ">=1.0", "1.0+"); empty means "any version".
+// ("1.2", "1.2+"); empty means "any version".
 struct PluginRequirement {
     std::wstring name;
     std::wstring version;
     std::wstring file;      // where it was written; empty = the entry chart
     std::size_t  line = 0;
 };
+
+// A version is a dotted list of numbers with an optional trailing '+'.
+//
+//   1.2     exactly 1.2
+//   1.2+    1.2 or newer
+//   1       exactly 1.0
+//   (none)  any version
+//
+// Nothing else: no ">=", no ranges, no wildcards. One bracket, one grammar.
+struct PluginVersion {
+    std::vector<int> parts;    // {1, 2} for "1.2"
+    bool atLeast = false;      // trailing '+'
+    bool any = true;           // nothing was written
+};
+
+// Parses the text between the parentheses. An empty string is a valid "any".
+// Returns false for anything outside the grammar above, so a typo shows up at
+// the line that wrote it rather than at load time.
+bool ParsePluginVersion(const std::wstring& text, PluginVersion& out);
+
+// `have` satisfies `need`. Missing trailing numbers count as 0, so 1.2 and
+// 1.2.0 are the same version, and 1 == 1.0.
+bool PluginVersionSatisfied(const PluginVersion& need, const PluginVersion& have);
+
+// For messages: "any version", "1.2+", "1.2".
+std::wstring DescribePluginVersion(const PluginVersion& v);
 
 } // namespace wmove

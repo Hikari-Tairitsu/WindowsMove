@@ -652,6 +652,15 @@ bool ProcessText(Ctx& c, const std::wstring& text, const std::wstring& absPath,
                                             L"数字、下划线、短横线和点（例如 glow、star-pack）");
                         return false;
                     }
+                    // A version that does not parse is a typo, and the line that
+                    // wrote it is the only place that can say so cheaply.
+                    PluginVersion parsed;
+                    if (!ParsePluginVersion(need.version, parsed)) {
+                        error = Err(origin, L"插件 “" + need.name + L"” 的版本 “" +
+                                                need.version +
+                                                L"” 看不懂；只能写 1.2 或 1.2+（+ 表示不低于）");
+                        return false;
+                    }
                     for (const PluginRequirement& seen : c.out.plugins) {
                         if (seen.name == need.name) {
                             error = Err(origin, L"插件 “" + need.name + L"” 已经声明过了");
