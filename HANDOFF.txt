@@ -2637,20 +2637,69 @@ diag-frames.wmc（三行：star5→ngon7、cross→arrow、带洞方块→ngon6�
 下一步要么把 BestShift 换成角点单调 DP 匹配，要么按用户新提的
 animateParameter 广义参数语义重做入口（见下）。
 
-【待定：animateParameter 的广义参数语义（用户 2026-12-05 提）】
 
-用户原话大意：把 animateParameter 的语义扩成「动画化广义参数」，允许把
-参数组作为整体纳入；要取这个 object 当前的参数状态就加一个 identity，
-像 value: (identity, cross)、value: (shape[1], identity)，后一种是指先
-突变到 shape[1] 再变回原样。
+【用户拍板（2026-12-05，四条，全部落地）】
+1. BestShift 换成角点单调 DP 匹配。
+2. 形状值里只写一两个参数时，其余继承 identity（对象自己的形状那份）。
+3. 不保留 createShape(type: morph, …)。
+4. identity 所有参数组都能用（含 position / size）。
 
-我理解成：parameter 可以指向一个参数组（object.shape 这种整体），每端的
-value 是一个「形状状态」——字面量 / 别的形状的编号 / identity（对象自己
-在谱面里声明的样子）；两端的差用 morph 补，value 写成不同类时则直接切。
+【角点 DP（ff60117，已提交推送）】
+shapemorph.cpp 里新增 Loop / Frac / MakeLoop / EvalKnots / MatchCorners /
+Correspond：两端先按 RayStart 旋到同一弧长起点，记下周长与角点位置；
+角点之间做 needleman-wunsch 式单调对齐（kSkipCost = 0.015，成本 =
+|Δu| + 0.6·Dist），跳过也用 knot 反查得到精确落点，最后按 kResample = 96
+均布采样逐点插值。没有角点的一侧（圆、光滑团）仍走 Resample。
+效果：cross→arrow 的「鱼形鼓包」消失、竖臂能折叠；底部仍有一条约
+0.5–0.75 区间的「腿」（十字下臂对到箭头 (0.66,1) 那个尖角），是对应关系
+本身的残余，继续调参收益递减，暂时留着。
 
-还没拍板的三点：
-1. 组内数值参数（points、inner、arm…）是整体跟着变，还是允许只写其中
-   一两个？（影响轨道里存「状态」还是「覆盖表」）
-2. 现有的 createShape(type: morph, from:, to:, blend:) 要不要保留？
-   保留 = 两套入口都能走；不保留 = 老谱面全部改写成 shape 组动画。
-3. identity 只用于 shape，还是 position / size 也能用？
+【v14 语义改造（本轮，未提交前先记）】
+数据模型（chart.h）：
+- ObjectParamProp 加 ShapeGroup；ObjectParamSegment 加 stateA / stateB /
+  method / cache；Chart 加 shapeStates；ObjectGeometry 加 morphOn /
+  morphA / morphB / morphT / morphMethod / morphCache。
+- 新增 ObjectOutlineAt(chart, g, shape, out, why)：morphOn 时取两端
+  shapeStates 的 path 调 shapemorph::Build，否则回落 ShapeOutlineAt
+  （generator / path）。
+
+解析（chart.cpp）：
+- createShape 删掉 from / to / blend 三个槽与 type: morph 分支，改成报
+  「createShape 不再接受 from/to/blend」「createShape 不再有 type: morph」。
+- animateParameter 的 value 先按 (a, b) 原样存一份文本；数字读不出来不再
+  当场报错，等知道 parameter 是哪一组再说。
+- parameter: object.shape 组：ParseShapeStateSpec 认 identity（self /
+  current / 原样）/ shape[N] / 内联 cross(arm: 0.3) 三种端；同类型的内联
+  状态沿用对象自己那份额外参数，类型不同就用该类型默认值；两端都落成
+  path 存进 chart.shapeStates，段里只留两个下标 + 共用一份 FieldCache。
+- identity 也接在位置 / 尺寸上：解析期换成 createObject 里写的那个值，
+  所以两端单位（percent / px）必须一致，混写会报错。
+- 一个形状只能被一个对象变形（轨道按形状存），共用就报错让另开一份。
+
+求值 / 编译：
+- SampleObjectDepth 加 ShapeGroup 分支：morphT = 段的 u（不是数值 lerp）。
+- 程序档画轮廓改走 ObjectOutlineAt。
+- compiled.cpp 的 ShapeTrackOwner 改成返回 ShapeTrackInfo（owner /
+  morph / stateA / stateB / method）；没有 generator 但带 morph 的形状
+  也要烘轨道；method 不是 Align 时步长抬到 16 ms。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure：shape blend: align 101 points x 4 keys, field 39
+  keys x 142 steps, 0.00000 / 0.00043 apart, 7 negatives refused。
+  七条负例：两端同一形状、shape[9] 未声明、两对象共用一个形状、给普通参数
+  写 type、identity 用在 scale、createShape(type: morph)、内联形状上写
+  object.shape。
+- 全量谱面 --check / --diff 全过：shape-blend outline 0.0006 @3236 ms、
+  shape-morph 0.0002、其余 0.0000。
+- diag-frames2.wmc（三行 × 八列，每列一条独立 createShape，用不同段落长度
+  让 1000 ms 时 u = 0.125…1）：截图 v14b-0.png 三行都对；--diff 0.0007。
+
+【仍待办】
+- 位置 / 尺寸组的 identity 只在「两端单位一致」时成立，混单位没有做换算。
+- identity 取的是 createObject 里的声明值，不是「运行到此刻的求值状态」；
+  用户没确认过这个口径，若要后者得改成在段起点采样。
+- cross→arrow 底部那条腿、field 的孔在 u≈0.3 闭合，都是已知取舍。
+- stress.wmc / bad-*.wmc / diag-frames.wmc（E:\DoubaoScratch\tmp）还是
+  v13 语法，跑起来会报 createShape 不再有 type: morph；要复用得重写。
+- SYNTAX.pdf 仍是 add* 时代旧版（SYNTAX.md 已改到 v14）。

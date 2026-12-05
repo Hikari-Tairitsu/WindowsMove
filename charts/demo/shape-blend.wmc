@@ -1,20 +1,23 @@
-# 形状变身：两条轮廓之间插值，仍然走 animateParameter。
+# 形状变身：整个轮廓作为一个参数组来动画，仍然走 animateParameter。
 #
-# 两个形状先在 createShape 里声明，再用 type: morph 把它们的编号收进一个新形状：
-#
-#   createShape(index: 2, type: morph, from: 0, to: 1)      # 0 变成 1
 #   animateParameter(0, 1600, object: obj(1),
-#                    parameter: object.shape.blend, value: (0, 1),
-#                    type: align)                          # 可选的变换方式
+#                    parameter: object.shape,
+#                    value: (identity, ngon(sides: 7)))     # 可选的 type: align / field
 #
-# type 只有两个值：
+# `parameter: object.shape` 是「整个形状」这一组参数，`value:` 的两端各写一个形状：
+#   identity        对象自己的形状（createObject 里 shape: N 那一份）
+#   shape[5]        另一个 createShape 声明的形状
+#   ngon(sides: 7)  内联写一个；没写的参数跟对象自己的形状同类型时沿用它的值，
+#                   类型不同时用该类型的默认值
+#
+# type 只影响变换方式，可以省略：
 #   align  两端顶点数不同也能对齐，角保持是角；结果对 blend 是线性的，
-#          所以 .wmb 里这条轨道只需要两个关键帧。
+#          所以 .wmb 里这条轨道只需要几个关键帧。
 #   field  把两个形状都变成有符号距离场再取零等值线；不需要对应关系，
 #          孔洞能凭空出现，代价是角被磨圆。
-# 省略 type 时自动选：能对齐就用 align，子路径数不同才退到 field。
+# 省略时自动选：能对齐就用 align，子路径数不同才退到 field。
 #
-# 形状在 rest 状态下就是 from 的样子；blend 忘了写就当作 0。
+# 形状在 rest 状态下就是对象自己的形状；两端写同一个形状会直接报错。
 
 Target:WindowsMove
 Units:ms
@@ -30,20 +33,12 @@ createColor(index: 2, type: pure, rgb: "#F59E0B", transparent: 0)
 createColor(index: 3, type: pure, rgb: "#22C55E", transparent: 0)
 createColor(index: 4, type: pure, rgb: "#EC4899", transparent: 0)
 
-# 两条源轮廓。同一个源可以被多个 morph 借用，morph 存的是轮廓的副本。
+# 三个对象的「本体」形状。
 createShape(index: 0, type: star, points: 5, inner: 0.45)
-createShape(index: 1, type: ngon, sides: 7)
-createShape(index: 3, type: cross, arm: 0.30)
-createShape(index: 4, type: arrow, shaft: 0.40, head: 0.34)
-# ring 有两条子路径（外框 + 孔），而 ngon 只有一条：自动落到 field。
-createShape(index: 5, type: path,
+createShape(index: 1, type: cross, arm: 0.30)
+# ring 有两条子路径（外框 + 孔），另一端只有一个子路径：自动落到 field。
+createShape(index: 2, type: path,
             path: "M0.5,0 L1,0.5 L0.5,1 L0,0.5 Z M0.5,0.28 L0.72,0.5 L0.5,0.72 L0.28,0.5 Z")
-createShape(index: 6, type: ngon, sides: 6)
-
-# 三个 morph：前两个同轮廓数（align），第三个孔要消失（field）。
-createShape(index: 2, type: morph, from: 0, to: 1)
-createShape(index: 7, type: morph, from: 3, to: 4)
-createShape(index: 8, type: morph, from: 5, to: 6)
 
 createObject(index: 0,
           size: (width: 1, height: 1),
@@ -51,35 +46,35 @@ createObject(index: 0,
           fill: (type: color, color: 0),
           shape: (type: rect), space: view, window: 0)
 
-createObject(index: 1, shape: 2,
-          size: (width: 0.24, height: 0.24),
-          position: (x: 0.08, y: 0.28, layer: 0),
+createObject(index: 1, shape: 0,
+          size: (width: 0.24, height: 0.683),
+          position: (x: 0.08, y: 0.15, layer: 0),
           fill: (type: color, color: 1), space: view, window: 0)
 
-createObject(index: 2, shape: 7,
-          size: (width: 0.24, height: 0.24),
-          position: (x: 0.38, y: 0.28, layer: 0),
+createObject(index: 2, shape: 1,
+          size: (width: 0.24, height: 0.683),
+          position: (x: 0.38, y: 0.15, layer: 0),
           fill: (type: color, color: 4), space: view, window: 0)
 
-createObject(index: 3, shape: 8,
-          size: (width: 0.24, height: 0.24),
-          position: (x: 0.68, y: 0.28, layer: 0),
+createObject(index: 3, shape: 2,
+          size: (width: 0.24, height: 0.683),
+          position: (x: 0.68, y: 0.15, layer: 0),
           fill: (type: color, color: 3), space: view, window: 0)
 
-# 星变七边形：省略 type，自动 align（两条都是一条闭合轮廓）。
-animateParameter(0, 1600, object: obj(1), parameter: object.shape.blend,
-                 value: (0, 1))
-animateParameter(1600, 3600, object: obj(1), parameter: object.shape.blend,
-                 value: (1, 0))
+# 星变七边形：内联写另一端，省略 type，自动 align。
+animateParameter(0, 1600, object: obj(1), parameter: object.shape,
+                 value: (identity, ngon(sides: 7)))
+animateParameter(1600, 3600, object: obj(1), parameter: object.shape,
+                 value: (ngon(sides: 7), identity))
 
-# 十字变箭头：写明 type: align。
-animateParameter(0, 1600, object: obj(2), parameter: object.shape.blend,
-                 value: (0, 1), type: align)
-animateParameter(1600, 3600, object: obj(2), parameter: object.shape.blend,
-                 value: (1, 0))
+# 十字变箭头：两端都内联，写明 type: align。
+animateParameter(0, 1600, object: obj(2), parameter: object.shape,
+                 value: (identity, arrow(shaft: 0.40, head: 0.34)), type: align)
+animateParameter(1600, 3600, object: obj(2), parameter: object.shape,
+                 value: (arrow(shaft: 0.40, head: 0.34), identity))
 
 # 方块环变六边形：子路径 2 对 1，自动用 field，中间的孔会被填掉。
-animateParameter(0, 1600, object: obj(3), parameter: object.shape.blend,
-                 value: (0, 1))
-animateParameter(1600, 3600, object: obj(3), parameter: object.shape.blend,
-                 value: (1, 0))
+animateParameter(0, 1600, object: obj(3), parameter: object.shape,
+                 value: (identity, ngon(sides: 6)))
+animateParameter(1600, 3600, object: obj(3), parameter: object.shape,
+                 value: (ngon(sides: 6), identity))

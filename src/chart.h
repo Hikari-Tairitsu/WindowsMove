@@ -200,7 +200,8 @@ enum class ObjectParamProp {
     ShapeWidth,
     ShapeHeight,
     ShapeRadius,
-    ShapeGen          // one parameter of the shape's generator (v12)
+    ShapeGen,         // one parameter of the shape's generator (v12)
+    ShapeGroup        // the whole shape: `parameter: object.shape` (v14)
 };
 
 struct ObjectParamSegment {
@@ -214,6 +215,12 @@ struct ObjectParamSegment {
     ObjectParamProp  prop = ObjectParamProp::X;
     // ShapeGen only: which generator parameter (`inner`, `points`, ...).
     std::wstring     genParam;
+    // ShapeGroup only: the two shape states this span runs between, as indices
+    // into Chart::shapeStates, and how the two outlines are blended.
+    int              stateA = -1;
+    int              stateB = -1;
+    shapemorph::Method method = shapemorph::Method::Auto;
+    std::shared_ptr<shapemorph::FieldCache> cache;   // shared by every sample
     bool             hasTransform = false;   // x / y only
     CoordSystem      fromCoord{};
     CoordSystem      toCoord{};
@@ -575,6 +582,9 @@ struct Chart {
     std::vector<ChartWindow> windows;   // createWindow declarations, in file order
     std::vector<ChartColor> colors;     // createColor declarations, in file order
     std::vector<ChartShape> shapes;     // createShape declarations, in file order
+    // Shapes that exist only as the two ends of a `parameter: object.shape` span.
+    // They are never drawn on their own; their `path` is already resolved.
+    std::vector<ChartShape> shapeStates;
     std::vector<ChartObject> objects;   // createObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
 
@@ -729,6 +739,16 @@ struct ObjectGeometry {
     // in declaration order. Empty means "the shape is drawn as written".
     std::vector<std::pair<std::wstring, double>> genParams;
 
+    // `animateParameter(..., parameter: object.shape)`: the object morphs between
+    // two stored shapes, and morphT says where along that run it is. The states
+    // live in Chart::shapeStates; morphCache is owned by the segment.
+    bool   morphOn = false;
+    int    morphA = -1;
+    int    morphB = -1;
+    double morphT = 0.0;
+    shapemorph::Method morphMethod = shapemorph::Method::Auto;
+    shapemorph::FieldCache* morphCache = nullptr;
+
     bool   hasBox = false;
     double boxX = 0.0;      // left edge, screen px
     double boxY = 0.0;
@@ -753,6 +773,12 @@ struct ObjectScreenBox {
 bool ShapeOutlineAt(const ChartShape& shape,
                     const std::vector<std::pair<std::wstring, double>>& params,
                     std::vector<platform::PathOp>& out, std::wstring& why);
+
+// The outline an object actually draws at the instant `g` describes: either the
+// shape as written with its generator parameters applied, or the blend of the two
+// states a `parameter: object.shape` span is running between.
+bool ObjectOutlineAt(const Chart& chart, const ObjectGeometry& g, const ChartShape& shape,
+                     std::vector<platform::PathOp>& out, std::wstring& why);
 
 // The object's geometry at tMs, with every animateParameter track applied
 // (later clocks win, exactly like window parameters).

@@ -53,22 +53,39 @@ bool SameOutline(const std::vector<platform::PathOp>& a,
     return true;
 }
 
-// The object whose animateParameter tracks feed this shape, or -1. A generator
-// may only be animated through the one object that borrows it (the parser
-// rejects a shared shape, so at most one candidate exists).
-int ShapeTrackOwner(const Chart& chart, const ChartShape& shape) {
+// What the animateParameter tracks say about this shape: which object drives it,
+// whether an `object.shape` span morphs the whole outline, and between which two
+// states. A generator may only be animated through the one object that borrows
+// it (the parser rejects a shared shape, so at most one candidate exists).
+struct ShapeTrackInfo {
+    int owner = -1;
+    bool morph = false;
+    int stateA = -1;
+    int stateB = -1;
+    shapemorph::Method method = shapemorph::Method::Auto;
+};
+
+ShapeTrackInfo ShapeTrackOwner(const Chart& chart, const ChartShape& shape) {
+    ShapeTrackInfo info;
     for (const Clock& c : chart.clocks) {
         for (const ObjectParamSegment& p : c.objParams) {
-            if (p.prop != ObjectParamProp::ShapeGen) {
+            if (p.prop != ObjectParamProp::ShapeGen && p.prop != ObjectParamProp::ShapeGroup) {
                 continue;
             }
             const ChartObject* obj = chart.FindObject(p.object);
-            if (obj != nullptr && obj->shapeIndex == shape.index) {
-                return p.object;
+            if (obj == nullptr || obj->shapeIndex != shape.index) {
+                continue;
+            }
+            info.owner = p.object;
+            if (p.prop == ObjectParamProp::ShapeGroup) {
+                info.morph = true;
+                info.stateA = p.stateA;
+                info.stateB = p.stateB;
+                info.method = p.method;
             }
         }
     }
-    return -1;
+    return info;
 }
 
 // The outline an object would draw at t, plus whether a track is live there and
@@ -77,12 +94,12 @@ int ShapeTrackOwner(const Chart& chart, const ChartShape& shape) {
 bool OutlineAtTime(const Chart& chart, const ChartShape& shape, int objectIndex, double t,
                    std::vector<platform::PathOp>& out, bool& live, uint64_t& topology) {
     const ObjectGeometry g = SampleObject(chart, t, objectIndex);
-    live = !g.genParams.empty();
+    live = !g.genParams.empty() || g.morphOn;
     std::wstring why;
-    // Always ask the shape, not just when a parameter is moving: a morph with a
-    // written `blend:` sits somewhere between its two outlines at rest, and
-    // `shape.path` (the from side) would be the wrong answer for it.
-    if (!ShapeOutlineAt(shape, g.genParams, out, why)) {
+    // Always ask the shape, not just when a parameter is moving: an `object.shape`
+    // span sits somewhere between its two outlines at rest, and `shape.path`
+    // (the identity side) would be the wrong answer for it.
+    if (!ObjectOutlineAt(chart, g, shape, out, why)) {
         return false;
     }
     topology = OutlineTopology(out);
@@ -486,23 +503,27 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
     // the plugin ever being called during playback.
     for (size_t i = 0; i < chart.shapes.size() && i < out.shapes.size(); ++i) {
         const ChartShape& s = chart.shapes[i];
-        if (s.generator.empty()) {
+        const ShapeTrackInfo info = ShapeTrackOwner(chart, s);
+        if (info.owner < 0) {
             continue;
         }
-        const int owner = ShapeTrackOwner(chart, s);
-        if (owner < 0) {
-            continue;
+        if (s.generator.empty() && !info.morph) {
+            continue;   // nothing to bake: no generator, no morph
         }
         // The field method solves a distance field twice per sample, so it is the
         // expensive one; sampling it coarser is safe because the refine pass
         // puts the frames back wherever the coarse grid missed the curve.
         double step = out.stepMs;
-        if (s.morph.on &&
-            shapemorph::Resolve(s.morph.a, s.morph.b, s.morph.method) ==
-                shapemorph::Method::Field) {
-            step = std::max(step, 16.0);
+        if (info.morph && info.stateA >= 0 && info.stateB >= 0 &&
+            static_cast<size_t>(info.stateA) < chart.shapeStates.size() &&
+            static_cast<size_t>(info.stateB) < chart.shapeStates.size()) {
+            const ChartShape& a = chart.shapeStates[static_cast<size_t>(info.stateA)];
+            const ChartShape& b = chart.shapeStates[static_cast<size_t>(info.stateB)];
+            if (shapemorph::Resolve(a.path, b.path, info.method) == shapemorph::Method::Field) {
+                step = std::max(step, 16.0);
+            }
         }
-        BakeShapeTrack(chart, s, owner, step, out.durationMs, out.shapes[i].track);
+        BakeShapeTrack(chart, s, info.owner, step, out.durationMs, out.shapes[i].track);
     }
 
     const std::vector<int> needed = chart.NeededWindows();

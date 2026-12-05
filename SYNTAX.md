@@ -580,39 +580,49 @@ animateParameter(0, 1200, object: obj(1), parameter: object.shape.inner, value: 
 * 播放：program 档每帧重新调一次生成函数；table 档读编译期烘好的轨道（同拓扑的关键帧之间逐点插值，拓扑变了就停在上一档，起止边界按精确时间阶跃），播放期不碰插件。`--diff` 现在连轮廓一起比对，`--selftest` 有一条 `shape track` 守着它。
 * 完整示例 `charts\demo\shape-morph.wmc`：六种形状同时变形，含离散的边数与尖数。
 
-### 5.4.4 两个形状之间平滑变形（v13）
+### 5.4.4 整个形状当作一个参数：`object.shape`（v14）
 
-给定前后两个形状，`type: morph` 声明的是「这一对形状之间的某一点」，那个点由参数 `blend` 决定：0 就是 from，1 就是 to。
+`parameter: object.shape` 是「整个形状」这一组参数，`value:` 的两端各写一个形状，中间就是两者之间的变形。`identity` 表示**对象自己的形状**，也就是 `createObject` 里 `shape: N` 那一份。
 
 ```
 createShape(index: 0, type: star, points: 5, inner: 0.42)
-createShape(index: 1, type: ngon, sides: 7)
-createShape(index: 2, type: morph, from: 0, to: 1)
+createObject(index: 1, shape: 0, size: (width: 0.24, height: 0.683),
+          position: (x: 0.08, y: 0.15), fill: (color: 0))
 
-createObject(index: 1, shape: 2, size: (width: 0.3, height: 0.3),
-          position: (x: 0.1, y: 0.1), fill: (color: 0))
-
-# 变形方式可省略；写了就固定下来
-animateParameter(0, 1200, object: obj(1), parameter: object.shape.blend, value: (0, 1))
-animateParameter(1400, 1200, object: obj(1), parameter: object.shape.blend, value: (1, 0))
+# 星 → 七边形 → 回到星；1.6 s 那一刻两端接得上，中间不回弹
+animateParameter(0, 1600, object: obj(1), parameter: object.shape,
+                 value: (identity, ngon(sides: 7)))
+animateParameter(1600, 3600, object: obj(1), parameter: object.shape,
+                 value: (ngon(sides: 7), identity))
 ```
 
-* `from` / `to` 是**形状编号**，必须已经用 `createShape` 声明过（写在 morph 前面），而且要是能落成路径轮廓的形状：`path` / `points` / 生成函数都行，`rect` / `round` 这类基本形状不行（它们不是轮廓）。
-* `blend` 可以在 `createShape` 里写死，表示这个形状静止时就停在那里；不写就是 0。**`blend: 0` 与 `blend: 1` 画出来就是谱面写的那个轮廓本身**，不是近似，所以静止态和动画首尾不会有偏差。
-* 和 v12 的生成函数参数一样，`blend` 是一个普通参数：两种播放模式共用同一条语义，table 档读编译期烘好的轨道，播放期不调算法。
+两端状态的三种写法：
+
+| 写法 | 含义 |
+| --- | --- |
+| `identity` | 对象自己的形状（也可写 `self` / `current` / `原样`） |
+| `shape[5]` | 另一个 `createShape` 声明的形状，必须已经声明过 |
+| `ngon(sides: 7)` | 内联写一个；没写的参数在类型与对象自己的形状相同时沿用它的值，类型不同时用该类型的默认值 |
+
+* 两端都必须是能落成路径轮廓的形状（`path` / `points` / 生成函数）。基本形状 `rect` / `round` 不是轮廓，写不出来——`identity` 也就要求对象本身借的是一份 `createShape`。
+* 两端一样没有意义，直接报错；`identity` 只用一次也可以，例如 `(identity, cross)` 或 `(cross, shape[1])`，不必两头都写全。
+* **一个形状只能被一个对象变形**：形状轨道按形状存，共用一份 `createShape` 的两个对象各变各的会撞车，编译器会让你给其中一个另开一份。
+* 区间语义与 5.4.3 一致：只在区间内有效，区间结束回到 `identity`；要停在新形状上，就让后一段从前一段的终点接下去。
+* `identity` 也能用在位置与尺寸上：`animateParameter(0, 600, object: obj(1), parameter: object.y, value: (identity, 0.7))`。它解析成对象在 `createObject` 里写的那个值，所以两端单位（percent / px）要一致。
 
 **变换方式**用 `type:` 写在 `animateParameter` 上，可以省略：
 
 | `type` | 别名 | 做法 | 特点 |
 | --- | --- | --- | --- |
-| `align` | `linear` / `vertex` | 两边各自按弧长重采样到同样点数、**尖角单独占点**，再找一个循环位移把相似的地方对上，逐点插值 | 尖角保持尖，对 `blend` 是线性的（`.wmb` 只要两个关键帧）；要求两边子路径数相同 |
+| `align` | `linear` / `vertex` | 两边各自按弧长重采样，**尖角单独占点**，角点之间用单调 DP（needleman-wunsch 式，允许跳过）配成一条保持顺序的对应，再逐点插值 | 尖角保持尖，对 `blend` 是线性的（`.wmb` 只要几个关键帧）；要求两边子路径数相同 |
 | `field` | `sdf` / `distance` / `blob` | 两边各算一张有符号距离场，混合距离场再用 marching squares 抽零等值线 | 不需要建立对应：洞可以张开、裂开、消失；代价是尖角被磨圆、每个环固定 48 点、轨道要烘得密（体积大一个量级） |
 | 省略 | — | 能 `align` 就 `align`，不能就退到 `field` | 想省体积就省略，想固定观感就写明 |
 
-* `type:` 只能出现在 morph 的 `blend` 上：写到 `object.shape.inner` 这种普通参数上会报错；同一个形状的两段动画写了两种不同 `type` 也会报错（一份轨道只能有一种做法）。
-* `blend` 超出 0..1 会被挡下来；`from` 和 `to` 是同一个形状也没意义，同样报错。
-* 体积参考：`charts\demo\shape-blend.wmc` 里两段 align 合计 45 KB，一段 4 秒的 field 变形 407 KB。field 的 `blend` 按 16 ms 布点、弯曲得厉害的地方再补帧（容差 5e-4），`--diff` 上 align 是 0.00000、field 是 0.00056。
+* `type:` 只能出现在 `object.shape` 上：写到 `object.shape.inner` 这种普通参数上会报错。
+* 体积参考：`charts\demo\shape-blend.wmc` 里两段 align 合计约 45 KB，一段 4 秒的 field 变形 400 KB 上下。field 的步长按 16 ms 布点、弯曲得厉害的地方再补帧（容差 5e-4），`--diff` 上 align 是 0.00000、field 是 0.00056。
 * 完整示例 `charts\demo\shape-blend.wmc`：星 → 七边形（省 `type`）、十字 → 箭头（显式 `align`）、带洞方块 → 六边形（自动退到 `field`）。
+
+**v13 的 `createShape(type: morph, from:, to:)` 已移除**，`object.shape.blend` 也随之消失：形状本身不再是参数，一段区间直接说清从哪个形状到哪个形状。旧谱面会报 `createShape 不再有 type: morph`。
 
 ## 5.5 出场时间与窗口：`showObject(...)`
 

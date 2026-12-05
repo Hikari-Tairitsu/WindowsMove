@@ -13,7 +13,7 @@
 | `demo\modules.wmc` | 模块玩法：`#include <core>` + `using namespace core`，颜色与形状都从库里借 |
 | `demo\shapes-any.wmc` | 任意形状：顶点表、路径命令（带洞）、生成函数、行内写法与描边 |
 | `demo\shape-morph.wmc` | 形状会动：生成函数的参数写进 `animateParameter`，连续参数滑、整数参数跳 |
-| `demo\shape-blend.wmc` | 形状互变：`type: morph` + `object.shape.blend`，align 与 field 两种做法并排 |
+| `demo\shape-blend.wmc` | 形状互变：`parameter: object.shape` + `value: (identity, …)`，align 与 field 两种做法并排 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -105,20 +105,20 @@ animateParameter(0, 3000, object: obj(2), parameter: object.shape.sides, value: 
 
 ## 形状之间变形
 
-两个形状可以互相变成对方，用的是同一个 `animateParameter` 机制，参数叫 `blend`：
+整个形状是一组参数：`parameter: object.shape`，`value:` 的两端各写一个形状，`identity` 是对象自己的形状。
 
 ```
 createShape(index: 0, type: star, points: 5, inner: 0.42)
-createShape(index: 1, type: ngon, sides: 7)
-createShape(index: 2, type: morph, from: 0, to: 1)
 
-animateParameter(0, 1200, object: obj(1), parameter: object.shape.blend, value: (0, 1))
+animateParameter(0, 1200, object: obj(1), parameter: object.shape,
+                 value: (identity, ngon(sides: 7)))
 ```
 
-* `blend` 0 = from、1 = to，两端就是谱面写的轮廓本身；静止态可以写 `blend:` 固定住。
-* `type: align`（默认优先）建立对应后逐点插值：尖角保持尖，对 `blend` 线性，体积最小；
+* 两端可以写 `identity`、`shape[N]`，或者内联一个 `ngon(sides: 7)`；只写一两端也行。
+* 两端就是谱面写的轮廓本身，不是近似，所以静止态与动画首尾都精确。
+* `type: align`（默认优先）建立对应后逐点插值：尖角保持尖，对 blend 线性，体积最小；
   两边子路径数不同时自动退到 `type: field`：混距离场再抽等值线，洞可以张开或消失，代价是尖角变圆、轨道大一个量级。
-* `type:` 省略时有 align 用 align，用不了才退 field；同一形状的两段动画不能写两种 `type`。
+* 一个形状只能被一个对象变形（轨道按形状存），要各变各的就各写一份 `createShape`。
 
 演示谱面：`charts\demo\shape-blend.wmc`（星 → 七边形、十字 → 箭头、带洞方块 → 六边形）。
 

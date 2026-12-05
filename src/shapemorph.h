@@ -1,17 +1,19 @@
 #pragma once
 
 // Turning one outline into another -- the algorithm behind
-// `animateParameter(..., parameter: object.shape.blend, value: (0, 1))`.
+// `animateParameter(..., parameter: object.shape, value: (identity, cross))`.
 //
 // Two ways to do it, because they fail in different places:
 //
 //   Align  Builds a correspondence and slides the vertices along it. Both
 //          outlines are flattened and resampled to the same number of points,
-//          with corners kept as points of their own, and a cyclic shift is
-//          chosen so that like sits on like. Sharp corners stay sharp, the
-//          result is exactly A at blend 0 and exactly B at blend 1, and it is
-//          *linear* in blend -- which is why the compiled track needs only two
-//          keys. Needs the same number of subpaths on both sides.
+//          with corners kept as points of their own; the corners are then
+//          matched by a monotone (needleman-wunsch style) alignment that may
+//          skip one on either side, and the rest follows by arc length. Sharp
+//          corners stay sharp, the result is exactly A at blend 0 and exactly B
+//          at blend 1, and it is *linear* in blend -- which is why the compiled
+//          track needs only a few keys. Needs the same number of subpaths on
+//          both sides.
 //
 //   Field  Turns both into signed distance fields, blends the fields and traces
 //          the zero contour. It never builds a correspondence, so a hole may
