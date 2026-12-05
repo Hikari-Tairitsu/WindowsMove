@@ -3564,3 +3564,112 @@ build 0 error 0 warning；--selftest [PASS] (0 failure(s))；charts 下 11 份�
    - 「template 扔给插件」：作废——模板属编译层，内核自己展开。
    - 「插件轨迹以文本形式交回」：不成立——化归回 movePosition 是绕圈，化归成
      animateParameter 会改形状。
+================================================================================
+2026-12-05  缓动搬出内核：ABI 5 的 function 通道 + easings 插件
+================================================================================
+【一句话】内核里只剩 linear，sine / cubic / back / elastic / bounce … 全部变成外置插件
+`easings`；为此把契约里一直"占名字但拒收"的 `function.*` 真正实现了。提交 eb7d2b5。
+
+【一、为什么是缓动】
+用户的原话是「原来已有但移出内核的功能打包成插件」。核过一遍，候选只有两族：
+1) 缓动 / 切线（`tangent(mod: …)`，内核里曾完整实现 30+ 名字）——本次打包；
+2) `movePosition` / `controlSize` / `controlState` —— 既定口径是「编译层 / 库级写法」，
+   不是插件，且移出去要牵扯单位解析（ms/s/bt、px/pt/%）与 bpm 依赖，属结构性改动，
+   不动。`charts\` 下没有任何谱面用 `mod:`，迁移零成本。
+
+【二、先立标准再动手：黄金样本】
+改动前用旧内核跑 50 个曲线名各一次（探针谱面 Duration:2000，`--check` 按 250ms 打 9 行
+采样），存 `E:\DoubaoScratch\gold\old\`。搬完之后用带 `#plugin easings(1.0)` 的同款探针
+重跑并逐文件比对：**50/50 完全一致，0 处偏差**。这一步是这次改动唯一的"正确性证据"。
+
+【三、ABI 5：function 通道】
+- `include\wmove_plugin.h`：`WMOVE_PLUGIN_ABI` 4→5；`WM_ENTRY_FUNCTION = 6` 从拒收改为
+  派发；新增 `typedef double (*WmCurveFn)(void* user, double u);`，`WmEntry` 追加第 6 个
+  字段 `curve`。
+- 语义上是**唯一一个不需要 expand 的扩展点**：曲线是纯函数（进度进、进度出），内核自
+  己采样，所以插件只贡献数学。推论有三条，都写进了注释与文档：
+  1) `.wmb` 不需要存曲线，只存采样好的矩形 —— 播放器永远不需要 easings；
+  2) table 档可以完全无视这类插件（`--diff` 仍是 0.00 px 偏差）；
+  3) 反过来，`.wmb` 里照样记着「declared easings(1.0)」，因为清单是谱面的声明，不是
+     播放期的依赖。
+- `src\plugins.cpp`：`Entry` 增 `curve`；`CurveProvided` / `ActiveCurveNames` /
+  `BindCurve` / `CurveKey`（小写 + 去非字母数字，注册与查找共用同一规范化，所以插件可
+  注册面向人的 `cubic-out`）；`Refusal()` 只剩 Style / Template / Render；`AddPlugin`
+  规则改为「Function 必须有 curve、可以没有 expand；非 Function 必须有 expand、curve
+  必须为空」。
+- 一个刻意的区分：曲线名必须 `#plugin` 声明才可用（与 shape / track 一致），但**没声明
+  时的报错会点名插件**（「这个曲线由插件 easings 提供，谱面最前面写 #plugin easings」），
+  而不是含糊的"拼错了"；内核自己只有 linear，这个也直说。
+- 为什么不用 statement 把缓动"化归"掉：`tangent` 是声明式语句，不是动作，化归会变成
+  逐帧参数，等于把采样搬进谱面。曲线属于"机制里的一小块"，正好是一条纯函数通道。
+
+【四、内核收窄：删 34 条曲线 + 50 行别名表】
+- `src\chart.h`：删 `enum class GroupMod` 与 `GroupModName`，换 `struct GroupCurve
+  { name, fn, user }`；`Group::mod` → `Group::curve`。
+- `src\chart.cpp`：整段删掉 `kPi` / `EaseInOut` / 各家族实现 / `EaseProgress(GroupMod)` /
+  `GroupModNameText` / `ParseGroupMod` 别名表；换入 `ResolveCurve`（linear / none / 空 →
+  无线，其余走 `plugins::BindCurve`）。
+- 一个 MSVC 坑：`EaseProgress(const GroupCurve&, double)` 第一次放在匿名 namespace 里，
+  与 `chart.h` 的同名声明冲突，报 `C2668 对重载函数的调用不明确`。修法是把它挪到
+  `} // namespace` 之后，并把 chart.h 里那条前置声明删掉。
+- **行为变更一处（有意）**：两条轨迹交叉淡入的权重，原先只认 `transform` 家族，现在
+  「组上挂什么曲线就按什么走」。挂 `transform` 的结果不变；挂别的会真的生效。代码注释
+  与 SYNTAX 都写明了这是放宽。
+
+【五、easings 插件的形状】
+- `plugins\easings\easings.cpp`（约 340 行）：曲线函数**逐字搬**自内核，一个字符没改
+  ——包括那个非标准的 `EaseInOut`（前半段 `in(2t)*0.5`，后半段 `1-out(2-2t)*0.5`，
+  不是余弦型）。保真是硬要求，否则黄金比对过不去。
+- 53 条名字共用十几个函数：`#define EASE(name, fn) { name, WM_ENTRY_FUNCTION, nullptr,
+  nullptr, nullptr, &fn }`，含 `ease` / `easein` / `easeout` / `easeinout`、`sin` 等别名，
+  外加 `transform` / `transform-in` / `transform-out` / `cross` / `crossfade`。
+- `read_chunk = nullptr`：这类插件没有自己的 `.wmb` 数据块。
+- `plugins\plugins.txt` 加一行，`build.bat` 加一条编译命令。`--plugins` 现在显示
+  `installed: 3`：`basic-shapes`（4 形状 + `basicRow`）、`path-move`（`bezierMove`）、
+  `easings`（53 条 `function`）——`star-pack` 不在这份清单里，它是编进 exe 的内置插件。
+
+【六、自测怎么改的】
+- 放弃"数值表"式断言（那是内核自带曲线时的写法），改成两类：
+  1) 曲线归属：linear 仍走内核（中点 200）；`mod: wibble` 报「内核只有 linear」；
+     `mod: sine` 未声明时报「由插件…」+「#plugin」。只查这两个片段，不查具体插件名
+     —— easings.dll 与测试夹具都提供 sine，谁先装谁被点名，那是安装顺序，不是契约。
+  2) 行为：`mod: easein`（SineIn）让半程中点明显滞后（300 vs 209）。
+- 夹具 `RegisterTestCurves`：进程内注册 `selftest-curves` v1.0，提供 `sine` / `easein` /
+  `crossfade`。这样 selftest 不依赖 `bin\plugins\easings.dll` 在不在。
+- 踩坑记录（写下来省得下次再踩）：
+  * 带 `#plugin` 的谱面必须走 `ParseChartSource`（selftest 里的 `ParseCase`），
+    `ParseChartText` 不跑预处理器，会报"不认识 sine"。
+  * `#plugin` 只能在文件最前面，中途插入报「#plugin 要写在文件最前面」。
+  * 一次"顺手优化"把 `mod: easein` 改成 `mod: sine` 导致中点断言失败——因为 sine 的
+    inout 在 u=0.5 恰好等于 0.5，缓动对中点无效。教训：换曲线等于换语义，不能当等价重构。
+
+【七、验证清单（本次全绿）】
+- `build.bat`：0 error / 0 warning C，产物 `bin\plugins\easings.dll`（135168 字节）。
+- `--selftest`：`[PASS] (0 failure(s))`。
+- 黄金比对：50 个曲线名 × 9 个采样点，与迁移前逐字一致。
+- `charts\` 全部 12 份 `.wmc` 过 `--check`；`easing-curves.wmc` 另过 `--compile` 与
+  `--diff`（`position / size max deviation 0.00 px`）。
+- 端到端手验：`#plugin easings(1.0)` + `bezierMove` 挂组 + `mod: bounceout`，采样出现
+  回摆 —— 证明 track 通道与 curve 通道可以叠加。
+
+【八、新增示例】
+`charts\demo\easing-curves.wmc`：六条同起同止、只有 `mod` 不同的轨迹（linear / sine /
+cubic-out / back-out / elastic-out / bounce-out）并排跑，另加一条 `controlSize` 用
+elastic-out 收尾，证明缓动不只管位置。注释里写了"为什么曲线是插件"的三句话版本。
+
+【九、文档改了什么】
+- `SYNTAX.md`：`function.*` 从"这一版不收"移到"已经能用的四类"；补一段讲曲线是纯函数、
+  不需要 expand、`.wmb` 不存曲线；第 8 节开头声明"除 linear 外全由 easings 提供"；8.2 末
+  尾注明公式就是插件实现且逐字保真；交叉淡入那条从"只有 transform 生效"改为"挂什么走
+  什么"；错误表里 `mod` 不认识一条改成两种话术；完整示例补 `#plugin easings(1.0)`。
+- `README.md`：随构建产出的插件 2→3，扩展点 3→4 类，并点明"包括缓动：内核自己只认
+  linear"。
+- `charts\README.md`：新增"缓动曲线也是插件"一节与示例表格行。
+
+【十、留下的口子】
+- `SYNTAX.pdf` 仍停在 2026-12-04，没重新生成（源是 SYNTAX.md，仓库内无脚本）。
+- 曲线目前只能"按时长比例"，不能"按绝对时间"；也没做 `mod:` 带参数（如自定义 back 的
+  过冲量）——插件接口是 `double f(void*, double u)`，够用但表达力有限，需要时加一个
+  `params` 字段即可（会再动一次 ABI）。
+- `style.*` / `template.*` / `render.*` 仍在拒收清单里，没动。
+- 老问题照旧：偶发 flaky 的 `resume restarted at …ms instead of 1500`（约几十次一遇）。
