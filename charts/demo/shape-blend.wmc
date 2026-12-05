@@ -1,3 +1,6 @@
+#plugin basic-shapes(1.0+)
+// star / ngon / arrow / cross 来自 basic-shapes 插件，内核本身不认识这四个名字。
+
 // 形状变身：整个轮廓作为一个参数组来动画，仍然走 animateParameter。
 //
 //   animateParameter(0, 1600, object: obj(1),

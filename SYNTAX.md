@@ -49,16 +49,23 @@ movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
 - 声明是**许可**也是**要求**：没声明的插件不加载，写了个没装的名字会报「没有安装」，版本不够会报「要的是 X，装的是 Y」
 - `.wmb` 从 v13 起记下这份清单，播放器据此知道该加载谁
 
-插件能扩展的东西按种类分名：`shape.*`（参数化轮廓）、`style.*`（阴影、发光这类效果层）、`template.*`（预填对象模板）、`statement.*`（自己的语句）、`render.*`（只负责画）。名字按种类隔开，所以 `shape.star` 与 `style.star` 互不干扰。
+插件能扩展的东西按种类分名：`shape.*`（参数化轮廓）、`statement.*`（自己的语句），这两个内核真的会派发；`style.*`（效果层）、`template.*`（对象模板）、`render.*`（只负责画）、`function.*`（自己的缓动曲线）这一版**不收**——见下面的"没有派发通道的种类"。名字按种类隔开，所以 `shape.star` 与 `style.star` 互不干扰。
 
-已经能用的是 `shape.*`：`charts\demo\plugin-star.wmc` 里的 `type: pentagram` 就来自内置插件 `star-pack`——程序里没有这个形状，谱面声明后它才存在。
+已经能用的两类：
+
+- `shape.*`：`charts\demo\plugin-star.wmc` 里的 `type: pentagram` 来自内置插件 `star-pack`；`star` / `ngon` / `arrow` / `cross` 来自外置插件 `basic-shapes`。程序里没有这些名字，谱面声明后它们才存在。
+- `statement.*`：插件自己的动词。`charts\demo\plugin-syntax.wmc` 里的一行 `basicRow(index: 10, object: 20, …)` 会被插件换成八行 `createShape` / `createObject`，之后动画、编译、`.wmb` 全都不用知道有插件这回事。
 
 规则是"谁提供功能，谁负责完备"：
 
-- 每个扩展点都必须提供 `expand`（编译期烘焙），把结果写成内核认识的路径命令与数字；`render` 只是程序模式下的绘制钩子，不能代替烘焙
-- 声明了 `render` 却没有 `expand` 的插件会被直接拒收，因为这样的功能进不了 `.wmb`
+- 每个扩展点都必须提供 `expand`（编译期烘焙），把结果写成内核认识的东西：形状写成路径命令，语句写成谱面文本；`render` 只是程序模式下的绘制钩子，不能代替烘焙
+- 语句类扩展点交回的是**谱面文本**（一行一条），内核原地替换那条语句再照常解析；交回空文本是一个错误，不是"什么都不做"
 - 插件画不出东西、报错或返回空结果时，编译会失败并转述插件自己的话，绝不静默降级
 - 内核不为插件补课：它只负责忠实搬运，不替插件猜几何、平滑轮廓或修正参数
+
+### 没有派发通道的种类
+
+`style` / `template` / `render` / `function` 在契约里占着名字，但这一版内核没有对应的调用点。装了这样的插件，注册会**失败并说明原因**，而不是被接受之后永远不被调用——一个收了却兑现不了的承诺，比直接说不更糟。等内核真的有了特效层、对象模板或插件曲线，再把它们放开。
 
 插件也可以扩展 `.wmb` 本身：烘焙时用 `emit_chunk` 交一段自己的字节，内核原样存进 `.wmb`（v14 起）、不解释内容。**代价是必须同时写播放端**——插件要提供 `read_chunk` 把那段字节读回来并校验。少了这一半，任何带该数据块的文件都会在打开时被拒绝，而不是带着一个空洞开始播放：
 
@@ -66,7 +73,19 @@ movePosition(0, 1000, 0.2, 0.5, 0.4, 0.5)   ← 动作语句
 - 装了插件但它读不懂自己的数据（版本不同、长度不对）→ 拒绝
 - `.wmb` 清单里的插件没装、或版号不满足 → 拒绝
 
-对写插件的人：契约在 `include\wmove_plugin.h`，是纯 C 的，不依赖任何 C++ 类型；内置插件 `src\builtin_plugins.cpp` 就是照着它写的（`shape.pentagram` 会顺手写一块自己的数据并在加载时校验），可以当模板。
+对写插件的人：契约在 `include\wmove_plugin.h`，是纯 C 的，不依赖任何 C++ 类型；方便工具（参数读取、多边形、语句文本、参数拆分）在 `include\wmove_plugin_util.h`，header-only、零链接依赖。两个现成的例子：内置的 `src\builtin_plugins.cpp`（`shape.pentagram`，会顺手写一块自己的数据并在加载时校验）和第一个外置插件 `plugins\basic-shapes\basic_shapes.cpp`（四个形状 + 一条语句）。
+
+### 插件是 DLL，装在哪里
+
+插件是真正的动态库，不是编译进程序的东西：
+
+- 安装目录是 `<exe 所在目录>\plugins`，安装单是同目录的 `plugins.txt`，一行一个 `名字 = 文件.dll`，`//` 开头是注释
+- 装好不等于启用：DLL 会被载入（`LoadLibraryExW`，搜索路径只含它自己的目录和 System32，不搜当前目录和 PATH），但里面的东西要等谱面写 `#plugin` 才够得着
+- 安装单里的名字和 DLL 自称的名字不一致时拒绝注册，防止拿错文件
+- 一个装坏了的插件不会让程序崩：`--plugins` 会把它列在"加载问题"里，而不用它的谱面照常播放
+- `--plugins` 打印安装目录、已装插件、每个插件提供的扩展点，以及加载过程中的问题
+
+改了插件要重编 DLL 重新拷贝，改的是契约（`wmove_plugin.h` 里的 `WMOVE_PLUGIN_ABI`）则版号会变，旧 DLL 会被拒绝而不是被误调用。
 
 ---
 
@@ -585,7 +604,7 @@ createShape(index: 3, type: ngon, sides: 6)
 * 贝塞尔是原生支持的，不会被折线近似。
 * 报错会指到具体字符位置，例如 `path 必须以 M 开头（第 1 个字符）`。
 
-**生成函数**把参数换成几何，目前内置：
+**生成函数**把参数换成几何。下面四个由外置插件 `basic-shapes` 提供，谱面最前面要写 `#plugin basic-shapes(1.0+)`：
 
 | 类型 | 参数 | 形状 |
 | --- | --- | --- |
@@ -594,16 +613,18 @@ createShape(index: 3, type: ngon, sides: 6)
 | `arrow` | `shaft`（杆高比例，默认 0.45）、`head`（箭头长比例，默认 0.36） | 朝右的箭头 |
 | `cross` | `arm`（臂宽比例，默认 0.34） | 十字 |
 
-生成函数是**插件**：编译器实现（`shapegen.cpp`）只有注册与调用，具体参数解析放在 `shapegen_gallery.cpp`；写一个新的形状族只要加一个 `Builder` 并 `Registrar` 注册，编译器本身一行都不用改：
+生成函数是**插件**：`src\shapegen.cpp` 只有注册与调用，这四个名字本身在 `plugins\basic-shapes\basic_shapes.cpp` 里。写一个新的形状只要在自己的插件里加一条 `WM_ENTRY_SHAPE` 并导出 `wmove_plugin_register`，内核一行都不用改：
 
 ```cpp
-// 自己的 shapegen_xxx.cpp
-bool BuildGear(const wmove::shapegen::Request& req,
-               std::vector<wmove::platform::PathOp>& out, std::wstring& why);
-const wmove::shapegen::Registrar gGear(L"gear", &BuildGear);   // 之后就能写 type: gear
+// plugins\my-shapes\my_shapes.cpp
+int Gear(void*, const WmRequest* req, const WmSink* sink, WmError* err) {
+    /* 读参数，算几何，sink->move_to / line_to / close_path */
+    return 1;
+}
+const WmEntry kEntries[] = { { L"gear", WM_ENTRY_SHAPE, nullptr, &Gear, nullptr } };
 ```
 
-`Request` 提供 `Take` / `TakeFraction` / `TakeCount` / `Get`，参数名和取值范围由生成函数自己决定；没注册的名字会报错并列出所有可用名字。把 `shapegen_gallery.cpp` 从 `build.bat` 里去掉，`star` 等形状就从这个语言的词表里消失。
+参数名和取值范围由插件自己决定（`wmove_plugin_util.h` 提供 `TryCount` / `TryFraction` / `Polygon` 这些便利）；谱面用了没声明的插件形状，报错会点名是哪个插件提供的。把 `basic-shapes` 从安装单里删掉，`star` 等形状就从这个语言的词表里消失。
 
 **内部只有一种表示**：三种写法都编译成同一张路径表（`M/L/Q/C/Z` + 三点坐标），`.wmb` 里也只存这一份；同一个 `createShape` 被多个对象引用时，对象只记形状编号。所以填充、渐变、`border` 描边、`fill.type: img` 的裁剪、缩放动画对三种写法是完全一致的。
 

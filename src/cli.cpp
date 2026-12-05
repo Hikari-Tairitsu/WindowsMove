@@ -32,6 +32,31 @@ void PrintMonitors() {
     }
 }
 
+void PrintPlugins() {
+    const std::vector<std::wstring> problems = wmove::plugins::InstalledProblems();
+    const std::vector<wmove::plugins::Plugin> list = wmove::plugins::List();
+    printf("directory: ");
+    WriteStdout(wmove::plugins::InstallDirectory());
+    printf("\n");
+    printf("installed: %zu\n", list.size());
+    for (const wmove::plugins::Plugin& plugin : list) {
+        printf("  %-16ls %-6ls  %ls\n", plugin.name.c_str(), plugin.versionText.c_str(),
+               plugin.origin.c_str());
+        for (const wmove::plugins::Entry& entry : plugin.entries) {
+            printf("      %-9ls %ls\n", wmove::plugins::KindName(entry.kind),
+                   entry.name.c_str());
+        }
+    }
+    if (!problems.empty()) {
+        printf("problems :\n");
+        for (const std::wstring& problem : problems) {
+            printf("  ! ");
+            WriteStdout(problem);
+            printf("\n");
+        }
+    }
+}
+
 void PrintChartSummary(const wmove::Chart& chart) {
     printf("params  : %zu   moves: %zu   sizes: %zu   objects: %zu   shows: %zu   "
            "pairs: %zu   clocks: %zu   colors: %zu   shapes: %zu\n",

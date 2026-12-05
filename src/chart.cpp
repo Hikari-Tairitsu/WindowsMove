@@ -3648,11 +3648,14 @@ bool ParseShapeArgs(const std::vector<std::wstring>& args, bool chartPercent,
     }
     // `points` means a vertex list only for a polygon. A generator such as `star`
     // uses the same word for its spike count, so it is handed over untouched.
+    // "A generator" now includes shapes a plugin provides: the kernel cannot tell
+    // from the name alone whether `star` came from a built-in table or a DLL, and
+    // it must not decide the meaning of `points` by which one it was.
     if (hasPoints) {
         const std::wstring n = Lower(typeText);
         const bool polygonType =
             n.empty() || n == L"polygon" || n == L"poly" || n == L"points";
-        if (!polygonType && shapegen::Has(n)) {
+        if (!polygonType && (shapegen::Has(n) || plugins::ShapeProvided(n))) {
             params.push_back({L"points", pointsText});
             hasPoints = false;
         }
@@ -3955,6 +3958,90 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{},
                                  hasTag ? tag : GroupTag{}, t));
+    }
+
+    // A verb the kernel does not know may be a plugin's. Ask here, once, and put
+    // the plugin's own statements in its place: everything below this line sees
+    // ordinary statements, which is why a plugin can add syntax without any
+    // other part of the front end learning about plugins.
+    //
+    // The plugin is handed the argument list exactly as it was written (one
+    // param with an empty key). Splitting it is the plugin's business -- it owns
+    // this verb, including what its arguments mean.
+    {
+        std::size_t expanded = 0;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (items[i].kind != ItemKind::Statement) {
+                continue;
+            }
+            const std::size_t open = items[i].text.find(L'(');
+            std::wstring verb = open == std::wstring::npos ? items[i].text
+                                                           : items[i].text.substr(0, open);
+            Trim(verb);
+            const std::wstring lower = Lower(verb);
+            if (lower.empty() || !plugins::StatementProvided(lower)) {
+                continue;
+            }
+            if (ParenDepth(items[i].text) != 0) {
+                error = AtLine(items[i].line, L"插件语句 “" + verb +
+                                                  L"” 的括号要在一行里写完");
+                return false;
+            }
+            if (open == std::wstring::npos || items[i].text.back() != L')') {
+                error = AtLine(items[i].line, L"插件语句 “" + verb + L"” 要写成 “" + verb +
+                                                  L"(...)”，后面不要再跟 <…>");
+                return false;
+            }
+            const std::wstring args =
+                items[i].text.substr(open + 1, items[i].text.size() - open - 2);
+
+            std::vector<std::pair<std::wstring, std::wstring>> params;
+            params.emplace_back(std::wstring(), args);
+
+            std::wstring grownText;
+            std::wstring why;
+            if (!plugins::ExpandStatement(lower, params, grownText, why)) {
+                error = AtLine(items[i].line, why);
+                return false;
+            }
+
+            // One statement per line; blank lines and // comments are dropped.
+            std::vector<Item> grown;
+            std::size_t at = 0;
+            while (at <= grownText.size()) {
+                std::size_t end = grownText.find(L'\n', at);
+                if (end == std::wstring::npos) {
+                    end = grownText.size();
+                }
+                std::wstring piece = grownText.substr(at, end - at);
+                at = end + 1;
+                const std::size_t comment = piece.find(L"//");
+                if (comment != std::wstring::npos) {
+                    piece.erase(comment);
+                }
+                Trim(piece);
+                if (piece.empty()) {
+                    continue;
+                }
+                Item made = items[i];
+                made.kind = ItemKind::Statement;
+                made.text = piece;
+                grown.push_back(std::move(made));
+            }
+            if (grown.empty()) {
+                error = AtLine(items[i].line, L"插件语句 “" + verb + L"” 只展开了空行");
+                return false;
+            }
+            if (++expanded > 4096) {
+                error = AtLine(items[i].line,
+                               L"插件语句 “" + verb + L"” 展开了太多次，可能是插件自己套自己");
+                return false;
+            }
+            items.erase(items.begin() + static_cast<std::ptrdiff_t>(i));
+            items.insert(items.begin() + static_cast<std::ptrdiff_t>(i), grown.begin(),
+                         grown.end());
+            --i;   // the first expansion is looked at again, in case it is a plugin's too
+        }
     }
 
     std::vector<Call> calls;

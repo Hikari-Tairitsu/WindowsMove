@@ -25,6 +25,18 @@ wmove::platform::Rect FrameOf(wmove::platform::WindowId id) {
     return wmove::platform::Frame(id);
 }
 
+// An entry's bake callback, for the tests that only care whether a kind is
+// accepted. Never called: those plugins are refused before anyone can use them.
+int DummyExpand(void*, const WmRequest*, const WmSink*, WmError*) { return 1; }
+
+// Charts are written as strings in this file, so most of them go straight to the
+// parser. A chart that declares a plugin cannot: `#plugin` is the preprocessor's
+// line, and handing it to the parser would be an unknown directive. These go
+// through the same front end a file on disk does.
+bool ParseCase(const std::wstring& text, wmove::Chart& chart, std::wstring& error) {
+    return wmove::ParseChartSource(text, L"selftest.wmc", chart, error);
+}
+
 } // namespace
 int RunSelfTest() {
     int failures = 0;
@@ -1585,7 +1597,7 @@ int RunSelfTest() {
               L"shape: 0)\nanimateParameter(0, 500, object: object[0], "
               L"parameter: object.shape.inner, value: (0.2, 0.5))\n",
               L"生成函数形状", "animateParameter shape param on a literal outline" },
-            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+            { L"#plugin basic-shapes(1.0+)\nUnits:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
               L"layer: 0)\ncreateShape(index: 0, type: star, points: 5, inner: 0.42)\n"
               L"createObject(index: 0, size: (width: 10, height: 10), position: (x: 0, y: 0), "
               L"shape: 0)\ncreateObject(index: 1, size: (width: 10, height: 10), "
@@ -1593,7 +1605,7 @@ int RunSelfTest() {
               L"animateParameter(0, 500, object: object[0], parameter: object.shape.inner, "
               L"value: (0.42, 0.1))\n",
               L"共用", "animateParameter shape param on a shared shape" },
-            { L"Units:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
+            { L"#plugin basic-shapes(1.0+)\nUnits:ms\nDuration:1000\ncreateWindow(index: 0, x: 0, y: 0, width: 10, height: 10, "
               L"layer: 0)\ncreateShape(index: 0, type: star, points: 5, inner: 0.42)\n"
               L"createObject(index: 0, size: (width: 10, height: 10), position: (x: 0, y: 0), "
               L"shape: 0)\nanimateParameter(0, 500, object: object[0], "
@@ -1603,7 +1615,7 @@ int RunSelfTest() {
         for (const AnimBad& b : animBad) {
             wmove::Chart bc;
             std::wstring err;
-            if (wmove::ParseChartText(b.text, bc, err)) {
+            if (ParseCase(b.text, bc, err)) {
                 printf("[FAIL] accepted: %s\n", b.what);
                 ++failures;
             } else if (err.find(b.needle) == std::wstring::npos) {
@@ -2247,7 +2259,7 @@ int RunSelfTest() {
             // path table, so only the path itself needs checking here.
             wmove::Chart anyShape;
             const std::wstring anySource =
-                L"Units:ms\n"
+                L"#plugin basic-shapes(1.0+)\nUnits:ms\n"
                 L"Duration:1000\n"
                 L"CoordUnits:percent\n"
                 L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
@@ -2264,7 +2276,7 @@ int RunSelfTest() {
                 L"createObject(index: 3, size: (width: 0.2, height: 0.2),"
                 L" position: (x: 0.7, y: 0.5), fill: (type: color, color: 0),"
                 L" shape: (type: ngon, sides: 6))\n";
-            if (!wmove::ParseChartText(anySource, anyShape, error)) {
+            if (!ParseCase(anySource, anyShape, error)) {
                 printf("[FAIL] any shape: ");
                 WriteStdout(error);
                 printf("\n");
@@ -2361,7 +2373,7 @@ int RunSelfTest() {
                     L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
                     L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), shape: 0)\n",
                     badGen, badGenErr) &&
-                badGenErr.find(L"star") != std::wstring::npos;
+                badGenErr.find(L"rectangle") != std::wstring::npos;
             if (!pathRejected) {
                 printf("[FAIL] any shape: a path not starting with M was accepted\n");
                 ++failures;
@@ -2370,6 +2382,27 @@ int RunSelfTest() {
                 ++failures;
             } else {
                 printf("[OK] any shape: bad path and unknown generator are explained\n");
+            }
+
+            // `star` is not the kernel's word any more. A chart that uses it
+            // without declaring the plugin must be told which plugin to declare,
+            // not given a shrug.
+            wmove::Chart undeclared;
+            std::wstring undeclaredErr;
+            const bool pluginHinted =
+                !wmove::ParseChartText(
+                    L"Units:ms\nDuration:1000\n"
+                    L"createColor(index: 0, type: pure, rgb: \"#112233\")\n"
+                    L"createShape(index: 0, type: star, points: 5)\n"
+                    L"createObject(index: 0, size: (width: 0.2, height: 0.2),"
+                    L" position: (x: 0.1, y: 0.1), fill: (type: color, color: 0), shape: 0)\n",
+                    undeclared, undeclaredErr) &&
+                undeclaredErr.find(L"basic-shapes") != std::wstring::npos;
+            if (!pluginHinted) {
+                printf("[FAIL] any shape: star without #plugin is not explained\n");
+                ++failures;
+            } else {
+                printf("[OK] any shape: star without #plugin names the plugin that provides it\n");
             }
 
             // An undeclared number is an error, not a silent rectangle.
@@ -2402,7 +2435,7 @@ int RunSelfTest() {
     // difference the author asked for.
     {
         const wchar_t* modesChart =
-            L"Units:ms\nDuration:2000\nCoordUnits:percent\n"
+            L"#plugin basic-shapes(1.0+)\nUnits:ms\nDuration:2000\nCoordUnits:percent\n"
             L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.4, height: 0.3, layer: 0)\n"
             L"createWindow(index: 1, x: 0.5, y: 0.5, width: 0.3, height: 0.2, layer: 1)\n"
             L"createColor(index: 0, type: pure, rgb: \"#224466\")\n"
@@ -2417,7 +2450,7 @@ int RunSelfTest() {
             L"movePosition(0, 2000, 0.5, 0.5, 0.6, 0.5)\n";
         wmove::Chart modes;
         std::wstring modesErr;
-        if (!wmove::ParseChartText(modesChart, modes, modesErr)) {
+        if (!ParseCase(modesChart, modes, modesErr)) {
             printf("[FAIL] modes: ");
             WriteStdout(modesErr);
             printf("\n");
@@ -2494,7 +2527,7 @@ int RunSelfTest() {
     // compiler baked -- the same curve, and a whole-number parameter steps.
     {
         const wchar_t* morphChart =
-            L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
+            L"#plugin basic-shapes(1.0+)\nUnits:ms\nDuration:1200\nCoordUnits:percent\n"
             L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
             L"createColor(index: 0, type: pure, rgb: \"#FFCC33\")\n"
             L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
@@ -2510,7 +2543,7 @@ int RunSelfTest() {
             L"value: (5, 9))\n";
         wmove::Chart morph;
         std::wstring err;
-        if (!wmove::ParseChartText(morphChart, morph, err)) {
+        if (!ParseCase(morphChart, morph, err)) {
             printf("[FAIL] shape track: ");
             WriteStdout(err);
             printf("\n");
@@ -2624,7 +2657,7 @@ int RunSelfTest() {
     // draws, and neither may disturb the object's rest outline.
     {
         const wchar_t* blendChart =
-            L"Units:ms\nDuration:1200\nCoordUnits:percent\n"
+            L"#plugin basic-shapes(1.0+)\nUnits:ms\nDuration:1200\nCoordUnits:percent\n"
             L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
             L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"
             L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
@@ -2644,7 +2677,7 @@ int RunSelfTest() {
             L"value: (identity, ngon(sides: 6)), type: field)\n";
         wmove::Chart blend;
         std::wstring err;
-        if (!wmove::ParseChartText(blendChart, blend, err)) {
+        if (!ParseCase(blendChart, blend, err)) {
             printf("[FAIL] shape blend: ");
             WriteStdout(err);
             printf("\n");
@@ -2785,14 +2818,14 @@ int RunSelfTest() {
             const auto rejects = [](const std::wstring& text, const wchar_t* what) {
                 wmove::Chart bad;
                 std::wstring reason;
-                if (wmove::ParseChartText(text, bad, reason)) {
+                if (ParseCase(text, bad, reason)) {
                     printf("[FAIL] shape blend: accepted %ls\n", what);
                     return false;
                 }
                 return true;
             };
             const std::wstring head =
-                L"Units:ms\nDuration:800\nCoordUnits:percent\n"
+                L"#plugin basic-shapes(1.0+)\nUnits:ms\nDuration:800\nCoordUnits:percent\n"
                 L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
                 L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"
                 L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
@@ -2875,7 +2908,7 @@ int RunSelfTest() {
     // read the declaration again.
     {
         const wchar_t* chain =
-            L"Units:ms\nDuration:3000\nCoordUnits:percent\n"
+            L"#plugin basic-shapes(1.0+)\nUnits:ms\nDuration:3000\nCoordUnits:percent\n"
             L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.8, layer: 0)\n"
             L"createColor(index: 0, type: pure, rgb: \"#44AAFF\")\n"
             L"createShape(index: 0, type: star, points: 5, inner: 0.42)\n"
@@ -2890,7 +2923,7 @@ int RunSelfTest() {
             L"animateParameter(2000, 2400, object: obj(0), parameter: y, value: (identity, 0.3))\n";
         wmove::Chart c;
         std::wstring err;
-        if (!wmove::ParseChartText(chain, c, err)) {
+        if (!ParseCase(chain, c, err)) {
             printf("[FAIL] identity chain: ");
             WriteStdout(err);
             printf("\n");
@@ -3221,6 +3254,73 @@ int RunSelfTest() {
                 printf("[OK] plugin chunks: .wmb carries the plugin's bytes, read back on "
                        "load, malformed payload or absent plugin refused\n");
             }
+        }
+        wmove::plugins::Deactivate();
+    }
+
+    // A plugin may add a verb of its own. The kernel never learns the word: the
+    // statement is replaced by the text the plugin writes, and everything after
+    // that point sees ordinary statements.
+    {
+        std::wstring reason;
+        const std::wstring head = L"Units:ms\nDuration:2000\n"
+                                  L"createWindow(index: 0, x: 0.1, y: 0.1, width: 0.8,"
+                                  L" height: 0.8, layer: 0)\n"
+                                  L"bindWindow(index: 0, target: self)\n"
+                                  L"createColor(index: 0, type: pure, rgb: \"#112233\")\n";
+
+        // 1) Without the plugin declared, the statement says who provides it.
+        wmove::Chart undeclared;
+        std::wstring undeclaredErr;
+        const bool hinted =
+            !wmove::ParseChartText(head + L"basicRow(index: 0, object: 0, color: 0)\n",
+                                   undeclared, undeclaredErr) &&
+            undeclaredErr.find(L"basic-shapes") != std::wstring::npos;
+
+        // 2) Declared: the verb expands into the shapes and objects it stands for.
+        wmove::Chart grown;
+        std::wstring grownErr;
+        const bool expanded =
+            ParseCase(L"#plugin basic-shapes(1.1+)\n" + head +
+                          L"basicRow(index: 10, object: 20, y: 0.4, size: 0.18, gap: 0.04,"
+                          L" color: 0)\n",
+                      grown, grownErr) &&
+            grown.shapes.size() == 4 && grown.objects.size() == 4 &&
+            grown.objects[0].shapeIndex == 10 && grown.objects[3].shapeIndex == 13 &&
+            grown.shapes[0].kind == wmove::ObjectShapeKind::Path;
+
+        // 3) Its own arguments are its own business: a parameter it does not know
+        //    is refused by the plugin, in the plugin's words.
+        wmove::Chart nonsense;
+        std::wstring nonsenseErr;
+        const bool strict =
+            !ParseCase(L"#plugin basic-shapes(1.1+)\n" + head +
+                           L"basicRow(nonsense: 3)\n",
+                       nonsense, nonsenseErr) &&
+            nonsenseErr.find(L"不认识参数") != std::wstring::npos;
+
+        // 4) An extension point the kernel cannot dispatch is refused when the
+        //    plugin is installed, not accepted and quietly ignored.
+        const WmEntry templateEntry{ L"halo", WM_ENTRY_TEMPLATE, nullptr, &DummyExpand, nullptr };
+        const WmPluginInfo templateInfo{ WMOVE_PLUGIN_ABI, L"selftest-template", L"1.0",
+                                         &templateEntry, 1, nullptr };
+        std::wstring refusal;
+        const bool refused = !wmove::plugins::AddPlugin(templateInfo, L"selftest", refusal) &&
+                             refusal.find(L"template") != std::wstring::npos;
+
+        if (!hinted || !expanded || !strict || !refused) {
+            printf("[FAIL] plugin statements: hinted %d, expanded %d, strict %d, refused %d"
+                   " (shapes %zu objects %zu first %d) (%ls / %ls / %ls / %ls)\n",
+                   hinted ? 1 : 0, expanded ? 1 : 0, strict ? 1 : 0, refused ? 1 : 0,
+                   grown.shapes.size(), grown.objects.size(),
+                   grown.objects.empty() ? -99 : grown.objects[0].shapeIndex,
+                   undeclaredErr.c_str(), grownErr.c_str(), nonsenseErr.c_str(),
+                   refusal.c_str());
+            ++failures;
+        } else {
+            printf("[OK] plugin statements: an undeclared verb names its plugin, a declared "
+                   "one expands into shape/object statements, unknown arguments refused, "
+                   "undispatchable kinds refused at install\n");
         }
         wmove::plugins::Deactivate();
     }

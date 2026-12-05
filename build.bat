@@ -29,14 +29,27 @@ cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /I"%~dp0src" /I"%~dp0include" ^
    "%~dp0src\\platform\\win32\\ui_win32.cpp" ^
    "%~dp0src\\preproc.cpp" "%~dp0src\\comments.cpp" "%~dp0src\\plugin.cpp" "%~dp0src\\plugins.cpp" "%~dp0src\\builtin_plugins.cpp" "%~dp0src\\chart.cpp" "%~dp0src\\compiled.cpp" "%~dp0src\\player.cpp" ^
    "%~dp0src\\framesource.cpp" ^
-   "%~dp0src\\shapepath.cpp" "%~dp0src\\shapegen.cpp" "%~dp0src\\shapegen_gallery.cpp" ^
+   "%~dp0src\\shapepath.cpp" "%~dp0src\\shapegen.cpp" ^
    "%~dp0src\\shapemorph.cpp" ^
+   "%~dp0src\\platform\\win32\\plugin_win32.cpp" ^
    /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib gdiplus.lib comctl32.lib comdlg32.lib shell32.lib winmm.lib dwmapi.lib
 
 if errorlevel 1 (
   echo [ERROR] build failed
   exit /b 1
 )
+
+rem Plugins are separate DLLs, built against the public contract only: no import
+rem library, no kernel source. Adding one means adding its line to plugins.txt.
+if not exist "%~dp0bin\plugins" mkdir "%~dp0bin\plugins"
+cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /LD /I"%~dp0include" ^
+   /Fo:"%~dp0bin\\plugins\\" /Fe:"%~dp0bin\\plugins\\basic-shapes.dll" ^
+   "%~dp0plugins\\basic-shapes\\basic_shapes.cpp"
+if errorlevel 1 (
+  echo [ERROR] plugin build failed
+  exit /b 1
+)
+xcopy /Y /Q "%~dp0plugins\\plugins.txt" "%~dp0bin\\plugins\\" >nul
 
 rem Libraries travel with the binary: #include <core> looks in <exe>\lib.
 if exist "%~dp0lib" (

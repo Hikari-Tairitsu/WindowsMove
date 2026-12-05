@@ -11,8 +11,11 @@ bin\WindowsMove.exe --check charts\basic\hello.wmc   :: 只解析 + 采样，不
 bin\WindowsMove.exe --compile charts\basic\hello.wmc :: 编译成 charts\basic\hello.wmb（给播放器读的轨迹表）
 bin\WindowsMove.exe --play charts\basic\hello.wmb    :: 直接播放编译文件
 bin\WindowsMove.exe --diff charts\basic\hello.wmc    :: 两种播放模式互相对撞，量偏差
+bin\WindowsMove.exe --plugins                 :: 插件装了什么、提供了什么、加载有没有问题
 bin\WindowsMove.exe --selftest                :: 自测
 ```
+
+插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出的第一个插件是 `basic-shapes`：`star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句都在它里面，内核不认识这些名字。
 
 Release 用 `MSBuild WindowsMove.sln /p:Configuration=Release /p:Platform=x64`。
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// Console commands: --info, --compile, --check, --diff, --bench.
+// Console commands: --info, --plugins, --compile, --check, --diff, --bench.
 // Nothing here knows about a window toolkit; the panel is started separately.
 
 #include <string>
@@ -10,6 +10,8 @@
 namespace cli {
 
 void PrintMonitors();
+// --plugins: what is installed, what each plugin offers, and what failed to load.
+void PrintPlugins();
 void PrintChartSummary(const wmove::Chart& chart);
 
 // --compile: text score -> compiled table (the step between authoring and playback).

@@ -25,6 +25,7 @@ int main(int argc, char** argv) {
     std::wstring compileFile;
     std::wstring compileOut;
     bool wantInfo = false;
+    bool wantPlugins = false;
     bool wantSelfTest = false;
     bool wantBench = false;
 
@@ -50,6 +51,8 @@ int main(int argc, char** argv) {
             diffFile = args[static_cast<size_t>(++i)];
         } else if (a == L"--info") {
             wantInfo = true;
+        } else if (a == L"--plugins") {
+            wantPlugins = true;
         } else if (a == L"--selftest") {
             wantSelfTest = true;
         } else if (a == L"--bench") {
@@ -62,6 +65,10 @@ int main(int argc, char** argv) {
 
     if (wantInfo) {
         cli::PrintMonitors();
+        anyConsoleTask = true;
+    }
+    if (wantPlugins) {
+        cli::PrintPlugins();
         anyConsoleTask = true;
     }
     if (wantSelfTest) {

@@ -1,0 +1,43 @@
+// 插件演示之二：插件不止能给形状，还能给**语法**。
+//
+//   basicRow(index: 10, object: 20, ...)   这一行谁都不认识——内核里没有这个动词。
+//
+// 预处理器把 basic-shapes 打开，解析器遇到不认识的动词就去问插件。插件不返回
+// 几何，它返回**文本**：八行 createShape / createObject，写的是内核本来就懂的
+// 话。于是这一行被原地换成八行普通语句，后面的动画、编译、.wmb 全都不用知道
+// 有插件这回事。
+//
+// 这就是「插件可以加新对象、新函数、新语法，完备性由插件自己负责」的落地方式：
+// 内核只认自己的动词，插件负责把新东西翻译成内核的动词。翻译不出来，就说翻译
+// 不出来——而不是让谱面安静地少画几个东西。
+
+#plugin basic-shapes(1.1+)
+
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:3000
+Loop:1
+
+createWindow(index: 0, x: 0.08, y: 0.10, width: 0.84, height: 0.80, layer: 0)
+
+createColor(index: 0, type: pure, rgb: "#0B1020", transparent: 0)
+createColor(index: 1, type: pure, rgb: "#3B82F6", transparent: 0)
+createColor(index: 2, type: pure, rgb: "#F59E0B", transparent: 0)
+
+// 背景
+createObject(index: 0, shape: (type: rect),
+             size: (width: 1, height: 1),
+             position: (x: 0, y: 0, layer: -10),
+             fill: (type: color, color: 0), space: view, window: 0)
+
+// 一行四个：星、六边形、箭头、十字。四行语句，写成一行。
+basicRow(index: 10, object: 20, y: 0.20, size: 0.16, gap: 0.04, color: 1, window: 0)
+
+// 同样的语句再来一行，尺寸和颜色不同——参数是这个插件自己的语法。
+basicRow(index: 30, object: 40, y: 0.58, size: 0.11, gap: 0.02, color: 2, window: 0)
+
+// 展开之后就是普通对象，动画照常对着对象写。
+animateParameter(0, 1200, object: obj(21), parameter: object.x, value: (0.03, 0.55))
+animateParameter(1200, 2400, object: obj(21), parameter: object.x, value: (0.55, 0.03))
+animateParameter(300, 2700, object: obj(43), parameter: object.width, value: (0.11, 0.02))

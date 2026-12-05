@@ -25,7 +25,7 @@ namespace wmove::plugins {
 
 enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
                   Template = WM_ENTRY_TEMPLATE, Statement = WM_ENTRY_STATEMENT,
-                  Render = WM_ENTRY_RENDER };
+                  Render = WM_ENTRY_RENDER, Function = WM_ENTRY_FUNCTION };
 
 // Prefix used when a kind is spelled in a message or a registry key.
 const wchar_t* KindName(Kind kind);
@@ -50,14 +50,32 @@ struct Plugin {
         nullptr;
 };
 
-// Registers a plugin described by the C contract. Used for built-ins today and
-// for DLLs once the loader exists; the checks are the same either way (abi,
-// empty names, duplicate entries, a render entry without a bake).
+// Registers a plugin described by the C contract. Built-ins and DLLs both come
+// through here, so the checks -- abi, empty names, duplicate entries, an entry
+// whose kind this kernel cannot dispatch -- are the same for either.
+// `origin` is what the listing shows: "built in", or the DLL's file name.
+bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error);
 bool AddBuiltin(const WmPluginInfo& info, std::wstring& error);
 
-// Registers the plugins that ship inside the program. Idempotent; called by
-// Activate() so no caller has to remember an ordering.
+// Installs the plugins listed in <exe>\plugins\plugins.txt: one `name = file.dll`
+// per line, `//` comments. Loaded once, on first use.
+//
+// Loading is installation, not activation. A DLL is pulled in (its DllMain runs,
+// its table is read) because the user put it on the list, but nothing it offers
+// is reachable until a chart says `#plugin`. Removing the file and its line
+// uninstalls it with no trace left in a chart.
+//
+// A broken plugin is remembered, not fatal: a chart that never mentions it must
+// still play.
+void LoadInstalled();
+const std::vector<std::wstring>& InstalledProblems();
+
+// Registers the plugins that ship inside the program, then the installed DLLs.
+// Idempotent; called by Activate() so no caller has to remember an ordering.
 void RegisterBuiltins();
+
+// The directory plugins are installed into: <exe>\plugins.
+std::wstring InstallDirectory();
 
 // Teaches the shape registry to ask this host when a name is not built in, so an
 // animated plugin shape re-bakes through the same path as a static one.
@@ -89,6 +107,19 @@ bool ShapeProvided(std::wstring_view name);
 
 // Names of active shape entries, for the "可以用：…" list.
 std::vector<std::wstring> ActiveShapeNames();
+
+// True when some known plugin (active or not) provides statement.<name>, and the
+// names of the active ones. A statement entry is a verb of the plugin's own: the
+// parser finds no such verb in the kernel, asks here, and replaces the statement
+// with whatever text the plugin writes back.
+bool StatementProvided(std::wstring_view name);
+std::vector<std::wstring> ActiveStatementNames();
+
+// Expands statement.<name>(params) into chart text. Fails with `why` when the
+// plugin is off, does not provide it, or reports a failure of its own.
+bool ExpandStatement(std::wstring_view name,
+                     const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                     std::wstring& text, std::wstring& why);
 
 // Bakes shape.<name> through the active plugin. Returns false with `why` when
 // the plugin is off, missing, or reports a failure.

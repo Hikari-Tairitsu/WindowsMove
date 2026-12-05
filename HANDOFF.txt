@@ -2997,3 +2997,132 @@ ShapeMorph：chart.h 里 struct ShapeMorph 与 ChartShape::morph 已无写入者
 踩坑：selftest 里 #plugin star-pack(1.0) 是精确匹配，插件升到 1.1 后就失败了，
 表现为 built 0 / split 0；改成 (1.1) 与 (1.2) 后恢复。这正好说明"精确"这一
 档是真的精确。
+
+========================================================
+2026-12-05（插件系统第二轮：真 DLL + basic-shapes 外置 + 语句扩展点）
+========================================================
+
+【这一轮要解决的事】
+上一版插件契约已经能"两条腿走路"（烘几何 / 塞自己的 wmb 字节 + 读回），但插件
+还是编进程序里的：所谓"插件"只是同一个 exe 里的一个注册表。这一轮把它做成真的。
+
+三条线：
+1) 真 DLL 加载器：plugins.txt 安装单 + LoadLibraryExW + wmove_plugin_register 握手。
+2) basicShapes 成为第一个外置插件：原 src\shapegen_gallery.cpp 里的 star / ngon /
+   arrow / cross 搬出去，内核彻底不认识这四个名字。
+3) 原则落地：插件可以提供**新的对象、新的函数、新的语法**，完备性由插件自负。
+
+【1) DLL 加载器】
+- 新增 src\platform\plugin.h：只声明
+  platform::LoadPluginModule(path, WmRegisterFn& out, std::wstring& error)。
+  注释写明模块**永不卸载**：Entry 里的函数指针指向 DLL 的静态数据，卸了就是野指针。
+- 新增 src\platform\win32\plugin_win32.cpp：
+  LoadLibraryExW + LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32。
+  有意不搜当前目录和 PATH——防止插件目录里被人塞一个同名 DLL 劫持依赖。
+  GetProcAddress("wmove_plugin_register")，失败时 FormatMessageW 拼中文原因。
+- src\plugins.cpp：
+  * AddBuiltin 拆成 AddPlugin(info, origin, error) + AddBuiltin 包装；
+    origin 记 "built in"，外置插件记 DLL 文件名，--plugins 直接显示。
+  * LoadInstalled()：读 <exe>\plugins\plugins.txt，一行 `名字 = 文件.dll`，
+    // 注释、可带引号；**装好不等于启用**，DLL 载入但里面的东西要等谱面写
+    #plugin 才够得着。
+  * 安装单里的名字与 DLL 自称不一致 → 拒绝注册（防止拿错文件）。
+  * 加载失败只记进 InstalledProblems()，不用它的谱面照常播放。
+- CLI 新增 --plugins（main.cpp 标志 + cli.cpp::PrintPlugins）：安装目录、已装插件、
+  每个扩展点、加载问题。
+- build.bat：主程序源列表去掉 shapegen_gallery.cpp、加入 plugin_win32.cpp；
+  构建完再 /LD /W4 /WX 编 plugins\basic-shapes\basic_shapes.cpp 到
+  bin\plugins\basic-shapes.dll，并复制 plugins.txt。
+
+【2) basic-shapes 外置】
+- 删除 src\shapegen_gallery.cpp（历史仍在 git 里）。
+- 新增 include\wmove_plugin_util.h（header-only、零链接依赖）：SetError / TrimCopy /
+  Param / Written / ParseNumber / TryNumber / TryFraction（支持 38%）/ TryCount /
+  Polygon / OnCircle，这一轮又加了 RawArgs / SplitArgs / SplitNamed / EmitText。
+- 新增 plugins\basic-shapes\basic_shapes.cpp：star(points/inner/start)、
+  ngon(sides/rotate)、arrow(shaft/head)、cross(arm)，几何与原实现逐一对应；
+  外加一条语句 basicRow（见下）。导出符号写在 extern "C" 里（否则名字被 C++ 修饰，
+  加载器找不到）。
+- 新增 plugins\plugins.txt：一行 `basic-shapes = basic-shapes.dll`。
+- src\chart.cpp 一处关键泛化：points 是否为顶点表，原来只看 shapegen::Has(n)，
+  改成 shapegen::Has(n) || plugins::ShapeProvided(n)，否则 type: star, points: 5
+  会被当成"写了 points 又带其它参数"报错。
+- 谱面与库自己声明依赖：shape-blend / shape-morph / shapes-any 顶部加
+  #plugin basic-shapes(1.0+)；lib\core.wmc 也加（它 #define 了 star5/hexagon/arrow），
+  顺手立了个示范——库自己声明自己要用什么。
+
+【3) 语句扩展点（新的对象 / 新的语法）】
+契约从 ABI 2 升到 3：
+- WmSink 新增 emit_text(user, statements)：语句类扩展点交回**谱面文本**，
+  一行一条，只许用内核已有的动词。
+- 新增 WM_ENTRY_FUNCTION = 6（占名字，但这一版不收，见下）。
+- 头注释新增三段，把"新对象 / 新语法 / 新函数"三件事分别落到具体通道上。
+
+内核侧：
+- plugins.cpp 新增 StatementProvided / ActiveStatementNames / ExpandStatement；
+  SinkText 把插件写的文本收进 SinkState。
+- chart.cpp 在"语句序列建好之后、分派之前"插入一预处理：
+  遇到不认识的动词 → 问已启用插件 → 拿到文本 → 拆行、去 // 注释、**原地替换**
+  成普通语句项（继承原来的 clock / window / 分组标记）→ 再往下走。
+  关键点：这条通道只改 items，后面那张巨大的 if/else 分派表、动画、编译器、
+  .wmb 全都不用知道有插件这回事。展开次数上限 4096，防止插件自己套自己。
+- 参数不分词交给内核：插件拿到的是括号里的**原文**（一个空 key 的 param），
+  它自己的语法自己解析（util 里给了 SplitArgs / SplitNamed）。
+- 插件名与扩展点名一律**大小写不敏感**匹配（语言里其它动词也是这样），
+  所以插件自称 basicRow、谱面写 basicrow 也认。
+
+诚实拒绝（这一轮的重点之一）：
+- style / template / render / function 在契约里占着名字，但内核没有对应调用点。
+  以前是"注册成功但永远不被调用"，等于收了一个兑现不了的承诺；
+  现在 AddPlugin 直接拒收，并说明缺的是哪条通道。
+- emit_number 仍然没有归宿（它本来是给 style 宽度和 template 默认值用的），
+  注释改成了实话。
+
+示范：basic-shapes 多了 basicRow(index:, object:, y:, size:, gap:, color:, window:)——
+一行展开成 4 个 createShape + 4 个 createObject（星 / 六边形 / 箭头 / 十字排一行）。
+插件版本因此升到 1.1。
+
+【新增示例与测试】
+- charts\demo\plugin-syntax.wmc：两行 basicRow（一行四个形状），再对展开出来的
+  对象写三组 animateParameter，证明"展开之后就是普通对象"。
+- selftest 新增一条：
+  [OK] plugin statements: an undeclared verb names its plugin, a declared one
+       expands into shape/object statements, unknown arguments refused,
+       undispatchable kinds refused at install
+  覆盖：未声明时点名 basic-shapes / 声明后 4 形状 4 对象且 shapeIndex 对得上 /
+  插件自己拒绝不认识的参数 / TEMPLATE 类扩展点在安装时就被拒。
+
+【踩到并修掉的坑】
+a) selftest 里 8 个用例的谱面字符串插了 #plugin 后报"未知的 # 指令"——因为
+   ParseChartText 是**纯解析器**，不跑预处理器。新增 ParseCase() 包一层
+   ParseChartSource，7 处调用改过去。
+b) TrimText（plugins.cpp）把"跳过空白"写成"跳过非空白"，安装单整行被裁成空格；
+   include\wmove_plugin_util.h 的 TrimCopy 犯了同一个反向判断手误，导致插件里
+   每个参数值都被裁成空串、永远用默认值（type: star, points: 0 被静默接受）。
+   两处都改成正常的 isSpace 判断。
+c) DLL 导出名被 C++ 修饰 → --plugins 报"没有导出 wmove_plugin_register"；
+   导出定义包进 extern "C" 后正常。
+d) chart.cpp 里新写的展开循环把局部变量命名成 text / pos，正好遮住了外层参数
+   和变量，/W4 /WX 直接 C4457 / C4456 报错；改名 grownText / at。
+e) 大小写：插件自称 basicRow，解析器 Lower() 之后查是 basicrow，查不到。
+   SameName 改成 towlower 逐字比较。
+f) selftest 的语句用例一开始只写 createColor 不写 createWindow，结果
+   objects 是 0（对象要挂窗口），加上 createWindow + bindWindow 才通过。
+
+【验证（2026-12-05）】
+- build.bat：0 error 0 warning（/W4 /WX），[OK] built bin\WindowsMove.exe。
+- --selftest：0 failure（含上面新增的那条）。
+- --plugins：installed 1，列出 basic-shapes 1.1 + 四个 shape + statement basicRow。
+- 谱面回归：hello / modules / plugin-star / shape-blend / shape-morph /
+  shapes-any / object-grouped 七个 --check=0 --diff=0；
+  新加的 plugin-syntax.wmc --check=0 --diff=0（objects 9 shapes 8 params 3）。
+- 探针：t7.wmc（声明插件，basicRow 正常展开）、t8.wmc（不声明，报
+  "语句 basicrow 由插件 basic-shapes 提供，谱面最前面写 #plugin basic-shapes"）。
+
+【现状与下一步】
+- ABI = 3；可用的扩展点：shape（几何）、statement（谱面文本）。
+- 还没做的：function（插件自己的缓动曲线）——缓动在 .wmb 里是固定编号的枚举，
+  要做就得给编译表和播放器加一条"曲线表 + 运行时回调"，是一整轮的量；
+  style（特效层）、template（对象模板）、render（分层绘制）同理，现在一律拒收。
+- 文档已同步：SYNTAX.md（1.1 节 + 5.4.3 节）、README.md（--plugins 与插件目录）、
+  charts\README.md（插件形状与语句、plugin-syntax.wmc）。

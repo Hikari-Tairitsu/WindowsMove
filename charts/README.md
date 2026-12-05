@@ -14,6 +14,8 @@
 | `demo\shapes-any.wmc` | 任意形状：顶点表、路径命令（带洞）、生成函数、行内写法与描边 |
 | `demo\shape-morph.wmc` | 形状会动：生成函数的参数写进 `animateParameter`，连续参数滑、整数参数跳 |
 | `demo\shape-blend.wmc` | 形状互变：`parameter: object.shape` + `value: (identity, …)`，align 与 field 两种做法并排 |
+| `demo\plugin-star.wmc` | 插件形状：`pentagram` 来自内置插件 `star-pack`，尖数 5 → 9 → 5 |
+| `demo\plugin-syntax.wmc` | 插件语法：一行 `basicRow(…)` 被插件 `basic-shapes` 展开成两排形状与对象，动画照常写 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -85,10 +87,10 @@ type: star, points: 5, inner: 0.42                                      生成�
 
 演示谱面：`charts\demo\shapes-any.wmc`（三种写法各来一遍，外加描边与外轮廓）。
 
-## 插件提供的形状
+## 插件提供的形状与语句
 
 形状不必写死在程序里。插件在 `include\wmove_plugin.h` 的 C 契约下注册，把自己
-的几何在编译期烘焙成路径命令，之后和内置形状没有任何区别——一样能填充、描边、
+的几何在编译期烘焙成路径命令，之后和内建形状没有任何区别——一样能填充、描边、
 缩放、随参数动、编译进 `.wmb`。
 
 ```
@@ -106,10 +108,23 @@ createObject(… shape: (type: pentagram, spikes: 5, inner: 0.382))
 演示谱面：`charts\demo\plugin-star.wmc`（左边静态五角星，右边尖数 5 → 9 → 5，
 参数动的时候插件被反复问，内核只负责搬运结果）。
 
-生成函数是插件：`src\shapegen.h` 是接口，`src\shapegen_gallery.cpp` 是参数解析与几何，
-`src\shapegen.cpp` 只管注册表。加一种新形状 = 在 gallery（或自己的 `.cpp`）里写一个
-`Builder` 再 `Registrar` 注册一行，编译器不认识它的名字也能用；从 `build.bat` 里去掉
-gallery，`star` 这些名字就报「不认识的形状」并列出可用名字。
+`star` / `ngon` / `arrow` / `cross` 现在是**外置插件** `basic-shapes` 提供的，
+不再是内建生成函数：DLL 在 `bin\plugins\basic-shapes.dll`，安装单是
+`bin\plugins\plugins.txt`，`--plugins` 能看到它装了什么、有没有问题。把 DLL 和
+安装单里那一行都删掉，这四个名字就从这个语言的词表里消失。
+
+插件也能给**语法**：`charts\demo\plugin-syntax.wmc` 里的一行
+
+```
+basicRow(index: 10, object: 20, y: 0.20, size: 0.16, gap: 0.04, color: 1)
+```
+
+内核里没有这个动词。解析器遇到不认识的动词会去问已启用的插件，插件返回八行
+`createShape` / `createObject` 文本，内核原地替换再照常解析——所以那一行之后
+的对象照样能写 `animateParameter`、照样能编译成 `.wmb`。这条通道只认内核已有
+的动词，翻译成什么、参数怎么写，全由插件负责。
+
+`src\shapegen.h` 是形状注册的接口，`src\shapegen.cpp` 只管注册表；形状本身在插件里。
 
 ## 形状会动
 

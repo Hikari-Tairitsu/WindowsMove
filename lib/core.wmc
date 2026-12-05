@@ -1,4 +1,5 @@
 #module core
+#plugin basic-shapes(1.0+)
 
 // 预制对象库。
 //

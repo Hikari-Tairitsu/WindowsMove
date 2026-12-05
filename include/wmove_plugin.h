@@ -22,6 +22,28 @@
  * has to reduce it to that vocabulary itself (bake it), and say so when it
  * cannot. `expand` is therefore mandatory for every entry; `render` is only a
  * hook for the program-mode drawing path and never a substitute for baking.
+ *
+ * Three things a plugin may add to the language, and how each one is delivered
+ * as ordinary data:
+ *
+ *   - a new object   -- WM_ENTRY_STATEMENT: the plugin's statement expands into
+ *                       statements the kernel already has (createShape,
+ *                       createObject, animateParameter, ...), so an object the
+ *                       kernel has never heard of becomes one it can draw.
+ *   - a new syntax   -- the same channel. A verb nobody in the kernel knows is
+ *                       looked up in the active plugins and, if found, replaced
+ *                       by the text the plugin writes. The kernel never learns
+ *                       the verb; it only ever sees the expansion.
+ *   - a new function -- WM_ENTRY_FUNCTION is the place for a curve of the
+ *                       plugin's own, but this kernel does not dispatch it yet
+ *                       (easing is a closed enum all the way down to the .wmb).
+ *                       A plugin that offers one is refused at load rather than
+ *                       installed and ignored. That is deliberate: an extension
+ *                       point that accepts a promise it cannot keep is worse
+ *                       than one that says no.
+ *
+ * Every kind except shape and statement is refused for the same reason: this
+ * kernel cannot dispatch it, so the promise would be empty.
  */
 
 #ifndef WMOVE_PLUGIN_H
@@ -35,16 +57,17 @@ extern "C" {
 
 /* Bumped whenever the structs below change shape. A plugin built against a
  * different number is refused at load time rather than called into. */
-#define WMOVE_PLUGIN_ABI 2
+#define WMOVE_PLUGIN_ABI 3
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
- * `style.star` never collide. */
+ * `statement.star` never collide. */
 typedef enum WmEntryKind {
     WM_ENTRY_SHAPE = 1,     /* a parametric outline, baked to path commands */
-    WM_ENTRY_STYLE = 2,     /* an effect layer (shadow, glow, ...) */
-    WM_ENTRY_TEMPLATE = 3,  /* a prefilled object template */
-    WM_ENTRY_STATEMENT = 4, /* a statement of its own */
-    WM_ENTRY_RENDER = 5     /* drawing only; must also provide `expand` */
+    WM_ENTRY_STYLE = 2,     /* an effect layer (shadow, glow, ...) -- refused */
+    WM_ENTRY_TEMPLATE = 3,  /* a prefilled object template -- refused */
+    WM_ENTRY_STATEMENT = 4, /* a statement of its own, expanded to chart text */
+    WM_ENTRY_RENDER = 5,    /* drawing only; must also provide `expand` -- refused */
+    WM_ENTRY_FUNCTION = 6   /* a curve of the plugin's own -- refused for now */
 } WmEntryKind;
 
 /* One named argument exactly as the chart wrote it, trimmed but not parsed.
@@ -84,6 +107,13 @@ typedef struct WmSink {
      * reader, because a file carrying bytes nobody can read is refused, not
      * played half-way. `data` is copied; the plugin keeps ownership of it. */
     void (*emit_chunk)(void* user, const wchar_t* name, const void* data, size_t size);
+    /* WM_ENTRY_STATEMENT only: the statements this entry stands for, as chart
+     * text -- one statement per line, using only verbs the kernel already has.
+     * The kernel parses what is written here in place of the original statement
+     * and never sees the plugin's verb again, so everything downstream (errors,
+     * animation, the compiler) keeps working unchanged. Write nothing and the
+     * statement is an error, not a silent no-op. NULL for other kinds. */
+    void (*emit_text)(void* user, const wchar_t* statements);
 } WmSink;
 
 /* A buffer the plugin may write one line of Chinese into. Writing is optional;

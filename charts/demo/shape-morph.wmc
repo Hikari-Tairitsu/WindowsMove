@@ -1,3 +1,6 @@
+#plugin basic-shapes(1.0+)
+// star / ngon / arrow / cross 来自 basic-shapes 插件，内核本身不认识这四个名字。
+
 // 形状会动：生成函数的参数可以写进 animateParameter。
 //
 // 编译器不知道 `inner` 是什么意思，它只做两件事：
