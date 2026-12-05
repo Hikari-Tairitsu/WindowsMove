@@ -11,3 +11,4 @@
 
 basic-shapes = basic-shapes.dll
 path-move    = path-move.dll
+easings      = easings.dll

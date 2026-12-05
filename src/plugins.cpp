@@ -100,8 +100,6 @@ const wchar_t* Refusal(Kind kind) {
             return L"模板是编译层的东西（按模板复制出一个新对象），由内核自己展开，插件不能加";
         case Kind::Render:
             return L"程序模式的分层绘制还没有接插件，render 声明了也不会被调用";
-        case Kind::Function:
-            return L"缓动曲线在 .wmb 里是固定的编号，插件函数没有求值通道";
         default:
             return nullptr;
     }
@@ -144,16 +142,33 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
             error = L"插件 “" + plugin.name + L"” 有一个扩展点没写名字";
             return false;
         }
-        if (raw.expand == nullptr) {
-            // The whole bargain rests on this: a plugin that cannot bake cannot
-            // be carried into a .wmb, so it is not accepted at all.
-            error = L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                    L"” 没有提供 expand（编译期烘焙），插件必须自己完成这件事";
-            return false;
-        }
         Entry entry;
         entry.name = raw.name;
         entry.kind = static_cast<Kind>(raw.kind);
+        if (entry.kind == Kind::Function) {
+            // The one kind that bakes nothing: a curve is a function of progress,
+            // and the kernel is the side that owns the sampling clock. Demanding
+            // an `expand` here would ask the plugin to duplicate rows the kernel
+            // is about to write anyway.
+            if (raw.curve == nullptr) {
+                error = L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                        L"” 声称是 function，却没有给出曲线函数";
+                return false;
+            }
+        } else {
+            if (raw.expand == nullptr) {
+                // The whole bargain rests on this: a plugin that cannot bake
+                // cannot be carried into a .wmb, so it is not accepted at all.
+                error = L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                        L"” 没有提供 expand（编译期烘焙），插件必须自己完成这件事";
+                return false;
+            }
+            if (raw.curve != nullptr) {
+                error = L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                        L"” 不是 function，却给了曲线函数";
+                return false;
+            }
+        }
         if (entry.kind != Kind::Shape && entry.kind != Kind::Style &&
             entry.kind != Kind::Template && entry.kind != Kind::Statement &&
             entry.kind != Kind::Render && entry.kind != Kind::Function &&
@@ -171,6 +186,7 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
         entry.user = raw.user;
         entry.expand = raw.expand;
         entry.render = raw.render;
+        entry.curve = raw.curve;
         for (const Entry& seen : plugin.entries) {
             if (seen.kind == entry.kind && SameName(seen.name, entry.name)) {
                 error = L"插件 “" + plugin.name + L"” 重复提供 " +
@@ -472,6 +488,77 @@ std::vector<std::wstring> ActiveTrackNames() {
     }
     std::sort(names.begin(), names.end());
     return names;
+}
+
+bool CurveProvided(std::wstring_view name) {
+    const std::wstring key = CurveKey(name);
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Function && CurveKey(entry.name) == key) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<std::wstring> ActiveCurveNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Function) {
+                names.push_back(entry.name);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool BindCurve(std::wstring_view name, WmCurveFn* curve, void** user, std::wstring& why) {
+    const std::wstring key = CurveKey(name);
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Function && CurveKey(entry.name) == key) {
+                if (curve != nullptr) {
+                    *curve = entry.curve;
+                }
+                if (user != nullptr) {
+                    *user = entry.user;
+                }
+                return true;
+            }
+        }
+    }
+
+    // Two different mistakes, two different sentences: a curve this program has
+    // never heard of, and a curve that is sitting in a plugin the chart did not
+    // turn on. Saying "unknown" for the second one would send the author looking
+    // for a typo where there is none.
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& candidate : plugin.entries) {
+            if (candidate.kind == Kind::Function && CurveKey(candidate.name) == key) {
+                why = L"缓动 “" + std::wstring(name) + L"” 由插件 “" + plugin.name +
+                      L"” 提供，这份谱面没有写 #plugin " + plugin.name +
+                      L"（插件装好了不等于打开了）";
+                return false;
+            }
+        }
+    }
+    why = L"不认识的缓动 “" + std::wstring(name) +
+          L"”：内核只有 linear，其它曲线要靠插件提供（先 #plugin 一个，再写它的名字）";
+    return false;
+}
+
+std::wstring CurveKey(std::wstring_view raw) {
+    std::wstring key;
+    for (const wchar_t ch : raw) {
+        const wchar_t lower = static_cast<wchar_t>(std::towlower(ch));
+        if ((lower >= L'a' && lower <= L'z') || (lower >= L'0' && lower <= L'9')) {
+            key.push_back(lower);
+        }
+    }
+    return key;
 }
 
 namespace {

@@ -45,16 +45,20 @@
  *                       verbs cannot spell without changing their shape -- a
  *                       Bezier through more than two points. The plugin writes
  *                       the trajectory; the kernel writes the table.
- *   - a new function -- WM_ENTRY_FUNCTION is the place for a curve of the
- *                       plugin's own, but this kernel does not dispatch it yet
- *                       (easing is a closed enum all the way down to the .wmb).
- *                       A plugin that offers one is refused at load rather than
- *                       installed and ignored. That is deliberate: an extension
- *                       point that accepts a promise it cannot keep is worse
- *                       than one that says no.
+ *   - a new function -- WM_ENTRY_FUNCTION: a progress curve, `double f(u)`,
+ *                       where `u` is 0..1 and the result may leave 0..1 on
+ *                       purpose (back and elastic overshoot). This is how easing
+ *                       reaches the language: the kernel itself knows exactly
+ *                       one curve, linear, and `tangent(mod: …)` asks the active
+ *                       plugins for anything else. The kernel is what turns the
+ *                       curve into rows while the chart is compiled, so a .wmb
+ *                       carries the samples and never the curve -- table mode
+ *                       plays without the plugin, and one curve cannot play at
+ *                       two precisions.
  *
- * Every kind except shape and statement is refused for the same reason: this
- * kernel cannot dispatch it, so the promise would be empty.
+ * The remaining three kinds -- style, template, render -- are still refused at
+ * load rather than installed and ignored, each with its reason: this kernel
+ * cannot dispatch them, so the promise would be empty.
  */
 
 #ifndef WMOVE_PLUGIN_H
@@ -68,7 +72,7 @@ extern "C" {
 
 /* Bumped whenever the structs below change shape. A plugin built against a
  * different number is refused at load time rather than called into. */
-#define WMOVE_PLUGIN_ABI 4
+#define WMOVE_PLUGIN_ABI 5
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -81,7 +85,9 @@ typedef enum WmEntryKind {
                              * time, not a reference resolved at playback */
     WM_ENTRY_STATEMENT = 4, /* a statement of its own, expanded to chart text */
     WM_ENTRY_RENDER = 5,    /* drawing only; must also provide `expand` -- refused */
-    WM_ENTRY_FUNCTION = 6,  /* a curve of the plugin's own -- refused for now */
+    WM_ENTRY_FUNCTION = 6,  /* a progress curve of the plugin's own: `tangent(mod:
+                             * name)` resolves through the active plugins, and
+                             * the kernel samples the curve while compiling */
     /* A trajectory of its own, written straight into the compiled move track:
      * the plugin emits numbers (times and control points), the kernel resolves
      * units, reference windows and transform blocks exactly as it does for a
@@ -175,12 +181,24 @@ typedef struct WmError {
 typedef int (*WmExpandFn)(void* user, const WmRequest* request, const WmSink* sink,
                           WmError* error);
 
+/* WM_ENTRY_FUNCTION only: the curve itself. `u` is the group's progress, always
+ * 0..1 as written; the result is the progress the members are looked up at, and
+ * it may leave 0..1 on purpose -- `back` dips below zero, `elastic` overshoots
+ * one, and the kernel does not clamp the answer because that is the point of
+ * those curves. No clock, no window, no units: a curve is a pure function of
+ * progress, which is why it never has to reach the .wmb. */
+typedef double (*WmCurveFn)(void* user, double u);
+
 typedef struct WmEntry {
     const wchar_t* name;
     int            kind;
-    void*          user;    /* handed back to expand / render untouched */
-    WmExpandFn     expand;  /* required for every kind: the bake */
+    void*          user;    /* handed back to expand / render / curve untouched */
+    WmExpandFn     expand;  /* required for every kind except FUNCTION */
     WmExpandFn     render;  /* WM_ENTRY_RENDER only; NULL elsewhere */
+    /* WM_ENTRY_FUNCTION only; NULL for every other kind. A curve needs no
+     * `expand`: the plugin has nothing to bake, because the kernel is the one
+     * holding the sampling clock and the rows it writes. */
+    WmCurveFn      curve;
 } WmEntry;
 
 typedef struct WmPluginInfo {

@@ -57,6 +57,59 @@ int TrackExpand(void*, const WmRequest* request, const WmSink* sink, WmError* er
 }
 
 } // namespace
+
+// A curve entry for the tests. It is the same arithmetic the kernel used to
+// carry in its own easing table, kept here so the group tests below still assert
+// the numbers they always asserted -- what changed is where the curve comes
+// from: `tangent(mod: …)` now has to find a plugin, and this is that plugin.
+namespace {
+
+constexpr double kTestPi = 3.14159265358979323846;
+
+double TestSineIn(double t) { return 1.0 - std::cos(t * kTestPi * 0.5); }
+double TestSineOut(double t) { return std::sin(t * kTestPi * 0.5); }
+
+// inout of a symmetric pair: first half is "in" played twice as fast.
+double TestSineInOut(double t) {
+    if (t < 0.5) {
+        return TestSineIn(2.0 * t) * 0.5;
+    }
+    return 1.0 - TestSineOut(2.0 - 2.0 * t) * 0.5;
+}
+
+double TestSineCurve(void*, double u) { return TestSineInOut(u); }
+
+// The one-sided in curve: at half progress it is already past half time, which is
+// what makes a halfway sample visibly lag a linear one.
+double TestEaseInCurve(void*, double u) { return TestSineIn(u); }
+
+// The crossfade curve a transform block blends on: smoothstep, the same shape
+// the kernel's own transform family had before the table moved out.
+double TestCrossfadeCurve(void*, double u) { return u * u * (3.0 - 2.0 * u); }
+
+// Registers the test's own curve plugin. Called once, before the first chart
+// that eases anything; registration is by name, so a second call would be a
+// duplicate and is skipped.
+bool RegisterTestCurves(std::wstring& why) {
+    static bool registered = false;
+    static bool ok = false;
+    if (registered) {
+        return ok;
+    }
+    registered = true;
+    const WmEntry entries[] = {
+        { L"sine", WM_ENTRY_FUNCTION, nullptr, nullptr, nullptr, &TestSineCurve },
+        { L"easein", WM_ENTRY_FUNCTION, nullptr, nullptr, nullptr, &TestEaseInCurve },
+        { L"crossfade", WM_ENTRY_FUNCTION, nullptr, nullptr, nullptr, &TestCrossfadeCurve },
+    };
+    const WmPluginInfo info{ WMOVE_PLUGIN_ABI, L"selftest-curves", L"1.0", entries,
+                             static_cast<int>(std::size(entries)), nullptr };
+    ok = wmove::plugins::AddPlugin(info, L"selftest", why);
+    return ok;
+}
+
+} // namespace
+
 int RunSelfTest() {
     int failures = 0;
     std::wstring error;
@@ -825,11 +878,14 @@ int RunSelfTest() {
         // 13e) transform(…) { A } { B }: two trajectories in different systems,
         // blended around offset with an overlay zone.
         {
+            std::wstring curveWhy;
+            RegisterTestCurves(curveWhy);
             const wchar_t* pairChart =
+                L"#plugin selftest-curves(1.0)\n"
                 L"Units:ms\nDuration:4000\nCoordUnits:px\n"
                 L"createWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
                 L"createWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
-                L"tangent(group: 2, mod: transform)\n"
+                L"tangent(group: 2, mod: crossfade)\n"
                 L"transform(overlay: 0.4, offset: 0.5, group: 2)\n"
                 L"{\n"
                 L"    <transform:(screen, screen)>\n"
@@ -841,7 +897,7 @@ int RunSelfTest() {
                 L"}\n";
             wmove::Chart pc;
             std::wstring err;
-            if (!wmove::ParseChartText(pairChart, pc, err)) {
+            if (!ParseCase(pairChart, pc, err)) {
                 printf("[FAIL] transform blocks: ");
                 WriteStdout(err);
                 printf("\n");
@@ -871,11 +927,14 @@ int RunSelfTest() {
 
         // 13f) new block syntax: <window=(1), transform=(screen, window(0))>{ … }~>{ … }
         {
+            std::wstring curveWhy;
+            RegisterTestCurves(curveWhy);
             const wchar_t* pairChart =
+                L"#plugin selftest-curves(1.0)\n"
                 L"Units:ms\nDuration:4000\nCoordUnits:px\n"
                 L"createWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
                 L"createWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
-                L"tangent(group: 2, mod: transform)\n"
+                L"tangent(group: 2, mod: crossfade)\n"
                 L"<window=(0), transform=(screen, window(1)), overlay=0.4, offset=0.5, group=2>{\n"
                 L"    movePosition(0, 4000, 300, 300, 900, 300)\n"
                 L"}~>{\n"
@@ -883,7 +942,7 @@ int RunSelfTest() {
                 L"}\n";
             wmove::Chart pc;
             std::wstring err;
-            if (!wmove::ParseChartText(pairChart, pc, err)) {
+            if (!ParseCase(pairChart, pc, err)) {
                 printf("[FAIL] transform blocks (new syntax): ");
                 WriteStdout(err);
                 printf("\n");
@@ -1313,7 +1372,9 @@ int RunSelfTest() {
         for (const Bad& b : bad) {
             wmove::Chart bc;
             std::wstring err;
-            if (wmove::ParseChartText(b.text, bc, err)) {
+            // Through the front end, not the bare parser: two of these cases
+            // declare a plugin to reach the error they are really about.
+            if (ParseCase(b.text, bc, err)) {
                 printf("[FAIL] accepted: %s\n", b.what);
                 ++failures;
             } else if (err.find(b.needle) == std::wstring::npos) {
@@ -1330,19 +1391,25 @@ int RunSelfTest() {
 
     // 7f) tangent(group: N, mod: sine) eases the whole group. Sine at u=0.25 is
     //     0.5 - 0.5*cos(45 deg) = 0.1464, so a 100->500 line lands on 159, not 200.
+    //     The curve itself is a plugin's now, so the chart declares one; the
+    //     arithmetic is unchanged, the supplier is not.
     {
+        std::wstring curveWhy;
+        const bool curvesReady = RegisterTestCurves(curveWhy);
         const wchar_t* sineChart =
+            L"#plugin selftest-curves(1.0)\n"
             L"Units:ms\nDuration:2000\n"
             L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
             L"movePosition(1000, 2000, 100, 700, 500, 700)\n"
             L"tangent(group: 1, mod: sine)\n";
         wmove::Chart c;
-        if (!wmove::ParseChartText(sineChart, c, error)) {
+        if (!curvesReady || !ParseCase(sineChart, c, error)) {
             printf("[FAIL] sine chart: ");
             WriteStdout(error);
             printf("\n");
             ++failures;
-        } else if (c.groups.empty() || c.groups[0].mod != wmove::GroupMod::SineInOut ||
+        } else if (c.groups.empty() || c.groups[0].curve.name != L"sine" ||
+                   c.groups[0].curve.fn == nullptr ||
                    c.groups[0].startMs > 0.5 ||
                    (c.groups[0].endMs < 999.5 || c.groups[0].endMs > 1000.5)) {
             fail("tangent should set the group's easing and the group keep its span");
@@ -1359,39 +1426,52 @@ int RunSelfTest() {
             }
         }
 
-        // More curves on the same 100 -> 500 line, sampled at 250 ms (u = 0.25):
-        //   cubic-out   = 1-0.75^3 = 0.578 -> x=331
-        //   back-in     = 2.70*0.0156-1.70*0.0625 = -0.064 -> x=74 (before the start)
-        //   elastic-out = 2^-2.5 * sin(-30deg) + 1 = 0.912 -> x=465
-        //   bounce-out  = 7.5625*0.25^2 = 0.473 -> x=289
-        const struct { const wchar_t* mod; long wantX; const char* what; } curves[] = {
-            { L"cubic-out",   331, "cubic-out" },
-            { L"back-in",      74, "back-in overshoots backwards" },
-            { L"elastic-out", 465, "elastic-out" },
-            { L"bounce-out",  289, "bounce-out" },
-        };
-        for (const auto& cur : curves) {
-            std::wstring text =
-                L"Units:ms\nDuration:1000\n"
-                L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
-                L"tangent(group: 1, mod: " +
-                std::wstring(cur.mod) + L")\n";
-            wmove::Chart cc;
-            std::wstring err;
-            if (!wmove::ParseChartText(text, cc, err)) {
-                printf("[FAIL] %s: ", cur.what);
-                WriteStdout(err);
-                printf("\n");
-                ++failures;
-                continue;
-            }
-            const wmove::ChartSample s = wmove::SampleChart(cc, 250.0);
-            if (s.center.x != cur.wantX) {
-                printf("[FAIL] %s at 250 ms gave x=%ld (want %ld)\n", cur.what,
-                       static_cast<long>(s.center.x), cur.wantX);
+        // Which curves the kernel still owns, and what it says about the ones it
+        // does not. `linear` and `none` are its own; the rest of the old table is
+        // a plugin's now, so a chart that asks for `cubic-out` without turning
+        // that plugin on gets a sentence naming the plugin -- not "unknown",
+        // which would send the author looking for a typo that is not there.
+        {
+            wmove::plugins::Deactivate();
+            wmove::Chart linearChart;
+            std::wstring linearErr;
+            const bool linearOk =
+                wmove::ParseChartText(L"Units:ms\nDuration:1000\n"
+                                      L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
+                                      L"tangent(group: 1, mod: linear)\n",
+                                      linearChart, linearErr) &&
+                linearChart.groups.size() == 1 && linearChart.groups[0].curve.fn == nullptr &&
+                wmove::SampleChart(linearChart, 250.0).center.x == 200;
+
+            wmove::Chart typoChart;
+            std::wstring typoErr;
+            const bool typoRefused =
+                !wmove::ParseChartText(L"Units:ms\nDuration:1000\n"
+                                       L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
+                                       L"tangent(group: 1, mod: wibble)\n",
+                                       typoChart, typoErr) &&
+                typoErr.find(L"内核只有 linear") != std::wstring::npos;
+
+            wmove::Chart offChart;
+            std::wstring offErr;
+            const bool installedNotOn =
+                !wmove::ParseChartText(L"Units:ms\nDuration:1000\n"
+                                       L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
+                                       L"tangent(group: 1, mod: sine)\n",
+                                       offChart, offErr) &&
+                // Which plugin owns `sine` depends on what is installed, so the
+                // message is checked for the shape of the advice, not a name.
+                offErr.find(L"由插件") != std::wstring::npos &&
+                offErr.find(L"#plugin") != std::wstring::npos;
+
+            if (!linearOk || !typoRefused || !installedNotOn) {
+                printf("[FAIL] curve ownership: linear %d, unknown %d, undeclared %d (%ls)\n",
+                       linearOk ? 1 : 0, typoRefused ? 1 : 0, installedNotOn ? 1 : 0,
+                       offErr.c_str());
                 ++failures;
             } else {
-                printf("[OK] easing %s: 250 ms -> x=%ld\n", cur.what, cur.wantX);
+                printf("[OK] curve ownership: linear is the kernel's, an unknown name says so, "
+                       "a curve that exists but was not declared names its plugin\n");
             }
         }
 
@@ -1401,13 +1481,14 @@ int RunSelfTest() {
         //     runs on past them.
         {
             const wchar_t* spanChart =
+                L"#plugin selftest-curves(1.0)\n"
                 L"Units:ms\nDuration:2000\n"
                 L"movePosition(0, 1000, 100, 500, 500, 500)=[group:1, 0, 2000]\n"
                 L"controlSize(0, 1600, 400, 300, 500, 350)=[group:1, 0, 2000]\n"
                 L"tangent(group: 1, mod: sine)\n";
             wmove::Chart rangeChart;
             wmove::ChartSample s0{}, s500{}, s2000{};
-            if (!wmove::ParseChartText(spanChart, rangeChart, error)) {
+            if (!ParseCase(spanChart, rangeChart, error)) {
                 printf("[FAIL] group range chart: ");
                 WriteStdout(error);
                 printf("\n");
@@ -1437,18 +1518,19 @@ int RunSelfTest() {
         // 8) controlState: one statement, two segments on the same span.
         {
             const wchar_t* stateChart =
+                L"#plugin selftest-curves(1.0)\n"
                 L"Units:ms\nDuration:1000\nCoordUnits:percent\n"
                 L"controlState(0, 400, position: (0.1, 0.1, 0.5, 0.5), "
                 L"size: (0.2, 0.2, 0.4, 0.3))=[group:1, 0, 400]\n"
                 L"tangent(group: 1, mod: sine)\n";
             wmove::Chart sc;
-            if (!wmove::ParseChartText(stateChart, sc, error)) {
+            if (!ParseCase(stateChart, sc, error)) {
                 printf("[FAIL] controlState chart: ");
                 WriteStdout(error);
                 printf("\n");
                 ++failures;
             } else if (sc.MoveCount() != 1 || sc.SizeCount() != 1 ||
-                       sc.groups.size() != 1 || sc.groups[0].mod != wmove::GroupMod::SineInOut) {
+                       sc.groups.size() != 1 || sc.groups[0].curve.name != L"sine") {
                 fail("controlState should expand into one move and one size in the same group");
             } else {
                 const wmove::ChartSample mid = wmove::SampleChart(sc, 200.0);
@@ -1795,10 +1877,12 @@ int RunSelfTest() {
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
               L"tangent(group: 1, mod: wobble)\n",
               L"不认识的缓动", "unsupported mod" },
-            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)\n"
+            { L"#plugin selftest-curves(1.0)\n"
+              L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)\n"
               L"tangent(group: 4, mod: sine)\n",
               L"找不到", "group that does not exist" },
-            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
+            { L"#plugin selftest-curves(1.0)\n"
+              L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[group:1]\n"
               L"tangent(group: 1, mod: sine)\n"
               L"tangent(group: 1, mod: sine)\n",
               L"已经调整过", "duplicate tangent" },
@@ -1854,7 +1938,9 @@ int RunSelfTest() {
         for (const Bad& b : bad) {
             wmove::Chart bc;
             std::wstring err;
-            if (wmove::ParseChartText(b.text, bc, err)) {
+            // Through the front end, not the bare parser: two of these cases
+            // declare a plugin to reach the error they are really about.
+            if (ParseCase(b.text, bc, err)) {
                 printf("[FAIL] accepted: %s\n", b.what);
                 ++failures;
             } else if (err.find(b.needle) == std::wstring::npos) {
@@ -3351,7 +3437,7 @@ int RunSelfTest() {
 
         // The contract itself: a render entry without a bake is not accepted,
         // because the compiled file could not carry what it draws.
-        const ::WmEntry badEntry = { L"halo", WM_ENTRY_RENDER, nullptr, nullptr, nullptr };
+        const ::WmEntry badEntry = { L"halo", WM_ENTRY_RENDER, nullptr, nullptr, nullptr, nullptr };
         const ::WmPluginInfo badInfo = { WMOVE_PLUGIN_ABI, L"bad-pack", L"1.0", &badEntry, 1 };
         std::wstring contractWhy;
         const bool refusesNoBake =
@@ -3463,7 +3549,7 @@ int RunSelfTest() {
 
         // 4) An extension point the kernel cannot dispatch is refused when the
         //    plugin is installed, not accepted and quietly ignored.
-        const WmEntry templateEntry{ L"halo", WM_ENTRY_TEMPLATE, nullptr, &DummyExpand, nullptr };
+        const WmEntry templateEntry{ L"halo", WM_ENTRY_TEMPLATE, nullptr, &DummyExpand, nullptr, nullptr };
         const WmPluginInfo templateInfo{ WMOVE_PLUGIN_ABI, L"selftest-template", L"1.0",
                                          &templateEntry, 1, nullptr };
         std::wstring refusal;
@@ -3492,7 +3578,7 @@ int RunSelfTest() {
     // lands in the ordinary move track and the compiler writes the rows. The step
     // is the kernel's, and the plugin is told it rather than choosing it.
     {
-        const WmEntry trackEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr };
+        const WmEntry trackEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };
         const WmPluginInfo trackInfo{ WMOVE_PLUGIN_ABI, L"selftest-track", L"1.0",
                                       &trackEntry, 1, nullptr };
         std::wstring reason;
@@ -3543,7 +3629,7 @@ int RunSelfTest() {
     // read the frame of a window it is itself driving -- that is circular, and the
     // pair used to answer with nonsense instead of saying so.
     {
-        const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr };
+        const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };
         const WmPluginInfo pairInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-pair", L"1.0",
                                      &pairEntry, 1, nullptr };
         std::wstring reason;
@@ -3602,13 +3688,14 @@ int RunSelfTest() {
     // just rows in the move table, so groups, easing, clocks and coordinate
     // systems reach it too. Nothing in the plugin knows or cares.
     {
-        const WmEntry easeEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr };
+        const WmEntry easeEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };
         const WmPluginInfo easeInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-ease", L"1.0",
                                      &easeEntry, 1, nullptr };
         std::wstring reason;
         const bool added = wmove::plugins::AddPlugin(easeInfo, L"selftest", reason);
         const std::wstring body =
             L"#plugin selftest-track-ease(1.0)\n"
+            L"#plugin selftest-curves(1.0)\n"
             L"Units:ms\nDuration:1000\nCoordUnits:px\n"
             L"createWindow(index: 0, x: 0, y: 0, width: 800, height: 600, layer: 0)\n";
 

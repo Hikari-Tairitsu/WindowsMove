@@ -37,6 +37,7 @@ struct Entry {
     void*        user = nullptr;
     WmExpandFn   expand = nullptr;
     WmExpandFn   render = nullptr;
+    WmCurveFn    curve = nullptr;   // Kind::Function only
 };
 
 struct Plugin {
@@ -145,6 +146,25 @@ bool ExpandTrack(std::wstring_view name,
                  const std::vector<std::pair<std::wstring, std::wstring>>& params,
                  double stepMs, std::vector<std::vector<double>>& moves,
                  std::wstring& why);
+
+// True when some known plugin (active or not) provides function.<name>. The
+// kernel has one curve of its own (linear); everything else in `tangent(mod: …)`
+// has to come from a plugin, so the parser asks which of the two it is looking
+// at before it decides what the error message should say.
+bool CurveProvided(std::wstring_view name);
+std::vector<std::wstring> ActiveCurveNames();
+
+// How a curve name is compared: lowercase, every character that is not a letter
+// or a digit dropped. The kernel uses this to recognise its own `linear`, and
+// both sides of a plugin lookup go through it, so a plugin may register the name
+// spelled for humans -- "cubic-out" -- and a chart may write "Cubic Out".
+std::wstring CurveKey(std::wstring_view text);
+
+// Binds function.<name> for the compiler: the curve's function and the `user`
+// pointer to hand it. On failure `why` explains, in the chart's words, whether
+// the name is unknown or merely needs a `#plugin` line. A curve is sampled
+// during compilation and never stored, so nothing here reaches the .wmb.
+bool BindCurve(std::wstring_view name, WmCurveFn* curve, void** user, std::wstring& why);
 
 // The chunks plugins emitted while the chart was being baked. Opaque bytes the
 // kernel only files under the owning plugin.

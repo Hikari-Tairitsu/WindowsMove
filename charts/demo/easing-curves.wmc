@@ -1,0 +1,61 @@
+// 插件演示之四：缓动曲线也是插件。
+//
+// 这一版内核里只剩 linear。sine / cubic / back / elastic / bounce … 全部搬到
+// 外置插件 easings 里（plugins\easings\easings.cpp）。理由和形状、轨迹一样：
+// 内核提供机制（组、时间轴、采样），具体的快慢分布属于「功能」。
+//
+// 曲线是纯函数：double f(void* user, double u)。u 是组内时间进度 0→1，
+// 返回值是动画进度，可以小于 0 或大于 1 —— back / elastic 的过冲就是这么来的。
+// 内核负责采样，所以播放器不需要这个插件，.wmb 里存的仍是采样好的矩形。
+//
+// 下面六条同起同止：起点、终点、时长完全一样，只有 mod 不同。
+
+#plugin easings(1.0)
+
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:3600
+Loop:1
+
+createWindow(index: 0, x: 0.04, y: 0.04, width: 0.14, height: 0.09, layer: 0)
+createWindow(index: 1, x: 0.04, y: 0.18, width: 0.14, height: 0.09, layer: 0)
+createWindow(index: 2, x: 0.04, y: 0.32, width: 0.14, height: 0.09, layer: 0)
+createWindow(index: 3, x: 0.04, y: 0.46, width: 0.14, height: 0.09, layer: 0)
+createWindow(index: 4, x: 0.04, y: 0.60, width: 0.14, height: 0.09, layer: 0)
+createWindow(index: 5, x: 0.04, y: 0.74, width: 0.14, height: 0.09, layer: 0)
+
+// 0 号：linear，唯一还留在内核里的曲线 —— 对照组，匀速。
+<window=(0)>
+movePosition(0, 2200, 0.04, 0.085, 0.82, 0.085)=[group:1]
+
+// 1 号：sine，两头慢中间快，最柔和的那种。
+<window=(1)>
+movePosition(0, 2200, 0.04, 0.225, 0.82, 0.225)=[group:2]
+tangent(group: 2, mod: sine)
+
+// 2 号：cubic-out，起步快、收尾逐渐停下 —— 位置动画里最常用的一档。
+<window=(2)>
+movePosition(0, 2200, 0.04, 0.365, 0.82, 0.365)=[group:3]
+tangent(group: 3, mod: cubic-out)
+
+// 3 号：back-out，先往回抽一下，再冲过终点（过冲），然后回落。
+<window=(3)>
+movePosition(0, 2200, 0.04, 0.505, 0.82, 0.505)=[group:4]
+tangent(group: 4, mod: back-out)
+
+// 4 号：elastic-out，弹簧，终点附近抖几下，幅度最大。
+<window=(4)>
+movePosition(0, 2200, 0.04, 0.645, 0.82, 0.645)=[group:5]
+tangent(group: 5, mod: elastic-out)
+
+// 5 号：bounce-out，皮球落地，撞到终点后小弹几次。
+<window=(5)>
+movePosition(0, 2200, 0.04, 0.785, 0.82, 0.785)=[group:6]
+tangent(group: 6, mod: bounce-out)
+
+// 缓动不只管位置：尺寸轨道一样吃。0 号在 2600 ms 起把自己撑大，
+// 用 elastic-out 收尾 —— 会短暂超过目标尺寸再收回来。
+<window=(0)>
+controlSize(2600, 3400, 0.14, 0.09, 0.22, 0.16)=[group:7]
+tangent(group: 7, mod: elastic-out)

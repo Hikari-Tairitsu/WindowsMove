@@ -11,6 +11,7 @@
 #include "platform/types.h"
 #include "plugin.h"
 #include "shapemorph.h"
+#include "wmove_plugin.h"
 
 namespace wmove {
 
@@ -66,24 +67,17 @@ struct CoordSystem {
 std::wstring CoordSystemText(const CoordSystem& system);
 
 // Easing applied to a whole operation group (=[group:N]).
-// Every family has in / out / inout; the bare name means inout.
-enum class GroupMod {
-    None,           // linear
-    TransformIn, TransformOut, TransformInOut,   // crossfade curve of transform blocks
-    SineIn, SineOut, SineInOut,
-    QuadIn, QuadOut, QuadInOut,
-    CubicIn, CubicOut, CubicInOut,
-    QuartIn, QuartOut, QuartInOut,
-    QuintIn, QuintOut, QuintInOut,
-    ExpoIn, ExpoOut, ExpoInOut,
-    CircIn, CircOut, CircInOut,
-    BackIn, BackOut, BackInOut,
-    ElasticIn, ElasticOut, ElasticInOut,
-    BounceIn, BounceOut, BounceInOut,
+//
+// The kernel owns exactly one curve: linear. Every other name -- sine, cubic,
+// back, elastic, bounce, the transform/crossfade family -- comes from a plugin
+// (function.*) and is sampled while the chart is compiled, so a .wmb carries the
+// rows and never the curve. GroupCurve is therefore a name plus a function
+// pointer, and an empty name means "no easing" everywhere it is tested.
+struct GroupCurve {
+    std::wstring name;             // as the chart wrote it; empty = linear
+    WmCurveFn    fn = nullptr;     // null = linear
+    void*        user = nullptr;   // handed to fn untouched
 };
-
-// Chart syntax name of a mod, e.g. "sine", "cubic-out", "back". Empty for None.
-const char* GroupModName(GroupMod mod);
 
 // One operation group: statements tagged with =[group:N]. The group carries a
 // timeline of its own on the master clock: easing is applied once over
@@ -91,14 +85,14 @@ const char* GroupModName(GroupMod mod);
 // of different lengths still move as one gesture. Without an explicit range the
 // group spans the union of its members.
 struct Group {
-    int      number = 0;
-    size_t   line = 0;
-    GroupMod mod = GroupMod::None;
-    bool     hasRange = false;   // written as =[group:N, t1, t2]
-    double   startMs = 0.0;      // master timeline, after unit conversion
-    double   endMs = 0.0;
-    double   startRaw = 0.0;     // as written, before the chart unit is known
-    double   endRaw = 0.0;
+    int        number = 0;
+    size_t     line = 0;
+    GroupCurve curve;
+    bool       hasRange = false;   // written as =[group:N, t1, t2]
+    double     startMs = 0.0;      // master timeline, after unit conversion
+    double     endMs = 0.0;
+    double     startRaw = 0.0;     // as written, before the chart unit is known
+    double     endRaw = 0.0;
     InlineUnit startUnit = InlineUnit::Chart;
     InlineUnit endUnit = InlineUnit::Chart;
 };
@@ -274,7 +268,9 @@ struct Clock {
 // <transform:(S,S)> is needed. Over the group's span the result leaves trajectory
 // A and enters trajectory B: the blend zone has width `overlay` (0 = hard switch
 // at `offset`, 1 = the whole span) and is centred at `offset` (0 = early, 1 =
-// late). The blend curve is the group's tangent mod (GroupMod::Transform… family).
+// late). The blend curve is whatever curve the group asked for (a plugin's,
+// usually a member of the transform/crossfade family); no curve means a linear
+// blend.
 struct TransformSegment {
     size_t           line = 0;
     int              clock = 0;

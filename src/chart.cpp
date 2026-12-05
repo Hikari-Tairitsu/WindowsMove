@@ -1096,274 +1096,45 @@ void EvaluateBezier(const std::vector<platform::Point>& pts, double u, double& x
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-
-// inout of a symmetric pair: first half is "in" played twice as fast.
-double EaseInOut(double (*in)(double), double (*out)(double), double t) {
-    if (t < 0.5) {
-        return in(2.0 * t) * 0.5;
+// Resolves the right-hand side of `mod:`. linear and none are the kernel's own;
+// any other name has to be provided by a plugin that the chart turned on, and
+// `why` says so -- with the plugin's name when the curve exists but is not
+// switched on, because "unknown" would send the author hunting for a typo that
+// is not there. Names compare through plugins::CurveKey, so "Cubic-Out",
+// "cubic out" and "cubicout" are one name.
+bool ResolveCurve(const std::wstring& raw, GroupCurve& out, std::wstring& why) {
+    const std::wstring key = plugins::CurveKey(raw);
+    if (key.empty() || key == L"none" || key == L"linear") {
+        out = GroupCurve{};
+        return true;
     }
-    return 1.0 - out(2.0 - 2.0 * t) * 0.5;
-}
-
-double SineIn(double t)  { return 1.0 - std::cos(t * kPi * 0.5); }
-double SineOut(double t) { return std::sin(t * kPi * 0.5); }
-
-double QuadIn(double t)  { return t * t; }
-double QuadOut(double t) { const double r = 1.0 - t; return 1.0 - r * r; }
-
-double CubicIn(double t)  { return t * t * t; }
-double CubicOut(double t) { const double r = 1.0 - t; return 1.0 - r * r * r; }
-
-double QuartIn(double t)  { const double s = t * t; return s * s; }
-double QuartOut(double t) { const double r = 1.0 - t; const double s = r * r; return 1.0 - s * s; }
-
-double QuintIn(double t)  { return t * t * t * t * t; }
-double QuintOut(double t) { const double r = 1.0 - t; return 1.0 - r * r * r * r * r; }
-
-double ExpoIn(double t)  { return (t <= 0.0) ? 0.0 : std::pow(2.0, 10.0 * t - 10.0); }
-double ExpoOut(double t) { return (t >= 1.0) ? 1.0 : 1.0 - std::pow(2.0, -10.0 * t); }
-
-double CircIn(double t)  { return 1.0 - std::sqrt(std::max(0.0, 1.0 - t * t)); }
-double CircOut(double t) { const double r = t - 1.0; return std::sqrt(std::max(0.0, 1.0 - r * r)); }
-
-// back: pulls slightly backwards first, then overshoots the end.
-constexpr double kBackC1 = 1.70158;
-constexpr double kBackC3 = kBackC1 + 1.0;
-
-double BackIn(double t) {
-    return kBackC3 * t * t * t - kBackC1 * t * t;
-}
-double BackOut(double t) {
-    const double r = t - 1.0;
-    return 1.0 + kBackC3 * r * r * r + kBackC1 * r * r;
-}
-double BackInOut(double t) {
-    const double c2 = kBackC1 * 1.525;
-    if (t < 0.5) {
-        const double s = 2.0 * t;
-        return (s * s * ((c2 + 1.0) * s - c2)) * 0.5;
+    WmCurveFn fn = nullptr;
+    void* user = nullptr;
+    if (!plugins::BindCurve(raw, &fn, &user, why)) {
+        return false;
     }
-    const double s = 2.0 * t - 2.0;
-    return (s * s * ((c2 + 1.0) * s + c2) + 2.0) * 0.5;
-}
-
-// elastic: springy overshoot, several wobbles at the end.
-constexpr double kElasticC4 = (2.0 * kPi) / 3.0;
-constexpr double kElasticC5 = (2.0 * kPi) / 4.5;
-
-double ElasticIn(double t) {
-    if (t <= 0.0) return 0.0;
-    if (t >= 1.0) return 1.0;
-    return -std::pow(2.0, 10.0 * t - 10.0) * std::sin((10.0 * t - 10.75) * kElasticC4);
-}
-double ElasticOut(double t) {
-    if (t <= 0.0) return 0.0;
-    if (t >= 1.0) return 1.0;
-    return std::pow(2.0, -10.0 * t) * std::sin((10.0 * t - 0.75) * kElasticC4) + 1.0;
-}
-double ElasticInOut(double t) {
-    if (t <= 0.0) return 0.0;
-    if (t >= 1.0) return 1.0;
-    if (t < 0.5) {
-        return -(std::pow(2.0, 20.0 * t - 10.0) * std::sin((20.0 * t - 11.125) * kElasticC5)) * 0.5;
-    }
-    return (std::pow(2.0, -20.0 * t + 10.0) * std::sin((20.0 * t - 11.125) * kElasticC5)) * 0.5 + 1.0;
-}
-
-// bounce: hits the floor a few times before staying down.
-double BounceOut(double t) {
-    constexpr double n1 = 7.5625;
-    constexpr double d1 = 2.75;
-    if (t < 1.0 / d1) return n1 * t * t;
-    if (t < 2.0 / d1) {
-        const double s = t - 1.5 / d1;
-        return n1 * s * s + 0.75;
-    }
-    if (t < 2.5 / d1) {
-        const double s = t - 2.25 / d1;
-        return n1 * s * s + 0.9375;
-    }
-    const double s = t - 2.625 / d1;
-    return n1 * s * s + 0.984375;
-}
-double BounceIn(double t) { return 1.0 - BounceOut(1.0 - t); }
-double BounceInOut(double t) {
-    return (t < 0.5) ? (1.0 - BounceOut(1.0 - 2.0 * t)) * 0.5
-                     : (1.0 + BounceOut(2.0 * t - 1.0)) * 0.5;
+    out.name = key;
+    out.fn = fn;
+    out.user = user;
+    return true;
 }
 
 } // namespace
 
-// Progress curve for a group's easing: input 0..1, output may leave 0..1 on
-// purpose (back / elastic overshoot).
-double EaseProgress(GroupMod mod, double u) {    const double t = std::clamp(u, 0.0, 1.0);
-    switch (mod) {
-    case GroupMod::TransformIn:    return t * t;
-    case GroupMod::TransformOut:   return 1.0 - (1.0 - t) * (1.0 - t);
-    case GroupMod::TransformInOut: return t * t * (3.0 - 2.0 * t);
-    case GroupMod::SineIn:    return SineIn(t);
-    case GroupMod::SineOut:   return SineOut(t);
-    case GroupMod::SineInOut: return EaseInOut(SineIn, SineOut, t);
-    case GroupMod::QuadIn:    return QuadIn(t);
-    case GroupMod::QuadOut:   return QuadOut(t);
-    case GroupMod::QuadInOut: return EaseInOut(QuadIn, QuadOut, t);
-    case GroupMod::CubicIn:    return CubicIn(t);
-    case GroupMod::CubicOut:   return CubicOut(t);
-    case GroupMod::CubicInOut: return EaseInOut(CubicIn, CubicOut, t);
-    case GroupMod::QuartIn:    return QuartIn(t);
-    case GroupMod::QuartOut:   return QuartOut(t);
-    case GroupMod::QuartInOut: return EaseInOut(QuartIn, QuartOut, t);
-    case GroupMod::QuintIn:    return QuintIn(t);
-    case GroupMod::QuintOut:   return QuintOut(t);
-    case GroupMod::QuintInOut: return EaseInOut(QuintIn, QuintOut, t);
-    case GroupMod::ExpoIn:    return ExpoIn(t);
-    case GroupMod::ExpoOut:   return ExpoOut(t);
-    case GroupMod::ExpoInOut: return EaseInOut(ExpoIn, ExpoOut, t);
-    case GroupMod::CircIn:    return CircIn(t);
-    case GroupMod::CircOut:   return CircOut(t);
-    case GroupMod::CircInOut: return EaseInOut(CircIn, CircOut, t);
-    case GroupMod::BackIn:    return BackIn(t);
-    case GroupMod::BackOut:   return BackOut(t);
-    case GroupMod::BackInOut: return BackInOut(t);
-    case GroupMod::ElasticIn:    return ElasticIn(t);
-    case GroupMod::ElasticOut:   return ElasticOut(t);
-    case GroupMod::ElasticInOut: return ElasticInOut(t);
-    case GroupMod::BounceIn:    return BounceIn(t);
-    case GroupMod::BounceOut:   return BounceOut(t);
-    case GroupMod::BounceInOut: return BounceInOut(t);
-    case GroupMod::None:
-    default:
+// Progress curve of a group: input 0..1, output fed back as progress.
+//
+// The identity is the only curve the kernel has. Sine, cubic, back, elastic,
+// bounce and the crossfade family all live in a plugin now, and the kernel does
+// not clamp a plugin's answer -- back dips below zero and elastic overshoots one
+// on purpose, and that is the whole reason those curves exist. Only the input is
+// clamped, because progress outside 0..1 is a bug in the timeline, not a style.
+double EaseProgress(const GroupCurve& curve, double u) {
+    const double t = std::clamp(u, 0.0, 1.0);
+    if (curve.fn == nullptr) {
         return t;
     }
+    return curve.fn(curve.user, t);
 }
-
-const char* GroupModNameText(GroupMod mod) {
-    switch (mod) {
-    case GroupMod::TransformIn:    return "transform-in";
-    case GroupMod::TransformOut:   return "transform-out";
-    case GroupMod::TransformInOut: return "transform";
-    case GroupMod::SineIn:    return "sine-in";
-    case GroupMod::SineOut:   return "sine-out";
-    case GroupMod::SineInOut: return "sine";
-    case GroupMod::QuadIn:    return "quad-in";
-    case GroupMod::QuadOut:   return "quad-out";
-    case GroupMod::QuadInOut: return "quad";
-    case GroupMod::CubicIn:    return "cubic-in";
-    case GroupMod::CubicOut:   return "cubic-out";
-    case GroupMod::CubicInOut: return "cubic";
-    case GroupMod::QuartIn:    return "quart-in";
-    case GroupMod::QuartOut:   return "quart-out";
-    case GroupMod::QuartInOut: return "quart";
-    case GroupMod::QuintIn:    return "quint-in";
-    case GroupMod::QuintOut:   return "quint-out";
-    case GroupMod::QuintInOut: return "quint";
-    case GroupMod::ExpoIn:    return "expo-in";
-    case GroupMod::ExpoOut:   return "expo-out";
-    case GroupMod::ExpoInOut: return "expo";
-    case GroupMod::CircIn:    return "circ-in";
-    case GroupMod::CircOut:   return "circ-out";
-    case GroupMod::CircInOut: return "circ";
-    case GroupMod::BackIn:    return "back-in";
-    case GroupMod::BackOut:   return "back-out";
-    case GroupMod::BackInOut: return "back";
-    case GroupMod::ElasticIn:    return "elastic-in";
-    case GroupMod::ElasticOut:   return "elastic-out";
-    case GroupMod::ElasticInOut: return "elastic";
-    case GroupMod::BounceIn:    return "bounce-in";
-    case GroupMod::BounceOut:   return "bounce-out";
-    case GroupMod::BounceInOut: return "bounce";
-    case GroupMod::None:
-    default:
-        return "";
-    }
-}
-
-namespace {
-
-
-// "cubic-out", "CubicOut", "cubic out" all land on the same curve.
-GroupMod ParseGroupMod(const std::wstring& raw, bool* ok) {
-    std::string key;
-    for (wchar_t ch : Lower(raw)) {
-        if ((ch >= L'a' && ch <= L'z') || (ch >= L'0' && ch <= L'9')) {
-            key.push_back(static_cast<char>(ch));
-        }
-    }
-
-    struct Entry { const char* key; GroupMod mod; };
-    static const Entry table[] = {
-        { "none",          GroupMod::None },
-        { "linear",        GroupMod::None },
-        { "ease",          GroupMod::SineInOut },
-        { "easein",        GroupMod::SineIn },
-        { "easeout",       GroupMod::SineOut },
-        { "easeinout",     GroupMod::SineInOut },
-        { "sin",           GroupMod::SineInOut },
-        { "sine",          GroupMod::SineInOut },
-        { "sinein",        GroupMod::SineIn },
-        { "sineout",       GroupMod::SineOut },
-        { "sineinout",     GroupMod::SineInOut },
-        { "quad",          GroupMod::QuadInOut },
-        { "quadratic",     GroupMod::QuadInOut },
-        { "quadin",        GroupMod::QuadIn },
-        { "quadout",       GroupMod::QuadOut },
-        { "quadinout",     GroupMod::QuadInOut },
-        { "cubic",         GroupMod::CubicInOut },
-        { "cubicin",       GroupMod::CubicIn },
-        { "cubicout",      GroupMod::CubicOut },
-        { "cubicinout",    GroupMod::CubicInOut },
-        { "quart",         GroupMod::QuartInOut },
-        { "quartic",       GroupMod::QuartInOut },
-        { "quartin",       GroupMod::QuartIn },
-        { "quartout",      GroupMod::QuartOut },
-        { "quartinout",    GroupMod::QuartInOut },
-        { "quint",         GroupMod::QuintInOut },
-        { "quintic",       GroupMod::QuintInOut },
-        { "quintin",       GroupMod::QuintIn },
-        { "quintout",      GroupMod::QuintOut },
-        { "quintinout",    GroupMod::QuintInOut },
-        { "expo",          GroupMod::ExpoInOut },
-        { "exponential",   GroupMod::ExpoInOut },
-        { "expoin",        GroupMod::ExpoIn },
-        { "expoout",       GroupMod::ExpoOut },
-        { "expoinout",     GroupMod::ExpoInOut },
-        { "circ",          GroupMod::CircInOut },
-        { "circle",        GroupMod::CircInOut },
-        { "circin",        GroupMod::CircIn },
-        { "circout",       GroupMod::CircOut },
-        { "circinout",     GroupMod::CircInOut },
-        { "back",          GroupMod::BackInOut },
-        { "backin",        GroupMod::BackIn },
-        { "backout",       GroupMod::BackOut },
-        { "backinout",     GroupMod::BackInOut },
-        { "elastic",       GroupMod::ElasticInOut },
-        { "elasticin",     GroupMod::ElasticIn },
-        { "elasticout",    GroupMod::ElasticOut },
-        { "elasticinout",  GroupMod::ElasticInOut },
-        { "bounce",        GroupMod::BounceInOut },
-        { "bouncein",      GroupMod::BounceIn },
-        { "bounceout",     GroupMod::BounceOut },
-        { "bounceinout",   GroupMod::BounceInOut },
-        { "transform",     GroupMod::TransformInOut },
-        { "transformin",   GroupMod::TransformIn },
-        { "transformout",  GroupMod::TransformOut },
-        { "transforminout", GroupMod::TransformInOut },
-        { "cross",         GroupMod::TransformInOut },
-        { "crossfade",     GroupMod::TransformInOut },
-    };
-
-    for (const Entry& e : table) {
-        if (key == e.key) {
-            *ok = true;
-            return e.mod;
-        }
-    }
-    *ok = false;
-    return GroupMod::None;
-}
-
-} // namespace
 
 // bpm of a clock at master time t, following its bpm ramps.
 double ClockBpmAt(const Clock& c, double t) {
@@ -1444,9 +1215,6 @@ double ClockMasterAt(const Clock& c, double localMs, double masterBpm) {
 
 } // namespace
 
-const char* GroupModName(GroupMod mod) {
-    return GroupModNameText(mod);
-}
 
 const wchar_t* UnitsName(ChartUnits units) {
     return units == ChartUnits::Beats ? L"beat" : L"ms";
@@ -1691,9 +1459,9 @@ struct Call {
 };
 
 struct Tangent {
-    size_t   line = 0;
-    int      number = 0;
-    GroupMod mod = GroupMod::None;
+    size_t     line = 0;
+    int        number = 0;
+    GroupCurve curve;
 };
 
 bool FindClock(Chart& chart, int number, Clock** out) {
@@ -5459,7 +5227,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             int number = -1;
             bool hasNumber = false;
             bool hasMod = false;
-            GroupMod mod = GroupMod::None;
+            GroupCurve curve;
 
             for (const std::wstring& arg : SplitArgs(call.args)) {
                 if (arg.empty()) {
@@ -5468,7 +5236,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 std::wstring name;
                 std::wstring value;
                 if (!SplitNamed(arg, name, value)) {
-                    error = AtLine(call.line, L"tangent 的参数要写成 group: N, mod: sine");
+                    error = AtLine(call.line, L"tangent 的参数要写成 group: N, mod: easein");
                     return false;
                 }
                 if (name == L"group" || name == L"g" || name == L"number" || name == L"num") {
@@ -5478,19 +5246,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     hasNumber = true;
                 } else if (name == L"mod" || name == L"mode" || name == L"ease") {
-                    bool known = false;
-                    GroupMod parsed = ParseGroupMod(value, &known);
-                    if (!known) {
-                        std::wstring msg = L"不认识的缓动 “";
-                        std::wstring given = value;
-                        Trim(given);
-                        msg += given;
-                        msg += L"”：可用的有 sine / quad / cubic / quart / quint / expo / circ / "
-                               L"back / elastic / bounce（各可加 -in / -out），以及 linear";
-                        error = AtLine(call.line, msg);
+                    std::wstring why;
+                    if (!ResolveCurve(value, curve, why)) {
+                        error = AtLine(call.line, why);
                         return false;
                     }
-                    mod = parsed;
                     hasMod = true;
                 } else {
                     error = AtLine(call.line, L"tangent 不支持参数 “" + name + L"”（目前只有 group / mod）");
@@ -5499,10 +5259,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
 
             if (!hasNumber || !hasMod) {
-                error = AtLine(call.line, L"tangent 需要写成 tangent(group: N, mod: sine)");
+                error = AtLine(call.line, L"tangent 需要写成 tangent(group: N, mod: easein)");
                 return false;
             }
-            tangents.push_back(Tangent{ call.line, number, mod });
+            tangents.push_back(Tangent{ call.line, number, curve });
             continue;
         }
 
@@ -7409,11 +7169,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                        L"，先给语句打上 =[group:" + std::to_wstring(t.number) + L"]");
             return false;
         }
-        if (group->mod != GroupMod::None) {
+        if (!group->curve.name.empty()) {
             error = AtLine(t.line, L"操作组 " + std::to_wstring(t.number) + L" 的动画效果已经调整过了");
             return false;
         }
-        group->mod = t.mod;
+        group->curve = t.curve;
     }
 
     // transform blocks are parsed, now that both members were seen: each pair
@@ -8038,7 +7798,7 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             if (span <= 0.0) {
                 return local;
             }
-            const double f = EaseProgress(g.mod, (tMs - g.startMs) / span);
+            const double f = EaseProgress(g.curve, (tMs - g.startMs) / span);
             const double master = g.startMs + f * span;
             if (c.number == 0) {
                 // Master clock: master time and local time are the same axis, and
@@ -8321,16 +8081,13 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             const double half = tr.overlay * 0.5;
             w = std::clamp((p - (tr.offset - half)) / tr.overlay, 0.0, 1.0);
         }
-        if (g) {
-            switch (g->mod) {
-            case GroupMod::TransformIn:
-            case GroupMod::TransformOut:
-            case GroupMod::TransformInOut:
-                w = EaseProgress(g->mod, w);
-                break;
-            default:
-                break;
-            }
+        // A group's curve shapes the crossfade as well as the members' progress. It used
+// to apply only to the transform/crossfade family; now that every non-linear
+// curve comes from a plugin, the rule is the plain one -- if the group asked for
+// a curve, that curve decides where the blend is -- and a group with no curve
+// blends linearly, exactly as before.
+        if (g && g->curve.fn != nullptr) {
+            w = EaseProgress(g->curve, w);
         }
         // Each member is asked for its own local time; both are declared over the
         // same master span, so one conversion per clock covers the pair.
@@ -8507,7 +8264,7 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
             if (span <= 0.0) {
                 return local;
             }
-            const double f = EaseProgress(g.mod, (tMs - g.startMs) / span);
+            const double f = EaseProgress(g.curve, (tMs - g.startMs) / span);
             const double master = g.startMs + f * span;
             if (c.number == 0) {
                 return master - c.startMs;

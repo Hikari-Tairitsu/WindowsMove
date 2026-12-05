@@ -56,6 +56,13 @@ if errorlevel 1 (
   echo [ERROR] plugin build failed
   exit /b 1
 )
+cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /LD /I"%~dp0include" ^
+   /Fo:"%~dp0bin\\plugins\\" /Fe:"%~dp0bin\\plugins\\easings.dll" ^
+   "%~dp0plugins\\easings\\easings.cpp"
+if errorlevel 1 (
+  echo [ERROR] plugin build failed
+  exit /b 1
+)
 xcopy /Y /Q "%~dp0plugins\\plugins.txt" "%~dp0bin\\plugins\\" >nul
 
 rem Libraries travel with the binary: #include <core> looks in <exe>\lib.

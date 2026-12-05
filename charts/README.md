@@ -19,6 +19,7 @@
 | `demo\param-tuple.wmc` | 多元组：一条 `animateParameter` 同时驱动 x / y / scale / transparent，和一行一通道完全等价 |
 | `demo\plugin-path.wmc` | 插件写轨迹：`bezierMove(…)` 来自 `path-move`，交数字给内核，编译成 move 轨道，播放器零改动 |
 | `demo\plugin-transform.wmc` | 插件轨迹 + 坐标系：单条 `<transform:(A,B)>` 随曲线滑过去，两块 `}~>{` 各读各的系统 |
+| `demo\easing-curves.wmc` | 缓动是插件：六条同起同止的轨迹只有 `mod` 不同（linear / sine / cubic-out / back-out / elastic-out / bounce-out），外加一条尺寸轨道 |
 | `window\images\bg.png` | `object-grouped.wmc` 里 `fill: (type: img, …)` 用的示例图 |
 
 跑法：
@@ -157,6 +158,28 @@ bezierMove(…)
 挂 `=[group:N]` 也照旧：轨迹进了 move 表之后，操作组的区间、缓动、整体起落全都作用在
 它身上，和手写轨迹没有区别。`charts\demo\plugin-path.wmc` 里没有演示这条，因为它是内核
 给所有轨迹的公共设施，不是插件要操心的事。
+
+## 缓动曲线也是插件
+
+`tangent(group: N, mod: …)` 那一族的曲线现在全在外置插件 `easings` 里，内核自己只剩
+`linear`（和它的同义写法 `none`）。谱面要用它们就得先声明：
+
+```
+#plugin easings(1.0)
+
+movePosition(0, 2200, 0.04, 0.365, 0.82, 0.365)=[group:3]
+tangent(group: 3, mod: cubic-out)
+```
+
+曲线是纯函数（`u` 进、动画进度出，返回值可以超出 0~1 做过冲），内核负责采样，所以：
+
+* 播放器完全不需要这个插件——`.wmb` 里存的还是采样好的矩形，table 档照旧；
+* 曲线名要 `#plugin` 才认得出来，没声明时编译器会说「这个曲线由插件 … 提供」，
+  而不是含糊的"不认识"（内核自己只有 `linear`，这个也直说）；
+* 组上挂什么曲线，组内所有成员就按什么走——轨迹、尺寸、`animateParameter`、两条轨迹的
+  交叉淡入都一样（`transform` 家族只是"最适合权重"的那一档，不再是唯一能用的）。
+
+演示谱面：`charts\demo\easing-curves.wmc`（六条同起同止、只有 `mod` 不同的轨迹并排跑）。
 
 ## 形状会动
 

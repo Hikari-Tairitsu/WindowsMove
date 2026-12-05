@@ -15,9 +15,11 @@ bin\WindowsMove.exe --plugins                 :: 插件装了什么、提供了�
 bin\WindowsMove.exe --selftest                :: 自测
 ```
 
-插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出两个：`basic-shapes` 提供 `star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句；`path-move` 提供 `bezierMove(…)`，把贝塞尔轨迹直接交给内核编译成 move 轨道。内核不认识这些名字。插件能加的东西有三类：形状（`shape.*`）、语句（`statement.*`）、轨迹（`track.*`）；采样精度不在此列——那是内核的。
+插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出三个：`basic-shapes` 提供 `star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句；`path-move` 提供 `bezierMove(…)`，把贝塞尔轨迹直接交给内核编译成 move 轨道；`easings` 提供整套缓动曲线（`sine` / `cubic` / `back` / `elastic` / `bounce` … 共 53 个名字），喂给 `tangent(group: N, mod: …)`。内核不认识这些名字——**包括缓动：内核自己只认 `linear`**。插件能加的东西有四类：形状（`shape.*`）、语句（`statement.*`）、轨迹（`track.*`）、曲线（`function.*`）；采样精度不在此列——那是内核的。
 
-内核为插件准备的是**一整套公共设施**：坐标系（`<transform>` / `<reference>`）、计时器、窗口作用域、操作组与缓动、采样精度。插件借这些成事，不需要自己造一套，也不该自己造一套。操作组（`=[group:N]`）就是典型的例子：它留在内核里不是因为"最基本"，而是因为它可组合——区间、缓动、多条轨迹一齐起落，插件交出的曲线挂上去就和手写轨迹一样。
+内核为插件准备的是**一整套公共设施**：坐标系（`<transform>` / `<reference>`）、计时器、窗口作用域、操作组、采样精度。插件借这些成事，不需要自己造一套，也不该自己造一套。操作组（`=[group:N]`）就是典型的例子：它留在内核里不是因为"最基本"，而是因为它可组合——区间、缓动、多条轨迹一齐起落，插件交出的曲线挂上去就和手写轨迹一样。
+
+`function.*` 是这套划分里最干净的一刀：曲线是纯函数（时间进度进、动画进度出），内核负责采样，所以插件只贡献数学，不碰窗口、不碰时间轴。代价是谱面要先 `#plugin easings(1.0)` 才能用这些名字；好处是这类插件永远不可能把播放器搞坏，`.wmb` 里存的仍是采样好的矩形。
 
 Release 用 `MSBuild WindowsMove.sln /p:Configuration=Release /p:Platform=x64`。
 

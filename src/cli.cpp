@@ -66,11 +66,14 @@ void PrintChartSummary(const wmove::Chart& chart) {
     if (!chart.groups.empty()) {
         printf("groups  :");
         for (const wmove::Group& g : chart.groups) {
-            const char* mod = wmove::GroupModName(g.mod);
-            const char* sep = (mod[0] != '\0') ? "," : "";
-            const char* tail = (mod[0] != '\0') ? mod : "";
-            printf(" %d(%zu%s%s, %.0f-%.0f ms)", g.number, chart.GroupMemberCount(g.number),
-                   sep, tail, g.startMs, g.endMs);
+            if (!g.curve.name.empty()) {
+                printf(" %d(%zu,%ls, %.0f-%.0f ms)", g.number,
+                       chart.GroupMemberCount(g.number), g.curve.name.c_str(), g.startMs,
+                       g.endMs);
+            } else {
+                printf(" %d(%zu, %.0f-%.0f ms)", g.number, chart.GroupMemberCount(g.number),
+                       g.startMs, g.endMs);
+            }
         }
         printf("\n");
     }
