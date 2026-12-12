@@ -7,7 +7,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 存档提交 | `382a3cf`（handoff: settle the event table plan） |
+| 存档提交 | `57fba63`（archive: snapshot the last build before the event table）；源码与 `382a3cf` 逐字节相同 |
 | 构建 | `build.bat`，MSVC，`/std:c++20 /W4 /WX`，`[OK] built` |
 | 自测 | `WindowsMove.exe --selftest` → `[PASS] 0 failure(s)` |
 | 编译文件 | `.wmb` **v14** |

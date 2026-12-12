@@ -4262,7 +4262,7 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
 - 目录：archive\2026-12-12-pre-events\（src / include / charts / lib / plugins /
   docs + build.bat / sln / vcxproj + 当时的 README / CHANGELOG / HANDOFF）。
   目录里另有 ARCHIVE.md 说明这一版的版本事实与恢复方式。
-- 对应的源码提交：382a3cf；标签：pre-events-2026-12-12（注解标签，已推到 GitHub）。
+- 标签 pre-events-2026-12-12 指向存档提交 57fba63（源码与 382a3cf 逐字节相同），已推到 GitHub。
 - 为什么留：事件表要动 .wmb 格式、编译器、播放器、插件 ABI 四层，留一份能编译
   能跑、自测全绿的坐标，出问题可以整块切回去。
 - 存档不含 bin / obj（构建产物），跑一次 build.bat 即可重建。
