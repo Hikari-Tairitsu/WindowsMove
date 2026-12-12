@@ -691,7 +691,8 @@ struct SinkState {
     std::wstring plugin;                  // who to file emitted chunks under
     std::wstring text;                    // statement expansions only
     std::vector<std::vector<double>>* moves = nullptr;   // track expansions only
-    std::wstring trackProblem;            // why a trajectory was refused
+    std::vector<std::vector<double>>* sizes = nullptr;   // …size ramps
+    std::wstring trackProblem;            // why a track was refused
 };
 
 void SinkMove(void* user, double x, double y) {
@@ -769,22 +770,44 @@ void SinkText(void* user, const wchar_t* statements) {
     state->text += statements;
 }
 
-// The trajectory sink. Numbers arrive already in the chart's units, in the same
-// order `movePosition` takes them; the kernel resolves them later, so this only
-// checks the shape -- a trajectory needs at least two times and two points, and
-// its points have to be whole pairs.
-void SinkMoveTrack(void* user, const double* numbers, int count) {
+// The motion sink. Numbers arrive already in the chart's units, and the channel
+// says how to read them. Only the shape is checked here -- a position track
+// needs two times and at least two points, a size ramp is exactly six numbers --
+// because everything else (windows, reference, transform, overlap) belongs to
+// the kernel, which is where the numbers are turned into rows.
+void SinkMotion(void* user, int channel, const double* numbers, int count) {
     SinkState* state = static_cast<SinkState*>(user);
-    if (state->moves == nullptr || numbers == nullptr) {
+    if (numbers == nullptr) {
         return;
     }
-    if (count < 6 || (count - 2) % 2 != 0) {
-        state->trackProblem =
-            L"插件交上来的轨迹要写成 t1, t2, x0, y0, … （两个时间 + 至少两对坐标），现在是 " +
-            std::to_wstring(count) + L" 个数";
+    if (channel == WM_MOTION_POSITION) {
+        if (state->moves == nullptr) {
+            return;
+        }
+        if (count < 6 || (count - 2) % 2 != 0) {
+            state->trackProblem =
+                L"插件交上来的轨迹要写成 t1, t2, x0, y0, … （两个时间 + 至少两对坐标），现在是 " +
+                std::to_wstring(count) + L" 个数";
+            return;
+        }
+        state->moves->emplace_back(numbers, numbers + count);
         return;
     }
-    state->moves->emplace_back(numbers, numbers + count);
+    if (channel == WM_MOTION_SIZE) {
+        if (state->sizes == nullptr) {
+            return;
+        }
+        if (count != 6) {
+            state->trackProblem =
+                L"插件交上来的尺寸要写成 t1, t2, w0, h0, w1, h1（正好六个数），现在是 " +
+                std::to_wstring(count) + L" 个数";
+            return;
+        }
+        state->sizes->emplace_back(numbers, numbers + count);
+        return;
+    }
+    state->trackProblem = L"插件往一个内核不认识的通道里写了动作（通道 " +
+                          std::to_wstring(channel) + L"）";
 }
 
 } // namespace
@@ -980,8 +1003,10 @@ bool ExpandStatement(std::wstring_view name,
 bool ExpandTrack(std::wstring_view name,
                  const std::vector<std::pair<std::wstring, std::wstring>>& params,
                  double stepMs, std::vector<std::vector<double>>& moves,
-                 std::wstring& why, std::wstring& code) {
+                 std::vector<std::vector<double>>& sizes, std::wstring& why,
+                 std::wstring& code) {
     moves.clear();
+    sizes.clear();
     why.clear();
     code.clear();
     const Entry* entry = Find(Kind::Track, name);
@@ -1016,10 +1041,11 @@ bool ExpandTrack(std::wstring_view name,
 
     SinkState state;
     state.moves = &moves;
+    state.sizes = &sizes;
     state.plugin = OwnerOf(Kind::Track, name);
     WmSink sink{};
     sink.user = &state;
-    sink.emit_move = &SinkMoveTrack;
+    sink.emit_motion = &SinkMotion;
 
     wchar_t message[512] = L"";
     WmError error{ message, static_cast<int>(std::size(message)), nullptr };
@@ -1036,15 +1062,17 @@ bool ExpandTrack(std::wstring_view name,
             code = error.code;
         }
         moves.clear();
+        sizes.clear();
         return false;
     }
     if (!state.trackProblem.empty()) {
         why = state.trackProblem;
         moves.clear();
+        sizes.clear();
         return false;
     }
-    if (moves.empty()) {
-        why = L"语句 “" + std::wstring(name) + L"” 的插件没有交出任何轨迹";
+    if (moves.empty() && sizes.empty()) {
+        why = L"语句 “" + std::wstring(name) + L"” 的插件没有交出任何动作";
         return false;
     }
     return true;

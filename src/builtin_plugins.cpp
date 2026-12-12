@@ -133,21 +133,21 @@ const WmPluginInfo kStarPack = {
     &ReadPentagram,
 };
 
-// motion -- the verbs that write a trajectory, kept out of the kernel.
+// motion -- the verbs that write a track, kept out of the kernel.
 //
-// `movePosition` (and its short form `move`) used to be parsed by the kernel: it
-// read the arguments, resolved `ms` / `s` / `m` / `bt` and `px` / `pt`, and wrote
-// a move track. The text side is now here, so the kernel only ever sees numbers.
-// What stayed in the kernel is what the kernel owns anyway -- the clock's time
-// base, `<reference>`, `<transform>`, the pair bookkeeping and the rows in the
-// .wmb -- and the unit suffixes are not re-implemented either: `request->units`
-// is the kernel's own reader, so `0.5s` means here exactly what it means in any
-// other statement.
+// `movePosition` (and its short form `move`), `controlSize` and `controlState`
+// used to be parsed by the kernel: it read the arguments, resolved `ms` / `s` /
+// `m` / `bt` and `px` / `pt`, and wrote the segments. The text side is now here,
+// so the kernel only ever sees numbers. What stayed in the kernel is what the
+// kernel owns anyway -- the clock's time base, `<reference>`, `<transform>`, the
+// pair bookkeeping and the rows in the .wmb -- and the unit suffixes are not
+// re-implemented either: `request->units` is the kernel's own reader, so `0.5s`
+// means here exactly what it means in any other statement.
 //
 // This entry is core: it is active for every chart without a `#plugin` line. A
 // language verb cannot depend on a file that somebody may not have copied.
 int ExpandMovePosition(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
-    if (request == nullptr || sink == nullptr || sink->emit_move == nullptr) {
+    if (request == nullptr || sink == nullptr || sink->emit_motion == nullptr) {
         return 0;
     }
     const std::vector<std::wstring> parts =
@@ -176,19 +176,187 @@ int ExpandMovePosition(void*, const WmRequest* request, const WmSink* sink, WmEr
         }
         numbers.push_back(value);
     }
-    sink->emit_move(sink->user, numbers.data(), static_cast<int>(numbers.size()));
+    sink->emit_motion(sink->user, WM_MOTION_POSITION, numbers.data(),
+                      static_cast<int>(numbers.size()));
+    return 1;
+}
+
+// controlSize(t1, t2, w0, h0, w1, h1) -- one window size ramp. Same division of
+// labour as `movePosition`: the text side is here, the six numbers go back, and
+// the kernel builds the segment (positive sizes, the 20000 cap, overlap checks,
+// the row in the .wmb).
+int ExpandControlSize(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
+    if (request == nullptr || sink == nullptr || sink->emit_motion == nullptr) {
+        return 0;
+    }
+    const std::vector<std::wstring> parts =
+        wmove::plugin::SplitArgs(wmove::plugin::RawArgs(request));
+    if (parts.size() != 6) {
+        wmove::plugin::SetCode(error, L"WM1006");
+        wmove::plugin::SetError(
+            error, L"controlSize 需要写成 controlSize(t1, t2, w0, h0, w1, h1)，宽高固定两组");
+        return 0;
+    }
+    std::vector<double> numbers;
+    numbers.reserve(parts.size());
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        double value = 0.0;
+        std::wstring why;
+        const bool ok = (i < 2)
+                            ? wmove::plugin::ParseTime(request, parts[i], value, why)
+                            : wmove::plugin::ParseCoord(request, parts[i], ((i - 2) % 2) == 0,
+                                                        value, why);
+        if (!ok) {
+            wmove::plugin::SetCode(error, L"WM3002");
+            wmove::plugin::SetError(
+                error, L"controlSize 的“" + parts[i] +
+                           L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
+            return 0;
+        }
+        numbers.push_back(value);
+    }
+    sink->emit_motion(sink->user, WM_MOTION_SIZE, numbers.data(),
+                      static_cast<int>(numbers.size()));
+    return 1;
+}
+
+// controlState(t1, t2, position: (…), size: (…)) -- the sugar that used to be a
+// kernel branch writing two segments by hand. Now it is two channels out of one
+// statement: the position track and the size ramp share the times, and because
+// both calls carry the statement's own scope (group, operation, reference,
+// windows) the pair still starts and stops together.
+int ExpandControlState(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
+    if (request == nullptr || sink == nullptr || sink->emit_motion == nullptr) {
+        return 0;
+    }
+    const std::vector<std::wstring> parts =
+        wmove::plugin::SplitArgs(wmove::plugin::RawArgs(request));
+
+    double t1 = 0.0;
+    double t2 = 0.0;
+    std::size_t positional = 0;
+    std::vector<double> posNums;
+    std::vector<double> sizeNums;
+    bool hasPos = false;
+    bool hasSize = false;
+
+    for (const std::wstring& arg : parts) {
+        std::wstring name;
+        std::wstring value;
+        if (!wmove::plugin::SplitNamed(arg, name, value)) {
+            double n = 0.0;
+            std::wstring why;
+            if (!wmove::plugin::ParseTime(request, arg, n, why)) {
+                wmove::plugin::SetCode(error, L"WM2001");
+                wmove::plugin::SetError(error,
+                                        L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                return 0;
+            }
+            if (positional == 0) {
+                t1 = n;
+            } else if (positional == 1) {
+                t2 = n;
+            } else {
+                wmove::plugin::SetCode(error, L"WM1006");
+                wmove::plugin::SetError(error, L"controlState 前两个参数是时间，之后要写成 "
+                                               L"position: (…) / size: (…)");
+                return 0;
+            }
+            ++positional;
+            continue;
+        }
+
+        if (name != L"position" && name != L"pos" && name != L"move" && name != L"size" &&
+            name != L"controlsize") {
+            wmove::plugin::SetCode(error, L"WM1005");
+            wmove::plugin::SetError(error, L"controlState 不支持参数 “" + name +
+                                               L"”（目前只有 position / size）");
+            return 0;
+        }
+        if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
+            wmove::plugin::SetCode(error, L"WM1006");
+            wmove::plugin::SetError(error, L"controlState 的 " + name + L" 要写成 (…)");
+            return 0;
+        }
+
+        std::vector<double> nums;
+        std::size_t axis = 0;
+        for (const std::wstring& piece :
+             wmove::plugin::SplitArgs(value.substr(1, value.size() - 2))) {
+            double n = 0.0;
+            std::wstring why;
+            if (!wmove::plugin::ParseCoord(request, piece, (axis % 2) == 0, n, why)) {
+                wmove::plugin::SetCode(error, L"WM1006");
+                wmove::plugin::SetError(error, L"controlState 的 " + name +
+                                                   L" 里有不是坐标的 “" + piece +
+                                                   L"”（可用 px / pt）");
+                return 0;
+            }
+            nums.push_back(n);
+            ++axis;
+        }
+        if (name == L"position" || name == L"pos" || name == L"move") {
+            posNums = nums;
+            hasPos = true;
+        } else {
+            sizeNums = nums;
+            hasSize = true;
+        }
+    }
+
+    if (positional < 2) {
+        wmove::plugin::SetCode(error, L"WM1006");
+        wmove::plugin::SetError(error, L"controlState 需要写成 "
+                                       L"controlState(t1, t2, position: (…), size: (…))");
+        return 0;
+    }
+    if (!hasPos && !hasSize) {
+        wmove::plugin::SetCode(error, L"WM7009");
+        wmove::plugin::SetError(error, L"controlState 至少要有 position 或 size 其中一项");
+        return 0;
+    }
+    if (hasPos && (posNums.size() < 4 || posNums.size() % 2 != 0)) {
+        wmove::plugin::SetCode(error, L"WM7009");
+        wmove::plugin::SetError(error,
+                                L"controlState 的 position 至少要两组 x, y，数量必须是偶数");
+        return 0;
+    }
+    if (hasSize && sizeNums.size() != 4) {
+        wmove::plugin::SetCode(error, L"WM1006");
+        wmove::plugin::SetError(error,
+                                L"controlState 的 size 要写成 (w0, h0, w1, h1)，固定两组宽高");
+        return 0;
+    }
+
+    if (hasPos) {
+        std::vector<double> track;
+        track.reserve(posNums.size() + 2);
+        track.push_back(t1);
+        track.push_back(t2);
+        track.insert(track.end(), posNums.begin(), posNums.end());
+        sink->emit_motion(sink->user, WM_MOTION_POSITION, track.data(),
+                          static_cast<int>(track.size()));
+    }
+    if (hasSize) {
+        const double ramp[6] = { t1, t2, sizeNums[0], sizeNums[1], sizeNums[2], sizeNums[3] };
+        sink->emit_motion(sink->user, WM_MOTION_SIZE, ramp, 6);
+    }
     return 1;
 }
 
 const WmEntry kMotionEntries[] = {
     { L"movePosition", WM_ENTRY_TRACK, nullptr, &ExpandMovePosition, nullptr },
     { L"move", WM_ENTRY_TRACK, nullptr, &ExpandMovePosition, nullptr },
+    { L"controlSize", WM_ENTRY_TRACK, nullptr, &ExpandControlSize, nullptr },
+    { L"size", WM_ENTRY_TRACK, nullptr, &ExpandControlSize, nullptr },
+    { L"controlState", WM_ENTRY_TRACK, nullptr, &ExpandControlState, nullptr },
+    { L"state", WM_ENTRY_TRACK, nullptr, &ExpandControlState, nullptr },
 };
 
 const WmPluginInfo kMotion = {
     WMOVE_PLUGIN_ABI,
     L"motion",
-    L"1.0",
+    L"1.1",
     kMotionEntries,
     static_cast<int>(sizeof(kMotionEntries) / sizeof(kMotionEntries[0])),
     nullptr,

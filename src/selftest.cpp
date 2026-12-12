@@ -44,7 +44,7 @@ bool gTrackSawStep = false;
 double gTrackStep = 0.0;
 
 int TrackExpand(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
-    if (request == nullptr || sink == nullptr || sink->emit_move == nullptr) {
+    if (request == nullptr || sink == nullptr || sink->emit_motion == nullptr) {
         return 0;
     }
     gTrackStep = request->stepMs;
@@ -52,8 +52,21 @@ int TrackExpand(void*, const WmRequest* request, const WmSink* sink, WmError* er
     // 0 ms -> 1000 ms, from (100,100) through two control points to (500,100):
     // numbers in the chart's own units, exactly what movePosition takes.
     const double numbers[] = { 0.0, 1000.0, 100.0, 100.0, 200.0, 0.0, 400.0, 0.0, 500.0, 100.0 };
-    sink->emit_move(sink->user, numbers, static_cast<int>(std::size(numbers)));
+    sink->emit_motion(sink->user, WM_MOTION_POSITION, numbers,
+                      static_cast<int>(std::size(numbers)));
     (void)error;
+    return 1;
+}
+
+// A track entry that writes a size ramp: six numbers, from/to, no control
+// points. The kernel owns the other channel's meaning, so this only has to say
+// which one it means.
+int SizeTrackExpand(void*, const WmRequest*, const WmSink* sink, WmError*) {
+    if (sink == nullptr || sink->emit_motion == nullptr) {
+        return 0;
+    }
+    const double ramp[] = { 0.0, 1000.0, 400.0, 300.0, 800.0, 600.0 };
+    sink->emit_motion(sink->user, WM_MOTION_SIZE, ramp, 6);
     return 1;
 }
 
@@ -3766,11 +3779,76 @@ int RunSelfTest() {
         wmove::plugins::Deactivate();
     }
 
-    // A track verb is a scope-carrying statement like any other, so it can be the
-    // member of a transform pair: both blocks write their own curve, each read in
-    // its own coordinate system, and the pair blends them. What it must not do is
-    // read the frame of a window it is itself driving -- that is circular, and the
-    // pair used to answer with nonsense instead of saying so.
+    // The other channel: a track entry may write a size ramp instead of a
+    // trajectory, and the numbers land in the size table with the same
+    // treatment (times scaled, windows taken from the statement). `controlSize`
+    // itself is such an entry now, so this path is the one the language uses.
+    {
+        const WmEntry sizeEntry{ L"ramp", WM_ENTRY_TRACK, nullptr, &SizeTrackExpand, nullptr,
+                                 nullptr };
+        const WmPluginInfo sizeInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-size", L"1.0",
+                                     &sizeEntry, 1, nullptr };
+        std::wstring reason;
+        const bool added = wmove::plugins::AddPlugin(sizeInfo, L"selftest", reason);
+
+        wmove::Chart ramp;
+        std::wstring rampErr;
+        const bool sized =
+            added && ParseCase(L"#plugin selftest-track-size(1.0)\n"
+                               L"Units:ms\nDuration:1000\nCoordUnits:px\n"
+                               L"ramp()\n",
+                               ramp, rampErr) &&
+            ramp.SizeCount() == 1 && ramp.MoveCount() == 0 &&
+            ramp.clocks[0].sizes[0].from.cx == 400 && ramp.clocks[0].sizes[0].from.cy == 300 &&
+            ramp.clocks[0].sizes[0].to.cx == 800 && ramp.clocks[0].sizes[0].to.cy == 600 &&
+            std::fabs(ramp.clocks[0].sizes[0].startMs) < 1e-9 &&
+            std::fabs(ramp.clocks[0].sizes[0].endMs - 1000.0) < 1e-9;
+
+        // A pair is two ends of one position: a size channel inside one has no
+        // side to sit on, and the kernel refuses the statement rather than
+        // dropping it. Which code it reports is secondary -- it must not parse.
+        wmove::Chart paired;
+        std::wstring pairedErr;
+        const bool pairRefused =
+            added && !ParseCase(L"#plugin selftest-track-size(1.0)\n"
+                                L"Units:ms\nDuration:1000\nCoordUnits:px\n"
+                                L"createWindow(index: 0, x: 0, y: 0, width: 800, height: 600, "
+                                L"layer: 0)\n"
+                                L"<transform=(screen, screen)>{ =[group:1]\n"
+                                L"    ramp()\n"
+                                L"}~>{\n"
+                                L"    ramp()\n"
+                                L"}\n",
+                                paired, pairedErr) &&
+            !pairedErr.empty();
+
+        // And the text side really did move out: a bad unit in `controlSize` is
+        // reported by the plugin, with the code the language always used and the
+        // verb's own name in the message.
+        wmove::Chart badUnits;
+        std::wstring badErr;
+        const bool unitRefused =
+            !ParseCase(L"Units:ms\ncontrolSize(0, 1x, 400, 300, 800, 600)\n", badUnits, badErr) &&
+            badErr.find(L"controlSize") != std::wstring::npos &&
+            badErr.find(L"WM3002") != std::wstring::npos;
+
+        if (!sized || !pairRefused || !unitRefused) {
+            printf("[FAIL] size channel: sized %d, pair refused %d, unit refused %d\n",
+                   sized ? 1 : 0, pairRefused ? 1 : 0, unitRefused ? 1 : 0);
+            WriteStdout(L"  ramp:     ");
+            WriteStdout(rampErr);
+            WriteStdout(L"\n  pair:     ");
+            WriteStdout(pairedErr);
+            WriteStdout(L"\n  bad unit: ");
+            WriteStdout(badErr);
+            WriteStdout(L"\n");
+            ++failures;
+        } else {
+            printf("[OK] size channel: a track verb writes a size ramp into the size table, "
+                   "and a pair refuses it\n");
+        }
+        wmove::plugins::Deactivate();
+    }
     {
         const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };
         const WmPluginInfo pairInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-pair", L"1.0",

@@ -46,11 +46,15 @@
  *                       looked up in the active plugins and, if found, replaced
  *                       by the text the plugin writes. The kernel never learns
  *                       the verb; it only ever sees the expansion.
- *   - a new motion   -- WM_ENTRY_TRACK: numbers written straight into the move
- *                       track (`emit_move`). This is for paths the kernel's own
- *                       verbs cannot spell without changing their shape -- a
+ *   - a new motion   -- WM_ENTRY_TRACK: numbers written straight into one of the
+ *                       kernel's motion channels (`emit_motion`): a trajectory
+ *                       (`WM_MOTION_POSITION`) or a size ramp
+ *                       (`WM_MOTION_SIZE`). This is for motion the kernel's own
+ *                       verbs cannot spell without changing its shape -- a
  *                       Bezier through more than two points. The plugin writes
- *                       the trajectory; the kernel writes the table.
+ *                       the numbers; the kernel writes the table, so units, the
+ *                       reference window and transform blocks are resolved here
+ *                       and not twice.
  *   - a new function -- WM_ENTRY_FUNCTION: a progress curve, `double f(u)`,
  *                       where `u` is 0..1 and the result may leave 0..1 on
  *                       purpose (back and elastic overshoot). This is how easing
@@ -80,8 +84,10 @@ extern "C" {
  * different number is refused at load time rather than called into.
  *
  * 6 -- `WmRequest::units`, `WmError::code` (and, on the playback side, the
- *      handler table described in docs/WMB-EVENTS.md). */
-#define WMOVE_PLUGIN_ABI 6
+ *      handler table described in docs/WMB-EVENTS.md).
+ * 7 -- `WmSink::emit_move` becomes `WmSink::emit_motion`: one entry writes
+ *      several kinds of motion, and the channel says which. */
+#define WMOVE_PLUGIN_ABI 7
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -161,6 +167,22 @@ typedef struct WmRequest {
     const WmUnits*   units;
 } WmRequest;
 
+/* The tracks a WM_ENTRY_TRACK entry may write into. The kernel owns both,
+ * samples both and files both; the plugin only says which one it means and
+ * hands over the numbers. A channel is a row of the compiled timeline, never a
+ * piece of syntax: the kernel's own numeric verbs (`movePosition`,
+ * `controlSize`) are what the numbers eventually become.
+ *
+ * Every channel is addressed to the windows the statement is scoped to. */
+typedef enum WmMotionChannel {
+    /* `t1, t2, x0, y0, x1, y1, ...` -- a trajectory, at least two points. Two
+     * points is a straight line; more is the kernel's own longer form. */
+    WM_MOTION_POSITION = 1,
+    /* `t1, t2, w0, h0, w1, h1` -- one window size ramp, exactly six numbers:
+     * a size is a from/to pair, not a path. */
+    WM_MOTION_SIZE = 2
+} WmMotionChannel;
+
 /* Where a plugin writes its result. Coordinates are the chart's 0..1 box space
  * with (0,0) at the top-left corner, the same space `path:` and `points:` use.
  *
@@ -191,18 +213,20 @@ typedef struct WmSink {
      * animation, the compiler) keeps working unchanged. Write nothing and the
      * statement is an error, not a silent no-op. NULL for other kinds. */
     void (*emit_text)(void* user, const wchar_t* statements);
-    /* WM_ENTRY_TRACK only: one trajectory for the windows this statement is
-     * scoped to, in the chart's own numbers -- `count` doubles, read as
-     * t1, t2, x0, y0, x1, y1, ... exactly like the arguments of `movePosition`,
-     * so the kernel applies CoordUnits, the clock's time base, `<reference=N>`
-     * and `<transform:(A,B)>` the same way it does for a hand-written move.
-     * Three point pairs give a cubic Bezier, two a straight line, four the
-     * kernel's longer form. Call it once per trajectory; the times must not
-     * overlap other trajectories of the same window. The statement's own scope
-     * comes along for free: a track verb may carry `<transform:(A,B)>` or sit
-     * inside a `}~>{` pair, and neither the plugin nor this call hears about
-     * it -- the numbers stay numbers. NULL for other kinds. */
-    void (*emit_move)(void* user, const double* numbers, int count);
+    /* WM_ENTRY_TRACK only: one motion for the windows this statement is scoped
+     * to, in the chart's own numbers. `channel` says which track the numbers
+     * belong to (see WmMotionChannel); the layout of the array depends on it.
+     *
+     * Because the numbers are chart numbers, the kernel applies the same
+     * treatment it gives a hand-written statement: CoordUnits and the clock's
+     * time base for `WM_MOTION_POSITION`, `<reference=N>` and `<transform:(A,B)>`
+     * as well. The statement's own scope comes along for free: a track verb may
+     * sit inside a `}~>{` pair or carry the mark, and neither the plugin nor
+     * this call hears about it -- the numbers stay numbers.
+     *
+     * Call it once per track; the times must not overlap other tracks of the
+     * same channel and window. NULL for other kinds. */
+    void (*emit_motion)(void* user, int channel, const double* numbers, int count);
 } WmSink;
 
 /* A buffer the plugin may write one line of Chinese into. Writing is optional;

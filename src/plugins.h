@@ -157,15 +157,18 @@ bool TrackProvided(std::wstring_view name);
 std::wstring TrackOwner(std::wstring_view name);
 std::vector<std::wstring> ActiveTrackNames();
 
-// Runs track.<name>(params) and collects the trajectories it emits. Each one is
+// Runs track.<name>(params) and collects the motion it emits. Each trajectory is
 // the same list of numbers `movePosition` takes -- t1, t2, x0, y0, ... in the
-// chart's units -- so the caller resolves units, reference and transform exactly
-// as for a hand-written move. `stepMs` is the kernel's table resolution, handed
-// to the plugin because it belongs to the kernel and a plugin must ask.
+// chart's units -- and each size ramp the same six `controlSize` takes; the
+// caller resolves units, reference and transform exactly as for a hand-written
+// statement, so the channel decides which of the kernel's numeric verbs the
+// numbers become. `stepMs` is the kernel's table resolution, handed to the
+// plugin because it belongs to the kernel and a plugin must ask.
 bool ExpandTrack(std::wstring_view name,
                  const std::vector<std::pair<std::wstring, std::wstring>>& params,
                  double stepMs, std::vector<std::vector<double>>& moves,
-                 std::wstring& why, std::wstring& code);
+                 std::vector<std::vector<double>>& sizes, std::wstring& why,
+                 std::wstring& code);
 
 // The kernel's own literal reader, offered to plugins through `WmRequest::units`
 // (see `WmUnits` in wmove_plugin.h). The chart parser installs it before the

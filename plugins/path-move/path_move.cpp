@@ -25,7 +25,7 @@ namespace {
 using namespace wmove::plugin;
 
 int ExpandBezierMove(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
-    if (sink == nullptr || sink->emit_move == nullptr) {
+    if (sink == nullptr || sink->emit_motion == nullptr) {
         SetError(error, L"内核没有提供写轨迹的通道");
         return 0;
     }
@@ -51,7 +51,8 @@ int ExpandBezierMove(void*, const WmRequest* request, const WmSink* sink, WmErro
         return 0;
     }
 
-    sink->emit_move(sink->user, numbers.data(), static_cast<int>(numbers.size()));
+    sink->emit_motion(sink->user, WM_MOTION_POSITION, numbers.data(),
+                      static_cast<int>(numbers.size()));
     return 1;
 }
 

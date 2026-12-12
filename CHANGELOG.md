@@ -9,13 +9,23 @@
 | 项 | 版本 |
 | --- | --- |
 | 编译文件 `.wmb` | v15 |
-| 插件 ABI | 5 |
-| 随构建产出的插件 | `basic-shapes` 1.1、`path-move` 1.0、`easings` 1.0（另有编进程序的 `star-pack` 1.1） |
+| 插件 ABI | 7 |
+| 随构建产出的插件 | `basic-shapes` 1.1、`path-move` 1.0、`easings` 1.0（另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1） |
 | 谱面扩展名 | `.wmc`（`.txt` 仍可读） |
 
 ---
 
 ## 2026-12-12
+
+### `controlSize` / `controlState` 也搬进 `motion`，ABI 7
+
+- 内核里 `controlSize`（`t1, t2, w0, h0, w1, h1`）与 `controlState`（位置 + 尺寸一句）的**文本解析**整段删掉：`controlSize` 只收六个数，`controlState` 在核心里**不再存在**——它是 `motion` 插件的一个写法，解析完写出两条动作。
+- ABI 7：`WmSink::emit_move` 换成 `WmSink::emit_motion(user, channel, numbers, count)`，新增 `WM_MOTION_POSITION`（`t1, t2, x0, y0, …`）与 `WM_MOTION_SIZE`（`t1, t2, w0, h0, w1, h1`）。一条 track 语句因此可以写不止一种动作，通道号说明这串数字是什么。
+- 通道决定数字落进哪个内核动词：位置通道变成 `movePosition` 的调用，尺寸通道变成 `controlSize` 的调用，语句自带的作用域（计时器、窗口、组、`=[operation:N]`、`<reference>`、过渡对）原样跟过去。
+- `motion` 升到 1.1，条目 `track.controlSize` / `track.size` / `track.controlState` / `track.state`。`controlState` 的报错话术与码（`WM1005` / `WM1006` / `WM2001` / `WM7009`）与内核那版逐字一致。
+- **破坏性**：按 ABI 6 编译的插件要重新编译（所以 `path-move` 一起改了调用）。谱面侧没有变化。
+- 尺寸仍然不能进过渡块：写 `controlSize` 的语句在块里照样 `WM6005`；插件写尺寸通道进块，会在配对被拒。
+- 验证：build `[OK]`；`--selftest` 0 failure（新增"尺寸通道"用例：插件写尺寸进尺寸表、配对拒绝、`controlSize` 坏单位仍 `WM3002`）；14 个谱面 `--check` / `--diff` 全过、偏差 0.00；`controlState(0, 400)` 仍报 `WM7009`。
 
 ### `movePosition` 搬进核心插件 `motion`，ABI 6
 

@@ -175,7 +175,7 @@ payload 是一串 TLV：`u8 tag` + `u8 保留` + `u16 len` + `len` 字节。
 - 文件中不存任何依赖信息，运行期只按表内顺序执行，不做拓扑判断。
 - 隐式排序只存在于「作者没说话」的场合；作者一写 `=[operation:N]`，第 3 级自动让位。
 
-## 9. 插件侧（ABI 6）
+## 9. 插件侧（ABI 8）
 
 `WmEntry` 增两个成员，`WmPluginInfo` 不变：
 
@@ -196,7 +196,7 @@ typedef struct WmEntry {
 } WmEntry;
 ```
 
-ABI 6 已经因为别的两件事落地过一次：`WmRequest::units`（内核的字面量读法，`motion` 用它接管 `movePosition`）与 `WmError::code`（插件可以把失败报回码表里已有的码）。handler 通道和它们共用同一个版本号，所以本节落地时**不需要再动一次 ABI**——`WmEntry` 加两个成员、`plugins.cpp` 装订 handler 表即可。详见 [`PLUGINS.md`](PLUGINS.md) 的 2.6 / 2.8 与第 10 节。
+ABI 6 已经因为别的两件事落地过一次：`WmRequest::units`（内核的字面量读法，`motion` 用它接管 `movePosition`）与 `WmError::code`（插件可以把失败报回码表里已有的码）；ABI 7 又把 `emit_move` 换成带通道的 `emit_motion`（`motion` 借此接管 `controlSize` / `controlState`）。这两个版本都已经用掉了，handler 通道需要自己的那一次 bump（8）：`WmEntry` 加两个成员、`plugins.cpp` 装订 handler 表。详见 [`PLUGINS.md`](PLUGINS.md) 的 2.6 / 2.8 与第 10 节。
 
 `WmEvent` 给 handler 的是**只读视图**，字段与文件里那条记录一一对应：
 
@@ -329,6 +329,6 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
      而事件表不是采样的影子；它的价值在 live 模式（行可以缺失，事件里的数就是唯一一份）。
      等求值器上线再发，而不是现在先写一份用不上的。
 3. 播放器加游标与分派，`sample` 事件走现有 `SampleCompiled`，行为与 v14 对拍。
-4. ABI 6：`WmEntry` 加 `handler` / `verbs`，`plugins.cpp` 装订 handler 表。
+4. ABI 8：`WmEntry` 加 `handler` / `verbs`，`plugins.cpp` 装订 handler 表。
 5. `--diff` 扩成「同谱 bake 两次、一次走事件一次走直读」的对拍。
 6. 文档：`ERRORS.md` 补码、`PLUGINS.md` 补 handler 章节、`SYNTAX.md` 补 `operation` 与推导规则。（已做）

@@ -63,7 +63,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 6
+#define WMOVE_PLUGIN_ABI 7
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -152,7 +152,7 @@ typedef struct WmSink {
     void (*emit_number)(void*, const wchar_t* name, double value);
     void (*emit_chunk)(void*, const wchar_t* name, const void* data, size_t size);
     void (*emit_text)(void*, const wchar_t* statements);
-    void (*emit_move)(void*, const double* numbers, int count);
+    void (*emit_motion)(void*, int channel, const double* numbers, int count);
 } WmSink;
 ```
 
@@ -161,8 +161,19 @@ typedef struct WmSink {
 | `move_to` / `line_to` / `quad_to` / `cubic_to` / `close_path` | shape | 坐标是 0~1 盒空间，`(0,0)` 左上，与 `path:` / `points:` 同一个空间 |
 | `emit_number` | 预留（style / template 用） | 目前没有派发通道，留着不改 ABI |
 | `emit_text` | statement | 交回谱面文本，一行一条 |
-| `emit_move` | track | 交回一串数字，`t1, t2, x0, y0, …` |
+| `emit_motion` | track | 交回一串数字；`channel` 说明这串数字是什么动作，见 2.5.1 |
 | `emit_chunk` | 任意 | 往 `.wmb` 里写你自己的字节 |
+
+#### 2.5.1 `WmMotionChannel`
+
+一条 track 语句可能写不止一种动作（`controlState` 就是同时写位置和尺寸），所以通道是参数，不是函数名：
+
+| 通道 | 数字 | 变成什么 |
+| --- | --- | --- |
+| `WM_MOTION_POSITION` | `t1, t2, x0, y0, x1, y1, …`（至少两对） | 位置轨迹，与 `movePosition` 完全同义 |
+| `WM_MOTION_SIZE` | `t1, t2, w0, h0, w1, h1`（正好六个数） | 一次尺寸过渡，与 `controlSize` 完全同义 |
+
+“变成什么”是字面意思：内核按通道把数字交给它自己的数字动词（`movePosition` / `controlSize`），单位、`<reference>`、`<transform>`、窗口和组都在那一步套用。所以插件看不到坐标系，也不需要知道这段动作最后落在 `.wmb` 的哪张表里。
 
 指针可能为 `NULL`（内核没提供该通道）。**用之前判空**，别假设都在。
 
@@ -275,9 +286,9 @@ int BasicRow(void*, const WmRequest* request, const WmSink* sink, WmError* error
 - 这条通道也能造对象：`basicRow` 一句话造出四个形状 + 四个对象，内核从没听说过 `basicRow`。
 - 展开发生在**解析期**，所以你在展开文本里写的单位、参考、组，全都按谱面规则生效。原语句自带的作用域（尖括号）与组标记会跟着搬过去，你不必处理。
 
-### 3.3 `track`：自己的轨迹
+### 3.3 `track`：自己的动作
 
-把一条运动直接写进 move 轨道——给"内核的动词写不出来"的形状用（比如穿过两个以上控制点的贝塞尔）。
+把一条运动直接写进轨道——给"内核的动词写不出来"的形状用（比如穿过两个以上控制点的贝塞尔），也给"内核不再自己解析的动词"用（`movePosition` / `controlSize` / `controlState` 全在 `motion` 里）。
 
 ```cpp
 int ExpandBezierMove(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
@@ -292,18 +303,18 @@ int ExpandBezierMove(void*, const WmRequest* request, const WmSink* sink, WmErro
         if (!ParseNumber(part, value)) { /* 报错 */ return 0; }
         numbers.push_back(value);
     }
-    sink->emit_move(sink->user, numbers.data(), static_cast<int>(numbers.size()));
+    sink->emit_motion(sink->user, WM_MOTION_POSITION, numbers.data(),
+                      static_cast<int>(numbers.size()));
     return 1;
 }
 ```
 
-- 数字布局固定：`t1, t2, x0, y0, x1, y1, …`，与 `movePosition` 的参数同序同义。
-  - 两对点 = 直线；三对 = 二次贝塞尔；四对 = 三次。更多对即更高阶。
+- 通道决定数字怎么读：`WM_MOTION_POSITION` 是 `t1, t2, x0, y0, x1, y1, …`（与 `movePosition` 同序同义，两对点是直线、三对二次、四对三次），`WM_MOTION_SIZE` 是 `t1, t2, w0, h0, w1, h1`（与 `controlSize` 同义，正好六个数）。
 - **单位和参考由内核解**：`CoordUnits`、计时器时间基准、`<reference=N>`、`<transform:(A,B)>`、`=[group:N]` 全部照谱面规则作用，你交的是"谱面单位下的数字"，不用自己换算。
-- **一句一条轨迹**：`emit_move` 一条语句调一次。同一窗口的轨迹时间段不能重叠，重叠了内核报错并指出前一段。
-- 你交的是**窗口中心轨迹**，不是左上角；尺寸轨道不归你管。
-- 语句自带的作用域会跟着过来：你的轨迹可以挂在 `<transform:(…)>` 里、可以出现在 `}~>{` 过渡块里，你和内核都不需要为此做任何事。
-- 现成的例子有两个：`path-move`（最小范例）与 `motion`（核心插件，接管 `movePosition`）。后者的参数是带单位的字面量，它用 `p::ParseTime` / `p::ParseCoord` 交给内核读，自己不碰 `Units` / `BPM`。
+- **一个通道一条动作**：一条语句可以写多条（`controlState` 就写两条：一条位置、一条尺寸），每条调一次 `emit_motion`。同一窗口的同类动作时间段不能重叠，重叠了内核报错并指出前一段。
+- 位置轨道交的是**窗口中心轨迹**，不是左上角；尺寸轨道交的是宽高对，不是路径。
+- 语句自带的作用域会跟着过来：你的动作可以挂在 `<transform:(…)>` 里、可以出现在 `}~>{` 过渡块里，你和内核都不需要为此做任何事——但尺寸通道在过渡块里没有"哪一边"可言，内核会拒绝。
+- 现成的例子有两个：`path-move`（最小范例）与 `motion`（核心插件，接管 `movePosition` / `controlSize` / `controlState`）。后者的参数是带单位的字面量，它用 `p::ParseTime` / `p::ParseCoord` 交给内核读，自己不碰 `Units` / `BPM`。
 
 ### 3.4 `function`：自己的曲线
 
@@ -466,11 +477,12 @@ easings      = easings.dll
 
 | 插件 | 提供 | 说明 |
 | --- | --- | --- |
-| `motion` | `track.movePosition`、`track.move` | 把 `movePosition(0, 2s, 10px, 20px, …)` 的参数读成数字；时间基准、`<reference>`、`<transform>`、过渡对仍归内核 |
+| `motion` | `track.movePosition`、`track.move`、`track.controlSize`、`track.size`、`track.controlState`、`track.state` | 把 `movePosition(0, 2s, 10px, 20px, …)`、`controlSize(…, 400, 300, 800, 600)`、`controlState(…, position: (…), size: (…))` 的参数读成数字；时间基准、`<reference>`、`<transform>`、过渡对仍归内核 |
 
 - 核心插件只能是**编进程序的**（`AddCoreBuiltin`），不能是 DLL：语言里的动词不能依赖别人有没有拷那个文件。
 - 谱面写 `#plugin motion(1.0)` 不会报错（重复激活被忽略），但真没必要。
-- 因为它是插件，所以它的原生动词和别人的动词走同一条路：`emit_move` → 数字 → 内核写轨道。把 `motion` 换成 DLL 只需要改一行注册调用。
+- 因为它是插件，所以它的原生动词和别人的动词走同一条路：`emit_motion` → 数字 → 内核写轨道。把 `motion` 换成 DLL 只需要改一行注册调用。
+- `controlState` 是两条通道一起写（位置一条、尺寸一条）；内核那边不再有这个动词，只有 `movePosition` 和 `controlSize` 两个"只收数字"的分支。
 
 ---
 
@@ -483,7 +495,7 @@ easings      = easings.dll
 
 | 情形 | 原话（节选） |
 | --- | --- |
-| ABI 不符 | 插件 ABI 版本不对（插件是 5，程序是 6） |
+| ABI 不符 | 插件 ABI 版本不对（插件是 6，程序是 7） |
 | 没名字 | 插件没有名字 |
 | 没有 entry | 插件 "x" 没有提供任何扩展点 |
 | 重名插件 | 插件 "x" 重复注册 |
@@ -520,6 +532,7 @@ easings      = easings.dll
 | 4 | `WmRequest::stepMs`、`WM_ENTRY_TRACK`、`emit_move`（track 通道） | 插件交数字，内核写轨迹行 |
 | 5 | `WmCurveFn` 与 `WmEntry::curve`，function 通道真正开通 | 缓动可以离开内核；`WmEntry` 从 5 个字段变 6 个 |
 | 6 | `WmRequest::units`（`WmUnits` 字面量读法）、`WmError::code` | 插件动词可以吃带单位的谱面数字，并把失败报回内核已有的码；`motion` 借此接管 `movePosition`。事件表的 handler 通道也用这个版本号（见 [`WMB-EVENTS.md`](WMB-EVENTS.md)） |
+| 7 | `emit_move` → `emit_motion(user, channel, numbers, count)`，新增 `WM_MOTION_POSITION` / `WM_MOTION_SIZE` | 一条 track 语句可以写不止一种动作（`motion` 借此接管 `controlSize` / `controlState`）；尺寸与位置共用一条通道，靠通道号区分 |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 
@@ -539,7 +552,7 @@ easings      = easings.dll
 
 `plugins/path-move/path_move.cpp`，80 行，只干一件事：把 `bezierMove(t1, t2, 点…)` 变成一条轨迹。
 
-- 它**不解析单位**，也不看坐标系：只把参数切成数字，交 `emit_move`。这正是 `track` 的定位——形态归你，语义归内核。
+- 它**不解析单位**，也不看坐标系：只把参数切成数字，交 `emit_motion(... WM_MOTION_POSITION ...)`。这正是 `track` 的定位——形态归你，语义归内核。
 - 它连贝塞尔都不算：交给内核的只是控制点，采样是内核的事。
 - 校验只有三条：参数个数、每个都是数字、结束时间大于开始时间。
 

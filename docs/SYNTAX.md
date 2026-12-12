@@ -406,6 +406,8 @@ movePosition(t1, t2, x0, y0, c1x, c1y, c2x, c2y, x1, y1) // 三次贝塞尔
 
 尺寸默认线性；要缓动就把它放进组，用 `tangent` 调。
 
+这句的参数读法和 `movePosition` 一样在 `motion` 插件里（`controlSize` / `size`），内核只收数字后再校验"宽高大于 0、不超过 20000"。
+
 ### 8.3 `controlState(t1, t2, position: (…), size: (…))`
 
 把一条 `movePosition` 和一条 `controlSize` 合成一句，**共用同一个时间区间**。
@@ -421,6 +423,7 @@ controlState(0, 400,
 - 展开后仍是两段（一段 move、一段 size），`--check` 的 `moves` / `sizes` 各 +1。
 - 组标记照写，`tangent` 一次同时管住位置和尺寸。
 - 只认 `position` / `size`（别名 `pos` / `move`、`controlsize`）。
+- 这条语句整体由 `motion` 插件解析：它写出**两条通道**（一条位置、一条尺寸），内核各自当成 `movePosition` / `controlSize` 的数字来用。所以 `controlState` 在核心里已经不存在了，它只是插件那侧的一个写法。
 
 ---
 

@@ -4710,8 +4710,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         const std::wstring fn = Lower(call.name);
         // A plugin's track verb is a position animation too: the numbers it
-        // writes are the same six `movePosition` takes.
-        const bool isPosition = (fn == L"moveposition" || fn == L"move" ||
+        // writes are the same six `movePosition` takes. The size family is the
+        // exception -- it is a track verb like the rest, but a pair has no size.
+        const bool isSizeVerb = (fn == L"controlsize" || fn == L"size" ||
+                                 fn == L"controlstate" || fn == L"state");
+        const bool isPosition = !isSizeVerb &&
+                                (fn == L"moveposition" || fn == L"move" ||
                                  fn == L"animateparameter" || fn == L"animate_parameter" ||
                                  fn == L"animateparam" || plugins::TrackProvided(fn));
         if (!isPosition) {
@@ -4922,20 +4926,32 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 continue;
             }
             std::vector<std::vector<double>> tracks;
+            std::vector<std::vector<double>> sizes;
             std::wstring why;
             std::wstring whyCode;
             std::vector<std::pair<std::wstring, std::wstring>> params;
             params.emplace_back(std::wstring(), call.args);
-            if (!plugins::ExpandTrack(verb, params, kDefaultStepMs, tracks, why, whyCode)) {
+            if (!plugins::ExpandTrack(verb, params, kDefaultStepMs, tracks, sizes, why,
+                                      whyCode)) {
                 // The plugin may name the code it fails under (motion quotes
                 // WM3002 / WM1006 so a moved verb still reports as it always
                 // did); WM1013 is the fallback for a plugin with no code to give.
                 error = AtCode(whyCode.empty() ? L"WM1013" : whyCode.c_str(), call.line, why);
                 return false;
             }
+            // The channel decides which of the kernel's numeric verbs the numbers
+            // become; the statement's own scope (clock, windows, group,
+            // operation, reference, transform) comes along in the copy.
             for (std::vector<double>& one : tracks) {
                 Call made = call;
                 made.name = L"movePosition";
+                made.args.clear();
+                made.numbers = std::move(one);
+                expanded.push_back(std::move(made));
+            }
+            for (std::vector<double>& one : sizes) {
+                Call made = call;
+                made.name = L"controlSize";
                 made.args.clear();
                 made.numbers = std::move(one);
                 expanded.push_back(std::move(made));
@@ -7142,153 +7158,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
 
-        if (fn == L"controlstate" || fn == L"state") {
-            // Sugar for one movePosition plus one controlSize over the same span,
-            // so the two tracks always start and stop together.
-            double t1 = 0.0;
-            double t2 = 0.0;
-            size_t positional = 0;
-            std::vector<double> posNums;
-            std::vector<double> sizeNums;
-            bool hasPos = false;
-            bool hasSize = false;
-
-            for (const std::wstring& arg : parts) {
-                std::wstring name;
-                std::wstring value;
-                if (!SplitNamed(arg, name, value)) {
-                    double n = 0.0;
-                    if (!TimeValue(arg, n)) {
-                        error = AtCode(L"WM2001", call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
-                        return false;
-                    }
-                    if (positional == 0) {
-                        t1 = n;
-                    } else if (positional == 1) {
-                        t2 = n;
-                    } else {
-                        error = AtCode(L"WM1006", call.line, L"controlState 前两个参数是时间，之后要写成 "
-                                                      L"position: (…) / size: (…)");
-                        return false;
-                    }
-                    ++positional;
-                    continue;
-                }
-
-                if (name != L"position" && name != L"pos" && name != L"move" &&
-                    name != L"size" && name != L"controlsize") {
-                    error = AtCode(L"WM1005", call.line, L"controlState 不支持参数 “" + name +
-                                                  L"”（目前只有 position / size）");
-                    return false;
-                }
-                if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
-                    error = AtCode(L"WM1006", call.line, L"controlState 的 " + name + L" 要写成 (…)");
-                    return false;
-                }
-
-                std::vector<double> nums;
-                size_t axis = 0;
-                for (const std::wstring& piece : SplitArgs(value.substr(1, value.size() - 2))) {
-                    if (piece.empty()) {
-                        continue;
-                    }
-                    double n = 0.0;
-                    if (!CoordValue(piece, (axis % 2) == 0, n)) {
-                        error = AtCode(L"WM1006", call.line, L"controlState 的 " + name +
-                                                      L" 里有不是坐标的 “" + piece +
-                                                      L"”（可用 px / pt）");
-                        return false;
-                    }
-                    nums.push_back(n);
-                    ++axis;
-                }
-                if (name == L"position" || name == L"pos" || name == L"move") {
-                    posNums = nums;
-                    hasPos = true;
-                } else {
-                    sizeNums = nums;
-                    hasSize = true;
-                }
-            }
-
-            if (positional < 2) {
-                error = AtCode(L"WM1006", call.line, L"controlState 需要写成 "
-                                              L"controlState(t1, t2, position: (…), size: (…))");
-                return false;
-            }
-            if (!hasPos && !hasSize) {
-                error = AtCode(L"WM7009", call.line, L"controlState 至少要有 position 或 size 其中一项");
-                return false;
-            }
-            if (hasPos && (posNums.size() < 4 || posNums.size() % 2 != 0)) {
-                error = AtCode(L"WM7009", call.line, L"controlState 的 position 至少要两组 x, y，数量必须是偶数");
-                return false;
-            }
-            if (hasSize && sizeNums.size() != 4) {
-                error = AtCode(L"WM1006", call.line, L"controlState 的 size 要写成 (w0, h0, w1, h1)，固定两组宽高");
-                return false;
-            }
-
-            const double startMs = t1 * timeScale;
-            const double endMs = t2 * timeScale;
-            if (endMs <= startMs) {
-                error = AtCode(L"WM2002", call.line, L"controlState 的结束时间必须大于开始时间");
-                return false;
-            }
-
-            if (hasPos) {
-                MoveSegment seg{};
-                seg.line = call.line;
-                seg.group = call.group;
-                seg.operation = call.tag.operation;
-            seg.windows = call.windows;
-            seg.reference = call.reference;
-            if (seg.windows.empty()) {
-                seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
-            }
-                seg.startMs = startMs;
-                seg.endMs = endMs;
-                for (size_t k = 0; k + 1 < posNums.size(); k += 2) {
-                    platform::Point p{};
-                    p.x = static_cast<int>(std::llround(toX(posNums[k])));
-                    p.y = static_cast<int>(std::llround(toY(posNums[k + 1])));
-                    if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
-                        error = AtCode(L"WM3003", call.line, L"坐标超出允许范围");
-                        return false;
-                    }
-                    seg.points.push_back(p);
-                }
-                clock->moves.push_back(std::move(seg));
-            }
-            if (hasSize) {
-                SizeSegment seg{};
-                seg.line = call.line;
-                seg.group = call.group;
-                seg.operation = call.tag.operation;
-            seg.windows = call.windows;
-            seg.reference = call.reference;
-            if (seg.windows.empty()) {
-                seg.windows.push_back(0);   // 未指定 window = 默认窗口 0
-            }
-                seg.startMs = startMs;
-                seg.endMs = endMs;
-                seg.from.cx = toW(sizeNums[0]);
-                seg.from.cy = toH(sizeNums[1]);
-                seg.to.cx = toW(sizeNums[2]);
-                seg.to.cy = toH(sizeNums[3]);
-                if (seg.from.cx <= 0 || seg.from.cy <= 0 || seg.to.cx <= 0 || seg.to.cy <= 0 ||
-                    seg.from.cx > 20000 || seg.from.cy > 20000 || seg.to.cx > 20000 ||
-                    seg.to.cy > 20000) {
-                    error = AtCode(L"WM3003", call.line, L"宽高需要大于 0 且不超过 20000");
-                    return false;
-                }
-                clock->sizes.push_back(std::move(seg));
-            }
-        } else if (fn == L"moveposition" || fn == L"move") {
+        // `controlState` is no longer a kernel verb: it is a track entry of the
+        // `motion` plugin, which writes one position track and one size ramp and
+        // lets this dispatcher build both segments from the numbers (see the track
+        // pass above, which is where its two channels become two calls).
+        if (fn == L"moveposition" || fn == L"move") {
             // Numbers only. The text side -- arguments, `ms` / `s` / `m` / `bt`,
             // `px` / `pt` -- belongs to the `motion` plugin, which reads it with
             // the very same unit rules the rest of the language uses and hands
-            // back numbers through `emit_move`. Reaching this branch without
+            // back numbers through `emit_motion`. Reaching this branch without
             // numbers therefore means no plugin wrote the trajectory, which with
             // `motion` being core can only be a build where it failed to register.
             if (call.numbers.empty()) {
@@ -7374,24 +7252,15 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                L"transform 只过渡位置：尺寸请写在块外，或者用整个窗口的 movePosition");
                 return false;
             }
-            std::vector<double> v;
-            size_t ordinal = 0;
-            for (const std::wstring& part : parts) {
-                double n = 0.0;
-                bool ok = false;
-                if (ordinal < 2) {
-                    ok = TimeValue(part, n);
-                } else {
-                    ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
-                }
-                if (!ok) {
-                    error = AtCode(L"WM3002", call.line, L"controlSize 的“" + part +
-                                                  L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
-                    return false;
-                }
-                v.push_back(n);
-                ++ordinal;
+            // Numbers only. `controlSize` reads its own arguments in the `motion`
+            // plugin (times and sizes, with the chart's units) and hands back six
+            // numbers; this branch only builds the segment.
+            if (call.numbers.empty()) {
+                error = AtCode(L"WM1013", call.line,
+                               L"controlSize 的参数要由 motion 插件读成数字，现在没有任何插件提供它");
+                return false;
             }
+            const std::vector<double>& v = call.numbers;
             if (v.size() != 6) {
                 error = AtCode(L"WM1006", call.line, L"controlSize 需要写成 controlSize(t1, t2, w0, h0, w1, h1)，宽高固定两组");
                 return false;

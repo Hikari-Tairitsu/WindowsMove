@@ -11,8 +11,8 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v15（事件表）；插件 ABI 6；随构建产出的插件三个（`basic-shapes` 1.1、
-`path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.0；
+当前状态：`.wmb` v15（事件表）；插件 ABI 7；随构建产出的插件三个（`basic-shapes` 1.1、
+`path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1；
 `--selftest` 全绿。git 远端 `origin` = github.com/Hikari-Tairitsu/WindowsMove，
 只推 `main`（Codeberg 仓已删）；镜像检出在
 `D:\Sort - Disk D\Works\Projects\Mine\Github\WindowsMove`，只 fetch + ff。
@@ -4672,3 +4672,64 @@ ERRORS.md WM6006 删除"一边按比例一边按像素"文案与反查表那一�
 第 3 级的前提（事件表 + handler 表）在 `.wmb` v15 里已经落盘，handler 通道还没装订。
 随机动画与增量动画在事件表口径下需要单独讨论（seed 与"读到哪算到哪"的语义），
 插件自身出错仍走 `PLG`，handler 出错也归 `PLG`。
+
+
+================================================================================
+2026-12-12 controlSize / controlState 也归插件：ABI 7 的动作通道
+================================================================================
+
+用户指令：movePosition / move、controlSize、controlState "这些直接丢进插件"。
+movePosition 已在 ABI 6 那轮搬完，本轮搬剩下两个，顺手把"一条 track 语句只能写轨迹"
+这个限制拆掉。
+
+一、ABI 7：emit_move -> emit_motion
+- WmSink::emit_move(user, numbers, count) 换成
+  emit_motion(user, channel, numbers, count)，新增
+  WM_MOTION_POSITION（t1, t2, x0, y0, …）与 WM_MOTION_SIZE（t1, t2, w0, h0, w1, h1）。
+- 为什么是通道而不是 emit_size：一条语句可能写不止一种动作（controlState 就是两条），
+  而通道号是数据，不是新函数；将来 opacity 之类再加一个号，ABI 不必再动一次结构体形状
+  （但这次已经动了，所以号是 7）。
+- 为什么不用 WM_ENTRY_SIZE 之类的第八种 entry：track 的定位是"插件交数字，内核写表"，
+  尺寸和位置是同一种交付，只是落在不同的表。
+- path-move 跟着改成 WM_MOTION_POSITION；ABI 6 的 DLL 会被拒装，这是设计里的代价。
+
+二、motion 1.1：四个新条目
+- track.controlSize / track.size：参数解析照抄内核旧实现（前两个 ParseTime、其余
+  ParseCoord 交替），失败仍 SetCode(WM3002 / WM1006)，话术逐字一致。
+- track.controlState / track.state：位置与尺寸分开校验（WM1005 / WM1006 / WM2001 /
+  WM7009，全部照抄），校验通过后写两条通道。
+- 内核那边：controlstate 分支整段删除；controlsize 分支只剩"numbers 必须是六个数"
+  和 seg 构造；WM1013 的兜底话术改成"controlSize 的参数要由 motion 插件读成数字"。
+
+三、通道路由（chart.cpp 的 track pass）
+- 展开阶段的产物不再一律叫 movePosition：位置通道 -> Call{name=movePosition}，
+  尺寸通道 -> Call{name=controlSize}，call 的其余字段整份复制（clock、windows、
+  group、tag.operation、reference、transform、fromCoord / toCoord）。所以一条
+  controlState 变成两条语句，组与 operation 仍然同时管住它们。
+- transform 块的位置判定加了 isSizeVerb 排除集：controlsize / size / controlstate /
+  state 即使在插件里是 track 动词，也不算"位置"，块里写它们照旧 WM6005
+  "transform 块里只放位置动画"。
+- 插件把尺寸通道写进过渡块（第三方 track 动词才可能）会在配对被拒，不会静默丢掉。
+
+四、踩到的两个坑
+- 自测里的过渡对语法写成了 "transform=(screen, screen) {"，正确写法是行首
+  "<transform=(screen, screen)>{"；错误信息是 WM1010"语句后面多了"{""。
+- 自测失败信息用 printf("%ls") 打中文会在第一个非 ASCII 字符处截断（C locale），
+  改成 WriteStdout 才看得见。以后自测里打错误原文一律用 WriteStdout。
+
+五、验证
+- build [OK]（build39..43 的日志在 E:\DoubaoScratch\tmp）。
+- --selftest 0 failure；新增用例"size channel"：插件写 WM_MOTION_SIZE 落进尺寸表
+  （from 400x300 -> to 800x600，0..1000ms）、同样的动词进过渡对被拒、
+  controlSize(0, 1x, …) 仍报 WM3002。
+- 14 个谱面 --check 全过，--diff 全 0.00 px（shape-blend / shape-morph 的
+  0.0006 / 0.0002 是既有的轮廓舍入，与本轮无关）；hello.wmc 与 pair-multi.wmc
+  --compile 正常出 .wmb（事件表 2 条 / 窗口采样 1003 行）。
+- 报错码回归：controlSize(0, 1x, …) -> WM3002；controlState(0, 400) -> WM7009。
+
+六、留给下一轮
+- handler 通道现在是 ABI 8 的事：6 被 units/code 用掉，7 被 emit_motion 用掉。
+  docs/WMB-EVENTS.md 第 9 节与第 10 节的清单已经改成 8。
+- controlState 拆成两条 call 之后，组内成员数从 2 变成 2（未变），但 operation 的
+  排序里它们各自成条；这是对的（同一 rank、同一行号、按书写顺序），没有额外处理。
+- 错误模拟（故障注入类自测）仍按用户的意思搁置。
