@@ -4439,3 +4439,52 @@ live 求值器上线时再发 tween 事件。
 
 文档：SYNTAX.md 10.1 补「块标记只能有 group」、10.4 补「只作用在单条语句上」、块那节改口径；
 ERRORS.md 的 WM6005 逐条加这条说明文案；CHANGELOG 同一节里补一句。
+
+## 2026-12-12 transform 泛化：块内多语句 + 按目标配对 + 对象位置
+
+用户口径：transform 支持所有位置动画，同时变换块里不止一条语句。两点接口先用 interaction_ask 定死：
+按目标配对（不看书写顺序，两侧键集合必须一致）、对象只写一个轴也算一条可配对轨迹。
+
+结构（chart.h）：
+- `TransformSegment { line, clock, group, overlay, offset, vector<BlendTrack> tracks }`；
+- `BlendTrack { kind(WindowPosition|ObjectParam), index(窗口号或对象号), prop(对象 x/y),
+  coordA, coordB, BlendSide a, b }`，`BlendSide { filled, MoveSegment move, ObjectParamSegment param }`。
+- `Call` 新增 `wroteTransform`：区分「语句自己写的 <transform>」和「从块继承的」。这条很关键——块开头写
+  `<transform=(A,B)>` 会把 hasTransform 灌给块里所有语句，对象的 x/y 因此会被当成"要坐标系"而报 WM6003；
+  现在对象分支用 `objTransform = call.hasTransform && !(call.transform >= 0 && !call.wroteTransform)`，
+  继承来的那一个当没有。
+
+解析侧要点（chart.cpp）：
+- `}~>{` 创建 pair 之后要**回头给 A 块的语句盖章**：`calls[k].transform/transformSlot/fromCoord/toCoord`。
+  旧实现只处理「一块一条」，只盖 `calls[closed.firstCall]`；现在从 firstCall 扫到末尾全盖，插件轨迹动词
+  展开出来的多条 Call 也一并覆盖。第二块（`second`）不再强制 `hasTransform = true`，只给 fromCoord/toCoord，
+  否则对象语句同样会撞 WM6003。
+- 路由：movePosition 命中 `call.transform >= 0` 时按窗口循环 `AttachWindowTrack`（一条语句多窗口 = 多条轨道）；
+  animateParameter 指向对象时走 `AttachObjectTrack`（只收 x/y，带 <transform> 直接拒）。
+- 全局闸门：解析完 calls 之后统一体检——变换块里的语句只能是 movePosition/move/animateParameter，
+  其它一律 WM6005（名单式判断，任何族都跑不掉，不靠逐分支补）。
+- pair 收口（逐 track）：双边都在（WM6006）、同一时间段（WM6006）、对象两侧同单位（WM6006）、
+  窗口坐标不能指向自己动的窗口（WM6008）。
+- 组区间与 masterMs 的推导改成遍历 tracks。
+
+采样侧（chart.cpp）：
+- 新增 `BlendPhase(chart, tr, track, t, w, local)`：时钟 → 组区间（有组用组，没有用 A 侧 master 区间）→
+  p → overlay/offset → 组曲线。窗口与对象共用。
+- 窗口：对每条 index 命中的 track，各自在自己的 coordA/coordB 里用 Bezier 求值 + InSystem 转换，再按 w 插值。
+- 对象：直接按数字插值（对象自己的坐标系），不碰屏幕像素；写回 out.x/out.y、xPct/yPct、sx/sy。
+  这样避开了「屏幕像素反算回对象单位」的歧义，代价是对象轨迹不能自带 <transform>（已在解析期拒绝）。
+
+编译侧（compiled.cpp）：对象是否"逐帧烘焙"的判断加了一条——被 transform track 指名的对象也算 animated。
+改前它被当静态声明，table 档里对象不动（--diff 会在 objects 上打出 0.72 的偏差）。
+
+验证：build.bat [OK]（/W4 /WX）；--selftest [PASS] 0 failure；charts 14 个 .wmc 全部 --check/--compile/--diff 通过。
+新用例：`transform covers object position`（对象 x：0.10 → 0.45 → 0.80，同时验证 controlSize 在块里被拒）。
+新样例 charts/demo/pair-multi.wmc：两窗口 + 对象双轴四条轨道，两块书写顺序故意不同，--diff 全 0.00。
+踩坑：`}~>{` 的第二块若强制 hasTransform，对象语句会撞 WM6003；用 tr.sysA/sysB 替换 seg.fromCoord
+会把 13e（`transform(...)` 头部 + 两块各自写 <transform>）的 B 侧系统弄丢，最终回到 seg.fromCoord + 盖章。
+
+文档：SYNTAX.md 7.3 重写（多语句、按目标配对、对象位置、四类拒绝）、ERRORS.md WM6005/WM6006 逐条与反查表、
+CHANGELOG 新增一节。
+
+下一步候选：对象位置的跨系统过渡（若要支持，需要定"反算回对象单位"的口径）、live 求值器再发 tween 事件、
+播放器按事件表分派。
