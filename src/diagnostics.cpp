@@ -82,6 +82,7 @@ const std::vector<CodeInfo> kCodes = {
     { L"WM6008", Level::Error, L"变换参考不对" },
     { L"WM6009", Level::Error, L"参考窗口不对" },
     { L"WM6010", Level::Error, L"步骤号越界" },
+    { L"WM6011", Level::Error, L"编译方式未实现" },
 
     // WM7xxx -- animateParameter, showObject, controlState.
     { L"WM7001", Level::Error, L"参数名不认识" },

@@ -17,6 +17,14 @@
 
 ## 2026-12-12
 
+### `<compile=…>`：语句要编成哪种方式
+
+- 尖括号多一个键 `compile=`，管这条语句（或这块）编进 `.wmb` 时用哪种事件：`auto`（默认，编译器挑已实现的最高优先级）、`sample`（烘成采样行，`0x0003`）、`tween`（只写起止值和曲线，`0x0002`，播放期插值）、`eval` / `live`（`0x0004`，播放期现场算）。别名：`bake` / `table`、`span` / `interp`、`runtime`、`default`。
+- 继承与其他键一致：**语句 > 内层块 > 外层块 > `auto`**；`{…}~>{…}` 的右块跟着左块走。
+- 这一版只实现了 `sample`。写 `tween` / `eval` **不会悄悄退回** `sample`，报 `WM6011` 并指到那一行——谱面说一套、文件做另一套是最难查的问题。等运行期求值器上线，同一个键直接生效。
+- 取值不认识（如 `compile=turbo`）报 `WM1007`。
+- 验证：build `[OK]`；`--selftest` 0 failure（"compile modes"用例：`sample` / `auto` 通过，`tween` / `live` / 块形式 → `WM6011`，`turbo` → `WM1007`）；14 个谱面 `--check` / `--diff` 与上一版逐项一致。
+
 ### handler 扩展点：插件第一次能活到播放期，ABI 8
 
 - `WM_ENTRY_HANDLER = 8` 开门：`WmEntry` 加 `handler` / `verbs` / `verbCount`，新增播放侧的 `WmEvent`（事件只读视图）、`WmClock`（`nowMs` / `deltaMs` / `durationMs` / `seed`）、`WmOut`（只有 `emit_number`；`emit_chunk` 这一版是 NULL，因为 `.wmb` 打开后只读，播放期产出的字节无处可落）与 `WmHandlerFn`。

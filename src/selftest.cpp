@@ -4346,6 +4346,55 @@ int RunSelfTest() {
         }
     }
 
+    // <compile=…> names the way a statement reaches the .wmb. Only the sample
+    // table is implemented, so the word has to be honest: asking for tween or
+    // eval is refused where it is written instead of quietly baking samples.
+    {
+        const auto parseOne = [](const std::wstring& text, wmove::Chart& out,
+                                 std::wstring& err) {
+            return ParseCase(L"Units:ms\nDuration:1000\nCoordUnits:px\n" + text, out, err);
+        };
+        const auto refusedWith = [&](const std::wstring& text, const wchar_t* code) {
+            wmove::Chart bad;
+            std::wstring why;
+            return !parseOne(text, bad, why) && why.find(code) != std::wstring::npos;
+        };
+
+        wmove::Chart plain;
+        std::wstring plainWhy;
+        const bool sampleOk = parseOne(L"<compile=sample>movePosition(0, 1000, 0, 0, 500, 500)\n",
+                                       plain, plainWhy) &&
+                              !plain.clocks.empty() && plain.clocks[0].moves.size() == 1;
+        wmove::Chart autoChart;
+        std::wstring autoWhy;
+        const bool autoOk = parseOne(L"<compile=auto>movePosition(0, 1000, 0, 0, 500, 500)\n",
+                                     autoChart, autoWhy) &&
+                            !autoChart.clocks.empty() && autoChart.clocks[0].moves.size() == 1;
+        const bool tweenRefused =
+            refusedWith(L"<compile=tween>movePosition(0, 1000, 0, 0, 500, 500)\n", L"WM6011");
+        const bool liveRefused =
+            refusedWith(L"<compile=live>movePosition(0, 1000, 0, 0, 500, 500)\n", L"WM6011");
+        // The block form inherits, so a statement inside does not need to repeat
+        // it -- and the refusal names the statement's own line.
+        const bool blockRefused = refusedWith(
+            L"<compile=eval>{\n    movePosition(0, 1000, 0, 0, 500, 500)\n}\n", L"WM6011");
+        const bool unknownRefused =
+            refusedWith(L"<compile=turbo>movePosition(0, 1000, 0, 0, 500, 500)\n", L"WM1007");
+
+        if (!sampleOk || !autoOk || !tweenRefused || !liveRefused || !blockRefused ||
+            !unknownRefused) {
+            printf("[FAIL] compile modes: sample %d, auto %d, tween %d, live %d, block %d, "
+                   "unknown %d\n",
+                   sampleOk ? 1 : 0, autoOk ? 1 : 0, tweenRefused ? 1 : 0, liveRefused ? 1 : 0,
+                   blockRefused ? 1 : 0, unknownRefused ? 1 : 0);
+            WriteStdout(L"  plain:  " + plainWhy + L"\n  auto:   " + autoWhy + L"\n");
+            ++failures;
+        } else {
+            printf("[OK] compile modes: sample is accepted, tween/eval refused as unimplemented, "
+                   "unknown names rejected\n");
+        }
+    }
+
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;
 }

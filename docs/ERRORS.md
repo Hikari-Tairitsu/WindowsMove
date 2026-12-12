@@ -127,6 +127,7 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 | `WM6008` | 错误 | 变换参考不对 |
 | `WM6009` | 错误 | 参考窗口不对 |
 | `WM6010` | 错误 | 步骤号越界 |
+| `WM6011` | 错误 | 编译方式未实现 |
 | `WM7001` | 错误 | 参数名不认识 |
 | `WM7002` | 错误 | 参数重复 |
 | `WM7003` | 错误 | 参数互斥 |
@@ -562,6 +563,12 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 - 说明：`=[operation:N] 的 N 要在 1 到 64 之间`
 - 修法：步骤号取 1~64；一步里放不下的东西另开一步
 
+`WM6011` **编译方式未实现**。`<compile=…>` 要了 `tween` 或 `eval`，这一版只会编成 `sample`。
+
+- 说明：`“movePosition” 要求用 tween 编译，但这一版只实现了 sample；去掉 <compile=…> 或写成 <compile=sample>，tween 要等运行期求值器上线`
+- 修法：删掉这个键（默认 `auto` 就是 `sample`），或者写 `<compile=sample>`
+- 为什么不悄悄退回：谱面说一套、文件做另一套，是最难查的一类问题；`tween` / `eval` 上线后同一个键直接生效
+
 ### WM7 段 · `animateParameter`
 
 `WM7001` **参数名不认识**。`parameter` 不在 `x` / `y` / `width` / `height` / `bpm` 里。
@@ -974,6 +981,7 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 | `<transform:(window,1)>` 只给一个坐标系 | `WM6008` |
 | `<transform:(…)>` 和 `<reference=N>` 一起写 | `WM6009` |
 | `=[operation:0]` 或 `=[operation:70]` | `WM6010` |
+| `<compile=tween>` 说这一版没有 | `WM6011` |
 | `parameter: speed` 被拒 | `WM7001` |
 | 同一条语句里写了两次 `object:` | `WM7002` |
 | `window:` 和 `clock:` 同时写 | `WM7003` |

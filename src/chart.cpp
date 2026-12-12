@@ -769,6 +769,17 @@ bool IsClockStart(const std::wstring& text) {
     return low.size() >= 5 && low.compare(0, 5, L"clock") == 0;
 }
 
+// How a statement is meant to reach the compiled file. The .wmb carries events,
+// and an animation can be expressed several ways: baked into the sample table
+// (`sample`), or written as a span the player interpolates (`tween`), or left to
+// run-time evaluation (`eval`). This is what `<compile=…>` chooses.
+//
+// Auto is not "something else": it is "you decide", and the compiler then takes
+// the highest-priority way it actually implements. Today that is sample, and the
+// order below is the priority order -- when a faster-to-play or smaller way is
+// finished, it moves up, and charts that said nothing start using it.
+enum class CompileMode { Auto = 0, Sample = 1, Tween = 2, Eval = 3 };
+
 // "<clock=2>" -> 2
 // "<clock=N>" or "<clock=N, window=(A,B,C)>": scopes the next statement (or the
 // next block) to a clock and to a set of createWindow indices.
@@ -785,6 +796,8 @@ struct ClockMark {
     double           overlay = 0.25;
     bool             hasOffset = false;    // transform-pair blend position
     double           offset = 0.5;
+    CompileMode      compile = CompileMode::Auto;   // <compile=…>
+    bool             hasCompile = false;
 };
 
 // "(window, 2)" / "(object, 5)" / "window(1)" / "object(3)" / "screen"
@@ -897,7 +910,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     Trim(t);
     if (t.empty()) {
         error = AtCode(L"WM1006", line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
-                            L"<transform:(…)> / overlay / offset / group");
+                            L"<transform:(…)> / overlay / offset / compile / group");
         return false;
     }
 
@@ -991,10 +1004,30 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             }
             mark.offset = number;
             mark.hasOffset = true;
+        } else if (name == L"compile" || name == L"mode" || name == L"bake") {
+            // How this statement (or block) should be compiled into the .wmb.
+            // The names are the event opcodes the file can carry, because that
+            // is what the choice really is -- not a style hint.
+            std::wstring v = Lower(value);
+            Trim(v);
+            if (v.empty() || v == L"auto" || v == L"default") {
+                mark.compile = CompileMode::Auto;
+            } else if (v == L"sample" || v == L"table" || v == L"bake") {
+                mark.compile = CompileMode::Sample;
+            } else if (v == L"tween" || v == L"span" || v == L"interp") {
+                mark.compile = CompileMode::Tween;
+            } else if (v == L"eval" || v == L"live" || v == L"runtime") {
+                mark.compile = CompileMode::Eval;
+            } else {
+                error = AtCode(L"WM1007", line, L"<compile=…> 只认 auto / sample / tween / eval，“" +
+                                                      value + L"” 不是这四种之一");
+                return false;
+            }
+            mark.hasCompile = true;
         } else {
             error = AtCode(L"WM1005", line, L"尖括号里不认识 “" + name +
                                                   L"”，目前只有 clock / window / reference / transform / "
-                                                  L"overlay / offset；group 和 operation 写在行尾的 =[…] 里");
+                                                  L"overlay / offset / compile；group 和 operation 写在行尾的 =[…] 里");
 
             return false;
         }
@@ -1004,9 +1037,10 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
         error = AtCode(L"WM6009", line, L"<transform:(…)> 和 <reference=N> 只能二选一");
         return false;
     }
-    if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform) {
+    if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform &&
+        !mark.hasCompile) {
         error = AtCode(L"WM1006", line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
-                            L"<transform:(…)> / overlay / offset");
+                            L"<transform:(…)> / overlay / offset / compile");
         return false;
     }
     return true;
@@ -1554,6 +1588,9 @@ struct Call {
     CoordSystem  toCoord{};
     int          transform = -1;   // member of a transform(…) { } { } block
     int          transformSlot = 0;   // 0 = first block (A), 1 = second block (B)
+    // <compile=…>, written on this statement or inherited from its block. Auto
+    // means "the compiler picks the highest-priority way it implements".
+    CompileMode  compile = CompileMode::Auto;
 };
 
 struct Tangent {
@@ -3881,6 +3918,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         double           overlay = 0.25;
         bool             hasOffset = false;
         double           offset = 0.5;
+        CompileMode      compile = CompileMode::Auto;   // <compile=…>
+        bool             hasCompile = false;
         bool             hasGroup = false;
         int              group = 0;
     };
@@ -3921,6 +3960,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             it.overlay = mark.overlay;
             it.hasOffset = mark.hasOffset;
             it.offset = mark.offset;
+            it.compile = mark.compile;
+            it.hasCompile = mark.hasCompile;
             it.hasGroup = tg.number != 0;   // =[group:N] in the brackets, never in <…>
             it.group = tg.number;
             return it;
@@ -4296,6 +4337,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         double           overlay = 0.25;
         bool             hasOffset = false;
         double           offset = 0.5;
+        CompileMode      compile = CompileMode::Auto;   // <compile=…>
+        bool             hasCompile = false;
         bool             hasGroup = false;
         int              group = 0;
     };
@@ -4311,6 +4354,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     bool             pendingHasTransform = false;
     CoordSystem      pendingFrom{};
     CoordSystem      pendingTo{};
+    CompileMode      pendingCompile = CompileMode::Auto;   // <compile=…> of the next statement
+    bool             pendingHasCompile = false;
 
     for (size_t i = 0; i < items.size(); ++i) {
         Item& item = items[i];
@@ -4323,6 +4368,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             pendingHasTransform = item.hasTransform;
             pendingFrom = item.fromCoord;
             pendingTo = item.toCoord;
+            pendingCompile = item.compile;
+            pendingHasCompile = item.hasCompile;
             continue;
         }
         if (item.kind == ItemKind::OpenGroup) {
@@ -4366,6 +4413,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                   : (pendingHasTransform ? pendingTo
                                                          : (blocks.empty() ? CoordSystem{}
                                                                           : blocks.back().toCoord));
+            // <compile=…> inherits exactly like the rest: written on the brace
+            // line, or on the line above it, or from the enclosing block.
+            CompileMode blockCompile = CompileMode::Auto;
+            bool blockHasCompile = false;
+            if (item.hasCompile) {
+                blockCompile = item.compile;
+                blockHasCompile = true;
+            } else if (pendingHasCompile) {
+                blockCompile = pendingCompile;
+                blockHasCompile = true;
+            } else if (!blocks.empty() && blocks.back().hasCompile) {
+                blockCompile = blocks.back().compile;
+                blockHasCompile = true;
+            }
             pendingHasClock = false;
             pendingWindows.clear();
             pendingHasReference = false;
@@ -4377,6 +4438,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             nb.overlay = item.overlay;
             nb.hasOffset = item.hasOffset;
             nb.offset = item.offset;
+            nb.compile = blockCompile;
+            nb.hasCompile = blockHasCompile;
             nb.hasGroup = item.hasGroup;
             nb.group = item.group;
             if (pairIndex >= 0 && blocks.empty()) {
@@ -4443,6 +4506,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             second.transform = index;
             second.transformSlot = 1;
             second.line = item.line;
+            // Both halves of a pair are one animation, so the compile choice made
+            // on the left block carries to the right one.
+            second.compile = closed.compile;
+            second.hasCompile = closed.hasCompile;
             pairIndex = index;
             pairBlocks = 2;   // A is closed; the block being opened is B
             blocks.push_back(second);
@@ -4493,10 +4560,19 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         CoordSystem callTo =
             pendingHasTransform ? pendingTo
                                 : (blocks.empty() ? CoordSystem{} : blocks.back().toCoord);
+        // <compile=…> on the statement itself wins; otherwise the block's word
+        // (or the line above) decides, and Auto means "compiler's choice".
+        CompileMode callCompile =
+            item.hasCompile ? item.compile
+                            : (pendingHasCompile
+                                   ? pendingCompile
+                                   : (blocks.empty() ? CompileMode::Auto
+                                                     : blocks.back().compile));
         pendingHasClock = false;
         pendingWindows.clear();
         pendingHasReference = false;
         pendingHasTransform = false;
+        pendingHasCompile = false;
 
         std::wstring statement = item.text;
         const size_t firstLine = item.line;
@@ -4671,6 +4747,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         Call nc{ firstLine, clockNumber, item.tag.number, item.tag, callWindows,
                  rawName, args, {}, callReference, callHasTransform, callWroteTransform, callFrom,
                  callTo };
+        nc.compile = callCompile;
         if (!blocks.empty() && blocks.back().transform >= 0) {
             nc.transform = blocks.back().transform;
             nc.transformSlot = blocks.back().transformSlot;
@@ -4958,6 +5035,23 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         }
         calls.swap(expanded);
+    }
+
+    // <compile=…>: the author may name the way a statement reaches the .wmb.
+    // That choice is about the event table, and the table only knows one way to
+    // carry an animation today -- the sample rows. Honouring `tween` or `eval`
+    // by quietly baking samples would be the worst outcome: the chart says one
+    // thing, the file does another, and nothing ever tells anyone.
+    for (const Call& call : calls) {
+        if (call.compile != CompileMode::Tween && call.compile != CompileMode::Eval) {
+            continue;
+        }
+        const wchar_t* asked = call.compile == CompileMode::Tween ? L"tween" : L"eval";
+        error = AtCode(L"WM6011", call.line,
+                       L"“" + call.name + L"” 要求用 " + asked + L" 编译，但这一版只实现了 sample；" +
+                           L"去掉 <compile=…> 或写成 <compile=sample>，" + asked +
+                           L" 要等运行期求值器上线");
+        return false;
     }
 
     auto CoordValue = [&](const std::wstring& text, bool xAxis, double& out) -> bool {

@@ -11,7 +11,8 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v15（事件表）；插件 ABI 8（handler 通道的契约与装订已落地，播放器游标与谱面语法还没做）；
+当前状态：`.wmb` v15（事件表）；插件 ABI 8（handler 通道的契约与装订已落地，播放器游标还没做）；
+谱面侧新增尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval`，这版只实现 `sample`，其余报 `WM6011`）；
 随构建产出的插件三个（`basic-shapes` 1.1、
 `path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1；
 `--selftest` 全绿。git 远端 `origin` = github.com/Hikari-Tairitsu/WindowsMove，
@@ -4794,3 +4795,55 @@ movePosition 已在 ABI 6 那轮搬完，本轮搬剩下两个，顺手把"一�
    加 RUN3001..3005，seek 三分支。sample 事件先走现有 SampleCompiled，保证 --diff 不变。
 4. tween 事件仍不发（等求值器）；live 模式仍只留字段。
 - 错误模拟（故障注入类自测）仍按用户的意思搁置。
+
+================================================================
+2026-12-12 `<compile=…>`：语句自己说"编成哪种方式"
+================================================================
+
+一、用户口径（本轮的原话，别再改）
+- 事件是 .wmb 里的东西，编译层把语句翻译成事件表；谱面不写"事件"。
+- 因此需要"新的参数调控 opcode"：新的尖括号参数。名字从 compileMod 改成 compile——
+  用户明确说"精简一下，不用 compileMod，这个参数直接叫 compile"。
+- 语义：可选语句（块）编译类型；默认给 opcode 优先级，默认选优先级最高的已实现方式。
+
+二、落地的四件事
+1. CompileMode 枚举（chart.cpp，ClockMark 之前）：Auto=0 / Sample=1 / Tween=2 / Eval=3，
+   声明顺序就是优先级顺序。注释写清 Auto = "编译器挑它实际实现的最高优先级"。
+2. ParseMark 新增键：compile / mode / bake。值：
+   auto|default、sample|table|bake、tween|span|interp、eval|live|runtime。
+   其它值 -> WM1007「<compile=…> 只认 auto / sample / tween / eval」。
+   空尖括号判定和两处"尖括号里要写…"话术都补上了 compile。
+3. 继承：Item / ClockMark / Call / OpenBlock 四处各加 compile + hasCompile。
+   优先级 语句 > pending（上一条尖括号）> 外层块 > Auto。}~>{ 的右块照抄左块的 compile。
+   这一条和别的键一致，所以单语句尖括号的"管下一条"语义不用另写规则。
+4. 拒绝：插件 track 展开之后（calls.swap(expanded) 之后）扫一遍，
+   compile 是 Tween/Eval 就报 WM6011，指到那一行。注意 AtCode 只有三参版本，
+   hint 折进了正文。加了 diagnostics 条目「编译方式未实现」（紧随 WM6010）。
+
+三、为什么"没实现"要报错，而不是悄悄退回 sample
+谱面说一套、编译产物做另一套，是最难查的一类问题：用户写了 <compile=tween>，
+得到的文件里全是 sample 行，回去查是"写法没生效"还是"我理解错了"根本分不出来。
+报 WM6011 一句话讲清"这版只有 sample，tween 等求值器上线"，用户改一个字就能继续。
+等求值器上线，同一个键直接生效，谱面和文档都不用动。
+
+四、验证
+- build [OK]（E:\DoubaoScratch\tmp\build47.out）。中途 build46 挂过一次：
+  Item 结构（chart.cpp:3904）漏加 compile/hasCompile，MakeItem 已在用 -> 四个 C2039。
+  补两行就好；这是典型的"字段加进了一半的结构体"。
+- --selftest 0 failure，新增 "compile modes" 用例：sample / auto 通过，tween / live /
+  块形式 -> WM6011，turbo -> WM1007（本地 parseOne / refusedWith 两个 lambda，
+  ParseCase 前面拼 Units:ms/Duration:1000/CoordUnits:px）。
+- 14 张谱面 --check 全过；--diff 与上版逐项一致（shape-blend 0.0006 / shape-morph 0.0002
+  是既有的轮廓舍入，不是本轮引入）。
+- 文档：SYNTAX.md §4 表格加一行 + 新增 §4.1；ERRORS.md 总表一条 + WM6 段正文 + 症状表一条；
+  CHANGELOG 新条目。
+
+五、遗留（下一轮的入口）
+1. tween / eval 只到"拒绝"这一层：没求值器，segment 层（MoveSegment / SizeSegment /
+   WindowParamSegment / ObjectParamSegment）也没有 compile 字段。真做的时候要把模式
+   送进段，再由 BuildEventTable 决定发 0x0002 还是 0x0003。
+2. 插件事件怎么写进谱面仍未定义，但方向已经由 compile 定下：compile 选的是"这条语句
+   用哪种事件表达"，插件事件是 opcode 0x0100+ 的另一类，不靠 compile 选。
+   下一轮要拍板的是"动词即事件"还是显式内核动词（HANDOFF 上一节第五段有提案）。
+3. 播放器游标仍未写，RUN3001..3005 仍未进 kCodes。
+- 错误模拟（故障注入类自测）继续搁置，用户没让开工。
