@@ -8,14 +8,26 @@
 
 | 项 | 版本 |
 | --- | --- |
-| 编译文件 `.wmb` | v15 |
-| 插件 ABI | 9 |
+| 编译文件 `.wmb` | v16 |
+| 插件 ABI | 11 |
 | 随构建产出的插件 | `basic-shapes` 1.1、`path-move` 1.0、`easings` 1.0（另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1） |
 | 谱面扩展名 | `.wmc`（`.txt` 仍可读） |
 
 ---
 
 ## 2026-12-12
+
+### 事件拆成「做什么」与「怎么做」，播放器有了游标，`.wmb` v16 / ABI 11
+
+- **一个号拆成两个字段**。`CompiledEvent` 的 `opcode` 从此只管「怎么走完」：`1` once、`2` tween、`3` sample、`4` eval；「做什么」是新字段 `action`——`0x0001`–`0x00FF` 是内核的九个动作（`set` / `spawn` / `remove` / `show` / `hide` / `stage` / `clock` / `call` / `nop`），`0x0100` 以上是插件动词。一次事件因此能回答三件事：什么时候（`timeMs`）、做什么（`action` + target + payload）、怎么做（`opcode`）。
+- 原来的十二个内核 opcode 里，`tween` / `sample` / `eval` 三个是「方式」、其余九个是「内容」，混在一个号空间里就永远问不出「插件事件能不能缓动」。现在问得出来：`set` 配 `sample` 是烘好的行，`set` 配 `once` 是立刻到位，插件动词配 `tween` 就是跨一段时间被多次调用。
+- **`.wmb` 升到 v16**：事件记录从 32 字节加到 33（多一个 `opcode` 字节，`action` 占原来的 `u16`）。读 v15 时按固定表翻译——`0x0001..0x0004` → `action = set` 加四种 `opcode`，其余号原样成为 `action`、`opcode` 记 `once`。v2–v14 照旧当作空事件表。
+- **播放器有了游标**（`src/cursor.h` / `cursor.cpp`，`EventCursor`）。每帧 `Advance(now)`：推进、取事件、按 `action` 分派、由 `opcode` 决定是当场做完还是把区间交给插值/读表/求值。`t` 往回走时它自己改走重放（`pure` 且带长度的跳过、`stateful` 顺序重演、`external` 不落地），宿主不用区分前进和跳回。
+- 新增五条播放期报错：`RUN3001`（表没按时间排好）、`RUN3002`（动作没绑定）、`RUN3003`（插件 handler 返回 0，带插件原话）、`RUN3004`（`call` 的目标 id 不存在）、`RUN3005`（`call` 嵌套超过 8 层）。触发即停播，状态栏显示原因——继续播一帧「丢了事件的画面」比停下来更糟。
+- **ABI 11**：`WmEvent` 的 `opcode` 拆成 `action` + `opcode`（结构体因此变宽）。插件从此看到的和文件里记的是同一对事实，`flags` 仍然只说「seek 时怎么办」。
+- **破坏性**：按 ABI 10 编的插件必须重编（`WmEvent` 变宽）；v15 的 `.wmb` 能读，但建议重编以用上新字段。
+- 仍未做：`tween` / `eval` 的编译（语句层照旧 `WM6011`）；`emit_number` 写下的值还没有到对象属性上的映射路；谱面里写出插件事件的语法。旧条目里的 `0x0002` / `0x0003` / `0x0004` 现在分别读作 `action = set` 配 `tween` / `sample` / `eval`。
+- 验证：build `[OK]`；`--selftest` 0 failure（新增 "event cursor" 用例：三条事件走一遍、`emitted` 值 252、`Seek` 重放计数、`external` 在重建时被跳过、未绑定 → `RUN3002`、handler 拒绝 → `RUN3003` 且带原话、时间倒序 → `RUN3001`）；14 个谱面 `--check` / `--diff` 与上一版逐项一致（`shape-blend` 0.0006、`shape-morph` 0.0002 是既有的轮廓舍入）。
 
 ### 事件号归编译器，插件只说动词，ABI 10
 

@@ -1231,7 +1231,13 @@ void FrameTick() {
     }
 
     if (!g_player.Active()) {
-        SetStatus(L"谱面播放完成，窗口停在最后一帧。");
+        // Stopping by itself is either the natural end or the cursor refusing to
+        // go on; the player keeps the reason, so the panel can say which.
+        if (!g_player.RuntimeError().empty()) {
+            SetStatus(g_player.RuntimeError());
+        } else {
+            SetStatus(L"谱面播放完成，窗口停在最后一帧。");
+        }
         RefreshButtons();
     }
     RefreshInfo(false);

@@ -185,6 +185,14 @@ const std::vector<CodeInfo> kCodes = {
 
     // RUN2xxx -- the panel itself.
     { L"RUN2001", Level::Error, L"选择模式进不去" },
+
+    // RUN3xxx -- the event cursor: the table the file carries is what decides who
+    // wakes up when, so the ways it can go wrong are its own layer.
+    { L"RUN3001", Level::Error, L"事件表没有按时间排好" },
+    { L"RUN3002", Level::Error, L"事件的动作没有绑定" },
+    { L"RUN3003", Level::Error, L"插件 handler 执行失败" },
+    { L"RUN3004", Level::Error, L"事件调用的目标不存在" },
+    { L"RUN3005", Level::Error, L"事件游标状态不一致" },
 };
 
 std::wstring& EntryReadable() {

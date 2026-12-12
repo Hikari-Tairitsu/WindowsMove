@@ -1025,9 +1025,9 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
         // The reader already refuses a table row that points into the kernel's
         // own range, so reaching this with a low code means the compiler wrote a
         // file the reader accepted: still a file that cannot mean anything.
-        if (row.opcode < kOpPluginBase) {
+        if (row.action < kActPluginBase) {
             error = Problem(L"BIN2013", row.plugin,
-                            L"handler 表把内核码 " + std::to_wstring(row.opcode) +
+                            L"handler 表把内核码 " + std::to_wstring(row.action) +
                             L" 绑到了插件动词 “" + row.verb + L"” 上",
                             L"这是编译器的问题：重新 --compile 一次");
             return false;
@@ -1040,8 +1040,8 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
             if (SameName(table[k].plugin, row.plugin) && SameName(table[k].verb, row.verb)) {
                 error = Problem(L"PLG5007", row.plugin,
                                 L"这份 .wmb 把动词 “" + row.plugin + L"." + row.verb +
-                                L"” 绑到了两个码上（" + std::to_wstring(table[k].opcode) +
-                                L" 和 " + std::to_wstring(row.opcode) + L"）",
+                                L"” 绑到了两个码上（" + std::to_wstring(table[k].action) +
+                                L" 和 " + std::to_wstring(row.action) + L"）",
                                 L"一个动词只能有一个码：重新 --compile 一次");
                 return false;
             }
@@ -1091,7 +1091,7 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
             return false;
         }
         HandlerBinding binding;
-        binding.opcode = row.opcode;
+        binding.action = row.action;
         binding.flags = decl->flags;
         binding.fn = entry->handler;
         binding.user = entry->user;
@@ -1102,9 +1102,9 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
     return true;
 }
 
-const HandlerBinding* HandlerAt(std::uint16_t opcode) {
+const HandlerBinding* HandlerAt(std::uint16_t action) {
     for (const HandlerBinding& b : HandlerList()) {
-        if (b.opcode == opcode) {
+        if (b.action == action) {
             return &b;
         }
     }

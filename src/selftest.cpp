@@ -8,6 +8,7 @@
 
 #include "chart.h"
 #include "compiled.h"
+#include "cursor.h"
 #include "diagnostics.h"
 #include "player.h"
 #include "plugins.h"
@@ -97,6 +98,26 @@ int PingHandler(void* user, const WmEvent* event, const WmClock* clock, WmOut* o
     out->emit_number(out->user, L"probe", clock->nowMs + static_cast<double>(event->id));
     (void)error;
     return 1;
+}
+
+// A handler that refuses. The cursor has to report that as an error with the
+// plugin's own words, not swallow it and keep drawing.
+int FailHandler(void* user, const WmEvent* event, const WmClock* clock, WmOut* out,
+                WmError* error) {
+    (void)user;
+    (void)event;
+    (void)clock;
+    (void)out;
+    if (error != nullptr && error->text != nullptr && error->capacity > 8) {
+        const wchar_t why[] = L"refused on purpose";
+        int n = 0;
+        while (why[n] != L'\0' && n + 1 < error->capacity) {
+            error->text[n] = why[n];
+            ++n;
+        }
+        error->text[n] = L'\0';
+    }
+    return 0;
 }
 
 } // namespace
@@ -3893,10 +3914,10 @@ int RunSelfTest() {
         std::wstring why;
         const bool added = wmove::plugins::AddPlugin(pingInfo, L"selftest", why);
 
-        const auto row = [](std::uint16_t opcode, const wchar_t* plugin, const wchar_t* verb,
+        const auto row = [](std::uint16_t action, const wchar_t* plugin, const wchar_t* verb,
                             int version) {
             wmove::CompiledHandler h;
-            h.opcode = opcode;
+            h.action = action;
             h.plugin = plugin;
             h.verb = verb;
             h.version = version;
@@ -3916,7 +3937,7 @@ int RunSelfTest() {
         // plugin's own code with the event, the clock and its `user` intact.
         WmEvent event{};
         event.id = 7;
-        event.opcode = 0x0100;
+        event.action = 0x0100;
         event.timeMs = 120.0;
         WmClock clock{};
         clock.nowMs = 150.0;
@@ -4039,14 +4060,14 @@ int RunSelfTest() {
         std::vector<wmove::CompiledHandler> table;
         std::wstring why;
         const bool assigned = wmove::AssignHandlers(uses, table, why) && table.size() == 2 &&
-                              table[0].opcode == 0x0100 && table[0].verb == L"ping" &&
-                              table[1].opcode == 0x0101 && table[1].verb == L"blink";
+                              table[0].action == 0x0100 && table[0].verb == L"ping" &&
+                              table[1].action == 0x0101 && table[1].verb == L"blink";
         std::vector<wmove::HandlerUse> flipped{ { L"easier", L"blink", 100 },
                                                 { L"motion", L"ping", 102 } };
         std::vector<wmove::CompiledHandler> second;
         const bool perFile = wmove::AssignHandlers(flipped, second, why) &&
-                             second.size() == 2 && second[0].opcode == 0x0100 &&
-                             second[0].verb == L"blink" && second[1].opcode == 0x0101 &&
+                             second.size() == 2 && second[0].action == 0x0100 &&
+                             second[0].verb == L"blink" && second[1].action == 0x0101 &&
                              second[1].verb == L"ping";
         if (!assigned || !perFile) {
             printf("[FAIL] opcode assignment: assigned %d, per-file %d (%zu rows)\n",
@@ -4055,6 +4076,149 @@ int RunSelfTest() {
         } else {
             printf("[OK] opcode assignment: first use gets 0x0100, a repeat keeps its number, "
                    "and the number means nothing outside its file\n");
+        }
+    }
+    // The event cursor is what turns a table into a schedule. Three things have to
+    // stay apart, because the table took the trouble to keep them apart: the time
+    // says when, the action says who is called, the opcode says whether there is
+    // anything to call at all -- and a seek rebuilds instead of living through the
+    // outside world twice.
+    {
+        const WmEventDecl cursorEvents[] = { { 1, L"cursorping" } };
+        double cursorProbe = 0.0;
+        const WmEntry cursorEntry{ L"pinger", WM_ENTRY_HANDLER, &cursorProbe, nullptr, nullptr,
+                                   nullptr, &PingHandler, cursorEvents, 1 };
+        const WmPluginInfo cursorInfo{ WMOVE_PLUGIN_ABI, L"selftest-cursor", L"1.0",
+                                       &cursorEntry, 1, nullptr };
+        const WmEventDecl failEvents[] = { { 1, L"cursorboom" } };
+        const WmEntry failEntry{ L"boomer", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr, nullptr,
+                                 &FailHandler, failEvents, 1 };
+        const WmPluginInfo failInfo{ WMOVE_PLUGIN_ABI, L"selftest-cursor-fail", L"1.0",
+                                     &failEntry, 1, nullptr };
+        std::wstring reason;
+        const bool added = wmove::plugins::AddPlugin(cursorInfo, L"selftest", reason) &&
+                           wmove::plugins::AddPlugin(failInfo, L"selftest", reason);
+
+        wmove::CompiledChart c;
+        c.seedValue = 42;
+        wmove::CompiledEvent sample;
+        sample.id = 1;
+        sample.timeMs = 100.0;
+        sample.action = wmove::kActSet;
+        sample.opcode = wmove::kOpkSample;
+        sample.flags = wmove::kEventPure;
+        sample.targetKind = wmove::kTargetWindow;
+        wmove::CompiledEvent ping;
+        ping.id = 2;
+        ping.timeMs = 200.0;
+        ping.action = 0x0100;
+        ping.opcode = wmove::kOpkOnce;
+        ping.flags = wmove::kEventPure;
+        ping.targetKind = wmove::kTargetObject;
+        wmove::CompiledEvent world;
+        world.id = 3;
+        world.timeMs = 300.0;
+        world.action = 0x0100;
+        world.opcode = wmove::kOpkOnce;
+        world.flags = static_cast<std::uint8_t>(wmove::kEventStateful | wmove::kEventExternal);
+        world.targetKind = wmove::kTargetObject;
+        c.events = { sample, ping, world };
+        wmove::CompiledHandler row;
+        row.action = 0x0100;
+        row.plugin = L"selftest-cursor";
+        row.verb = L"cursorping";
+        row.version = 100;
+        c.handlers = { row };
+        const bool bound = added && wmove::plugins::BindHandlers(c.handlers, reason);
+
+        wmove::EventCursor cursor;
+        cursor.Bind(&c);
+        wmove::CursorOutcome out;
+        gHandlerCalls = 0;
+        // A sample row is not a call: its data is already in the table, and the
+        // player reads it on its own.
+        const bool early = bound && cursor.Advance(150.0, out) && out.called == 0 &&
+                           gHandlerCalls == 0;
+        const bool mid = cursor.Advance(250.0, out) && out.called == 1 && gHandlerCalls == 1;
+        const bool late = cursor.Advance(350.0, out) && out.called == 2 && gHandlerCalls == 2 &&
+                          out.emitted.size() == 2 && out.emitted[0].value == 252.0;
+
+        // Backwards is a rebuild, not a rewind: the pure event is recomputed, the
+        // external one is suppressed because the world already saw it.
+        out = wmove::CursorOutcome{};
+        const bool rebuilt = cursor.Seek(250.0, out) && out.called == 1 && gHandlerCalls == 3 &&
+                             out.emitted.size() == 1;
+        out = wmove::CursorOutcome{};
+        const bool forward = cursor.Advance(350.0, out) && out.called == 1 && gHandlerCalls == 4;
+        // Rebuilding past the external event skips it: the world saw it once.
+        out = wmove::CursorOutcome{};
+        const bool externalSkipped = cursor.Seek(350.0, out) && out.called == 1 &&
+                                     gHandlerCalls == 5;
+
+        // An action with no binding cannot be carried out, and saying so beats
+        // drawing a frame that silently lost the event.
+        wmove::CompiledChart loose;
+        wmove::CompiledEvent stray;
+        stray.id = 1;
+        stray.timeMs = 10.0;
+        stray.action = 0x0177;
+        stray.opcode = wmove::kOpkOnce;
+        loose.events = { stray };
+        wmove::EventCursor looseCursor;
+        looseCursor.Bind(&loose);
+        wmove::CursorOutcome looseOut;
+        const bool unbound = !looseCursor.Advance(20.0, looseOut) && looseOut.code == L"RUN3002";
+
+        // A handler that refuses is a run error with the plugin's words in it.
+        wmove::CompiledChart failing;
+        wmove::CompiledEvent boom;
+        boom.id = 1;
+        boom.timeMs = 10.0;
+        boom.action = 0x0100;
+        boom.opcode = wmove::kOpkOnce;
+        failing.events = { boom };
+        wmove::CompiledHandler failRow;
+        failRow.action = 0x0100;
+        failRow.plugin = L"selftest-cursor-fail";
+        failRow.verb = L"cursorboom";
+        failRow.version = 100;
+        failing.handlers = { failRow };
+        const bool boundFail = wmove::plugins::BindHandlers(failing.handlers, reason);
+        wmove::EventCursor failCursor;
+        failCursor.Bind(&failing);
+        wmove::CursorOutcome failOut;
+        const bool refused = boundFail && !failCursor.Advance(20.0, failOut) &&
+                             failOut.code == L"RUN3003" &&
+                             failOut.text.find(L"refused on purpose") != std::wstring::npos;
+
+        // A table that is not in time order cannot be walked, so it is refused
+        // before the first frame rather than played out of order.
+        wmove::CompiledChart unsorted;
+        wmove::CompiledEvent lateRow;
+        lateRow.id = 1;
+        lateRow.timeMs = 300.0;
+        wmove::CompiledEvent earlyRow;
+        earlyRow.id = 2;
+        earlyRow.timeMs = 100.0;
+        unsorted.events = { lateRow, earlyRow };
+        wmove::EventCursor unsortedCursor;
+        unsortedCursor.Bind(&unsorted);
+        wmove::CursorOutcome unsortedOut;
+        const bool orderRefused = !unsortedCursor.Advance(400.0, unsortedOut) &&
+                                  unsortedOut.code == L"RUN3001";
+
+        if (!early || !mid || !late || !rebuilt || !forward || !externalSkipped || !unbound ||
+            !refused || !orderRefused) {
+            WriteStdout(L"  cursor reason: " + reason + L"\n");
+            printf("[FAIL] event cursor: walk %d %d %d, rebuild %d, forward %d, external %d, "
+                   "unbound %d, refused %d, order %d\n",
+                   early ? 1 : 0, mid ? 1 : 0, late ? 1 : 0, rebuilt ? 1 : 0, forward ? 1 : 0,
+                   externalSkipped ? 1 : 0, unbound ? 1 : 0, refused ? 1 : 0,
+                   orderRefused ? 1 : 0);
+            ++failures;
+        } else {
+            printf("[OK] event cursor: time, action and opcode each decide one thing; "
+                   "sample rows are not calls; a seek rebuilds without repeating the world\n");
         }
     }
     {
@@ -4187,7 +4351,8 @@ int RunSelfTest() {
 
         wmove::CompiledEvent e1;
         e1.id = 1;
-        e1.opcode = wmove::kOpSample;
+        e1.action = wmove::kActSet;
+        e1.opcode = wmove::kOpkSample;
         e1.flags = wmove::kEventPure;
         e1.targetKind = wmove::kTargetWindow;
         e1.timeMs = 0.0;
@@ -4195,7 +4360,8 @@ int RunSelfTest() {
         e1.payloadLen = 12;
         wmove::CompiledEvent e2;
         e2.id = 2;
-        e2.opcode = wmove::kOpTween;
+        e2.action = wmove::kActSet;
+        e2.opcode = wmove::kOpkTween;
         e2.flags = static_cast<std::uint8_t>(wmove::kEventStateful | wmove::kEventExternal);
         e2.targetKind = wmove::kTargetWindow;
         e2.timeMs = 250.0;
@@ -4203,14 +4369,15 @@ int RunSelfTest() {
         e2.payloadLen = 8;
         wmove::CompiledEvent e3;
         e3.id = 3;
-        e3.opcode = 0x0100;
+        e3.action = 0x0100;
+        e3.opcode = wmove::kOpkOnce;
         e3.flags = wmove::kEventPure;
         e3.targetKind = wmove::kTargetWindow;
         e3.timeMs = 900.0;
         c.events = { e1, e2, e3 };
         c.stringPool.push_back(L"x*2");
         wmove::CompiledHandler h;
-        h.opcode = 0x0100;
+        h.action = 0x0100;
         h.plugin = L"star-pack";
         h.verb = L"twinkle";
         h.version = 11;
@@ -4228,10 +4395,12 @@ int RunSelfTest() {
                 wmove::CompiledChart back;
                 if (wmove::LoadCompiled(path, back, why)) {
                     roundOk = back.events.size() == 3 && back.events[1].id == 2 &&
-                              back.events[1].opcode == wmove::kOpTween &&
+                              back.events[1].action == wmove::kActSet &&
+                              back.events[1].opcode == wmove::kOpkTween &&
                               (back.events[1].flags & wmove::kEventExternal) != 0 &&
                               std::fabs(back.events[2].timeMs - 900.0) < 0.001 &&
-                              back.events[2].opcode == 0x0100 &&
+                              back.events[2].action == 0x0100 &&
+                              back.events[2].opcode == wmove::kOpkOnce &&
                               back.payloadPool.size() == sizeof(blob) &&
                               back.stringPool.size() == 1 && back.stringPool[0] == L"x*2" &&
                               back.handlers.size() == 1 && back.handlers[0].verb == L"twinkle" &&
@@ -4266,13 +4435,13 @@ int RunSelfTest() {
             wmove::platform::RemoveFile(path);
         }
         if (!roundOk) {
-            printf("[FAIL] events: v15 save/load lost the instruction table\n");
+            printf("[FAIL] events: v16 save/load lost the instruction table\n");
             ++failures;
         } else if (!cutRefused) {
             printf("[FAIL] events: a truncated handler table was accepted\n");
             ++failures;
         } else {
-            printf("[OK] events: v15 carries ids, flags, pools and bindings; a cut table is BIN2010\n");
+            printf("[OK] events: v16 carries id, action, opcode, flags, pools and bindings; a cut table is BIN2010\n");
         }
     }
 
@@ -4298,7 +4467,8 @@ int RunSelfTest() {
                                std::fabs(c.events[1].timeMs - 500.0) < 0.001 &&
                                std::fabs(c.events[2].timeMs - 1500.0) < 0.001 &&
                                c.events[0].id == 1 && c.events[1].id == 2 && c.events[2].id == 3 &&
-                               c.events[0].opcode == wmove::kOpSample &&
+                               c.events[0].action == wmove::kActSet &&
+                    c.events[0].opcode == wmove::kOpkSample &&
                                c.events[0].flags == wmove::kEventPure &&
                                c.events[0].targetKind == wmove::kTargetWindow &&
                                c.events[0].payloadLen == 24 && c.payloadPool.size() == 72;

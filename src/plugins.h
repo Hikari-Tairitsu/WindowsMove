@@ -221,12 +221,12 @@ void ClearChunks();
 bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error);
 
 // One row of a compiled file's handler table after it has been resolved: the
-// opcode the events carry, the function that answers it, and who that is (for
-// messages when the handler fails at playback). The opcode came from the
+// action number the events carry, the function that answers it, and who that is
+// (for messages when the handler fails at playback). The action came from the
 // compiler, so the binding never compares numbers against the plugin -- only the
 // verb, which is the part a plugin actually declares.
 struct HandlerBinding {
-    std::uint16_t opcode = 0;
+    std::uint16_t action = 0;
     std::uint8_t  flags = 0;      // as the plugin declared it: pure / stateful / external
     WmHandlerFn   fn = nullptr;
     void*         user = nullptr;
@@ -236,7 +236,7 @@ struct HandlerBinding {
 
 // Resolves the handler table of a compiled file against the installed plugins.
 //
-// The file says "opcode 0x0102 is plugin.verb of plugin X at version V"; the
+// The file says "action 0x0102 is plugin.verb of plugin X at version V"; the
 // kernel is what turns that into a callable pointer, once, before playback, so a
 // frame never looks a name up -- and never depends on the order the plugins
 // happened to load, because the table carries the number the compiler gave.
@@ -249,9 +249,9 @@ struct HandlerBinding {
 // call this again after every Activate().
 bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error);
 
-// The binding for one plugin opcode, or nullptr when this file bound nothing to
-// it. Playback calls this once per event row that carries a plugin opcode.
-const HandlerBinding* HandlerAt(std::uint16_t opcode);
+// The binding for one plugin action, or nullptr when this file bound nothing to
+// it. Playback calls this once per event row that carries a plugin action.
+const HandlerBinding* HandlerAt(std::uint16_t action);
 
 // Drops every binding. Part of Deactivate(), exposed because a self-test wants to
 // bind without an activation in between.

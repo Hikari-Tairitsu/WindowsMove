@@ -44,17 +44,48 @@ bool TargetInTable(const CompiledChart& c, const CompiledEvent& ev) {
     return true;
 }
 
-// A plugin opcode the file uses has to have an entry in its own handler table;
+// A plugin action the file uses has to have an entry in its own handler table;
 // the table is what turns the number into a callable at load time. A number with
 // no entry is a file fault, not a plugin fault -- the file is what failed to
 // record who answers it.
-bool Bound(const std::vector<CompiledHandler>& handlers, uint16_t opcode) {
+bool Bound(const std::vector<CompiledHandler>& handlers, uint16_t action) {
     for (const CompiledHandler& h : handlers) {
-        if (h.opcode == opcode) {
+        if (h.action == action) {
             return true;
         }
     }
     return false;
+}
+
+// v15 kept "what" and "how" in one number. A v15 file is read through this, so
+// the rest of the program only ever sees the split form. 0x0001..0x0004 were
+// the four ways of carrying out a set; the rest were actions that only ever
+// landed at once.
+void SplitLegacyOpcode(uint16_t code, uint16_t& action, uint8_t& opcode) {
+    opcode = static_cast<uint8_t>(kOpkOnce);
+    switch (code) {
+    case 0x0001: action = static_cast<uint16_t>(kActSet); break;
+    case 0x0002: action = static_cast<uint16_t>(kActSet);
+                 opcode = static_cast<uint8_t>(kOpkTween); break;
+    case 0x0003: action = static_cast<uint16_t>(kActSet);
+                 opcode = static_cast<uint8_t>(kOpkSample); break;
+    case 0x0004: action = static_cast<uint16_t>(kActSet);
+                 opcode = static_cast<uint8_t>(kOpkEval); break;
+    case 0x0005: action = static_cast<uint16_t>(kActSpawn); break;
+    case 0x0006: action = static_cast<uint16_t>(kActRemove); break;
+    case 0x0007: action = static_cast<uint16_t>(kActShow); break;
+    case 0x0008: action = static_cast<uint16_t>(kActHide); break;
+    case 0x0009: action = static_cast<uint16_t>(kActStage); break;
+    case 0x000A: action = static_cast<uint16_t>(kActClock); break;
+    case 0x000B: action = static_cast<uint16_t>(kActCall); break;
+    case 0x000C: action = static_cast<uint16_t>(kActNop); break;
+    default:
+        // 0x0100 and up: a plugin's number already was the action.
+        action = (code >= static_cast<uint16_t>(kActPluginBase))
+                     ? code
+                     : static_cast<uint16_t>(kActNone);
+        break;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -389,7 +420,7 @@ void SimplifyTrack(std::vector<ShapeKey>& track, double tol) {
 }
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 15;
+constexpr uint32_t kVersion = 16;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -578,7 +609,8 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         int      operation = 0;      // =[operation:N], 0 = none
         size_t   blockKey = 0;       // where the whole operation sits
         int      rank = 0;           // derived kind order, off inside an operation
-        uint16_t opcode = 0;
+        uint16_t action = 0;
+        uint8_t  opcode = 0;
         uint8_t  flags = 0;
         uint8_t  targetKind = 0;
         uint32_t targetIndex = 0;
@@ -602,7 +634,8 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         d.order = drafts.size();
         d.line = line;
         d.operation = operation;
-        d.opcode = static_cast<uint16_t>(kOpSample);
+        d.action = static_cast<uint16_t>(kActSet);
+        d.opcode = static_cast<uint8_t>(kOpkSample);
         d.flags = static_cast<uint8_t>(kEventPure);
         d.targetKind = static_cast<uint8_t>(kTargetWindow);
         d.targetIndex = static_cast<uint32_t>(window);
@@ -641,8 +674,10 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
     //   1. the instant;
     //   2. the position of the operation block (its first statement's line), so a
     //      block sits where it was written rather than being pulled to the front;
-    //   3. what the event does -- create, set, reveal, animate, hide, destroy --
-    //      because "this window exists" has to precede "and now move it";
+    //   3. what the event does -- create, set, reveal, hide, destroy --
+    //      because "this window exists" has to precede "and now move it".
+    //      Note that this key looks at the action, never at the opcode: how an
+    //      event is carried out says nothing about what it depends on.
     //   4. the line, then emission order, which is how dependants end up behind
     //      what they depend on.
     //
@@ -650,14 +685,14 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
     // step, in this order" is the whole point of the parameter, so reordering
     // them by kind would defeat it. A cycle is therefore impossible -- the sort
     // is a total order on four scalars -- which is why BIN2011 is gone.
-    const auto kindRank = [](uint16_t opcode) -> int {
-        switch (opcode) {
-        case kOpSpawn:  return 0;
-        case kOpSet:    return 1;
-        case kOpShow:   return 2;
-        case kOpHide:   return 4;
-        case kOpRemove: return 5;
-        default:        return 3;   // sample, tween, eval, stage
+    const auto kindRank = [](uint16_t action) -> int {
+        switch (action) {
+        case kActSpawn:  return 0;
+        case kActSet:    return 1;
+        case kActShow:   return 2;
+        case kActHide:   return 4;
+        case kActRemove: return 5;
+        default:         return 3;   // stage, clock, call, nop, and any plugin verb
         }
     };
     for (Draft& d : drafts) {
@@ -670,7 +705,7 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
                 }
             }
         } else {
-            d.rank = kindRank(d.opcode);
+            d.rank = kindRank(d.action);
         }
     }
 
@@ -694,6 +729,7 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
     for (const Draft& d : drafts) {
         CompiledEvent ev;
         ev.id = nextId++;
+        ev.action = d.action;
         ev.opcode = d.opcode;
         ev.flags = d.flags;
         ev.targetKind = d.targetKind;
@@ -1086,7 +1122,7 @@ bool AssignHandlers(const std::vector<HandlerUse>& uses,
         if (known) {
             continue;
         }
-        const std::size_t room = 0xFFFF - static_cast<std::size_t>(kOpPluginBase) + 1;
+        const std::size_t room = 0xFFFF - static_cast<std::size_t>(kActPluginBase) + 1;
         if (table.size() >= room) {
             error = L"错误 WM6012: 这份谱面用到的插件事件超过 " + std::to_wstring(room) +
                     L" 种，编译给的号段放不下";
@@ -1094,7 +1130,7 @@ bool AssignHandlers(const std::vector<HandlerUse>& uses,
             return false;
         }
         CompiledHandler row;
-        row.opcode = static_cast<std::uint16_t>(kOpPluginBase + table.size());
+        row.action = static_cast<std::uint16_t>(kActPluginBase + table.size());
         row.plugin = use.plugin;
         row.verb = use.verb;
         row.version = use.version;
@@ -1304,11 +1340,16 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
     // width so a reader can walk them without parsing payloads; the pools after
     // them are addressed by offset and never walked, so their contents stay
     // opaque to anything that only schedules.
+    //
+    // v16 splits the old opcode into action (what) and opcode (how). The record
+    // grew by one byte, which is why the version moved: a v15 reader would take
+    // the low byte of an action for a verb.
     PutU32(out, static_cast<uint32_t>(chart.events.size()));
     for (const CompiledEvent& ev : chart.events) {
         PutU32(out, ev.id);
-        out.push_back(static_cast<uint8_t>(ev.opcode & 0xFF));
-        out.push_back(static_cast<uint8_t>((ev.opcode >> 8) & 0xFF));
+        out.push_back(static_cast<uint8_t>(ev.action & 0xFF));
+        out.push_back(static_cast<uint8_t>((ev.action >> 8) & 0xFF));
+        PutU8(out, ev.opcode);
         PutU8(out, ev.flags);
         PutU8(out, ev.targetKind);
         PutF64(out, ev.timeMs);
@@ -1330,17 +1371,17 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         // make the file ambiguous about who answers an event -- and an ambiguous
         // file is worse than no file, because the ambiguity would show up only
         // when that event happens to be reached.
-        if (h.opcode < kOpPluginBase) {
-            error = BinFail(L"BIN2013", path, L"handler 表里的码落在内核段：" + std::to_wstring(h.opcode), L"这是编译器的问题，不是谱面的问题");
+        if (h.action < kActPluginBase) {
+            error = BinFail(L"BIN2013", path, L"handler 表里的码落在内核段：" + std::to_wstring(h.action), L"这是编译器的问题，不是谱面的问题");
             return false;
         }
         for (size_t k = 0; k < i; ++k) {
-            if (chart.handlers[k].opcode == h.opcode) {
-                error = BinFail(L"BIN2013", path, L"两个 handler 用同一个码：" + std::to_wstring(h.opcode), L"这是编译器的问题，不是谱面的问题");
+            if (chart.handlers[k].action == h.action) {
+                error = BinFail(L"BIN2013", path, L"两个 handler 用同一个码：" + std::to_wstring(h.action), L"这是编译器的问题，不是谱面的问题");
                 return false;
             }
         }
-        PutU32(out, h.opcode);
+        PutU32(out, h.action);
         PutWString(out, h.plugin);
         PutWString(out, h.verb);
         PutI32(out, h.version);
@@ -1878,6 +1919,12 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     if (version >= 15) {
         // The instruction layer. Records are fixed width, so the walk needs no
         // payload parsing; the pools are addressed by offset and never walked.
+        //
+        // v15 kept one number for both halves of an instruction; v16 reads the
+        // action and the opcode separately. A v15 file is translated on the way
+        // in -- the old verbs that only ever meant "carry this out differently"
+        // become the set action with the matching opcode.
+        const bool split = version >= 16;
         uint32_t events = 0;
         if (!Reader(in, pos, events) || events > 1000000u) {
             error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（条数不正常）", L"文件被截断或改坏了，重新 --compile");
@@ -1893,18 +1940,33 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             uint32_t reserved = 0;
             uint8_t opLo = 0;
             uint8_t opHi = 0;
+            uint8_t how = 0;
             uint8_t flags = 0;
             uint8_t kind = 0;
-            if (!Reader(in, pos, id) || !ReaderU8(in, pos, opLo) ||
-                !ReaderU8(in, pos, opHi) || !ReaderU8(in, pos, flags) ||
-                !ReaderU8(in, pos, kind) || !ReaderF64(in, pos, ev.timeMs) ||
-                !Reader(in, pos, targetIndex) || !Reader(in, pos, payload) ||
-                !Reader(in, pos, payloadLen) || !Reader(in, pos, reserved)) {
+            const bool ok = split
+                ? (Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
+                   ReaderU8(in, pos, opHi) && ReaderU8(in, pos, how) &&
+                   ReaderU8(in, pos, flags) && ReaderU8(in, pos, kind) &&
+                   ReaderF64(in, pos, ev.timeMs) && Reader(in, pos, targetIndex) &&
+                   Reader(in, pos, payload) && Reader(in, pos, payloadLen) &&
+                   Reader(in, pos, reserved))
+                : (Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
+                   ReaderU8(in, pos, opHi) && ReaderU8(in, pos, flags) &&
+                   ReaderU8(in, pos, kind) && ReaderF64(in, pos, ev.timeMs) &&
+                   Reader(in, pos, targetIndex) && Reader(in, pos, payload) &&
+                   Reader(in, pos, payloadLen) && Reader(in, pos, reserved));
+            if (!ok) {
                 error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（记录被截断）", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             ev.id = id;
-            ev.opcode = static_cast<uint16_t>(opLo | (opHi << 8));
+            const uint16_t code = static_cast<uint16_t>(opLo | (opHi << 8));
+            if (split) {
+                ev.action = code;
+                ev.opcode = how;
+            } else {
+                SplitLegacyOpcode(code, ev.action, ev.opcode);
+            }
             ev.flags = flags;
             ev.targetKind = kind;
             ev.targetIndex = targetIndex;
@@ -1948,11 +2010,11 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 error = BinFail(L"BIN2010", path, L"编译文件的 handler 表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
-            if (code < kOpPluginBase || code > 0xFFFFu) {
+            if (code < kActPluginBase || code > 0xFFFFu) {
                 error = BinFail(L"BIN2010", path, L"handler 表的码不在插件段：" + std::to_wstring(code), L"文件被改坏了，重新 --compile");
                 return false;
             }
-            h.opcode = static_cast<uint16_t>(code);
+            h.action = static_cast<uint16_t>(code);
             c.handlers.push_back(std::move(h));
         }
         if (declaredEvents != c.events.size()) {
@@ -1983,9 +2045,9 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                                 L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
-            if (ev.opcode >= kOpPluginBase && !Bound(c.handlers, ev.opcode)) {
+            if (ev.action >= kActPluginBase && !Bound(c.handlers, ev.action)) {
                 error = BinFail(L"BIN2010", path, L"事件用了没登记的插件码 " +
-                                    std::to_wstring(ev.opcode),
+                                    std::to_wstring(ev.action),
                                 L"文件被改坏了，重新 --compile");
                 return false;
             }

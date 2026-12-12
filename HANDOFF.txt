@@ -11,7 +11,8 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v15（事件表）；插件 ABI 10（插件只声明动词与 flags，事件号由编译器预处理时按文件发，handler 通道已装订，播放器游标还没做）；
+当前状态：`.wmb` v16（事件表：`action` 说做什么、`opcode` 说怎么做）；插件 ABI 11（`WmEvent` 拆 `action` + `opcode`；
+事件号由编译器预处理时按文件发，handler 通道已装订，播放器游标 `EventCursor` 已跑起来）；
 谱面侧新增尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval`，这版只实现 `sample`，其余报 `WM6011`）；
 随构建产出的插件三个（`basic-shapes` 1.1、
 `path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1；
@@ -4970,3 +4971,76 @@ ABI 9 让插件自报事件号（`0x0100` 起共用命名空间）。用户否�
 5. `WmOut::emit_number` 写进对象"哪个属性"、属性名如何编码，未实现。
 6. 插件体检命令 `--plugin-check`（号表那一半已被"号归编译器"取代）仍无人认领。
 7. 错误模拟（故障注入自测）仍按"以后再说"搁置。
+
+========================================================
+2026-12-12 · 事件三元组与播放器游标：v16 / ABI 11
+========================================================
+
+【用户定的口径】
+「opcode 是什么」本轮被纠正过一次，记牢：opcode 管的是**事件的进行方式**（= 编译方式），
+不管「事件是什么」。事件表里一条记录要同时回答三件事：
+  何时（timeMs）、做什么（action + target + payload）、怎么做（opcode）。
+于是把旧 `KernelOpcode` 拆成两件：`KernelAction`（九个内容动作）+ `EventOpcode`（四种方式）。
+用户还要求「一起做」：三元组与播放器游标在同一轮落地。
+
+【代码】
+- `src/compiled.h`：`CompiledEvent` 改为
+  `{ id, action(u16), opcode(u8), flags, targetKind, timeMs, targetIndex, payload, payloadLen }`；
+  新增 `EventOpcode{kOpkNone=0,kOpkOnce,kOpkTween,kOpkSample,kOpkEval}`；
+  `KernelOpcode` 整体换成 `KernelAction`（`kActSet=1` … `kActNop=9`，插件段 `kActPluginBase=0x100`），
+  十二个号塌成九个；`CompiledHandler::opcode` 改名 `action`。
+- `src/compiled.cpp`：`kVersion` 15 → 16；新增 `SplitLegacyOpcode()` 做 v15 翻译
+  （`0x0001..0x0004` → `set` + once/tween/sample/eval，`0x0005..0x000C` → 其余动作 + once，
+  `>= 0x0100` 原样 + once）；Save 写新布局（33 字节记录），Load 按 `version >= 16` 双路读；
+  `BuildEventTable` 的 `addSpan` 写成 `action=set, opcode=sample`；`kindRank` 改成按 action 排序；
+  `AssignHandlers` 用 `kActPluginBase` 与 `row.action`。
+- `src/plugins.h/.cpp`：`HandlerBinding::opcode` → `action`，`HandlerAt(u16 action)`，`BindHandlers` 全改。
+- `include/wmove_plugin.h`：ABI 10 → 11，`WmEvent` 拆 `action` + `opcode`（结构体变宽），注释补第 11 段。
+- 新增 `src/cursor.h` / `src/cursor.cpp`（`EventCursor`）：`Bind/Reset/Advance/Seek/Index/Count/AtEnd/LastMs`，
+  私有 `Walk/Fire/FireById`。语义：`Advance` 发现 `position < last` 自动转 `Seek`；
+  `rebuild` 时 `external` 跳过、`pure && opcode != once` 跳过；插件 action 走 `plugins::HandlerAt(action)`；
+  `emit_number` 收进 `CursorOutcome::emitted`。`build.bat` 加了 `cursor.cpp`。
+- `src/player.*`：接入 `cursor_` / `cursorOutcome_` / `runError_` 与 `RuntimeError()`；
+  `Apply()` 先推游标，失败即 `Stop()` 并把原因留给界面；`Seek()` 先游标重放。
+- `src/diagnostics.cpp`：`RUN3001`–`RUN3005` 进 `kCodes`。
+- `src/platform/win32/ui_win32.cpp`：`FrameTick()` 自行停止时优先显示 `RuntimeError()`。
+- `src/selftest.cpp`：`FailHandler` + "event cursor" 用例（三条事件、`emitted` 值、`Seek` 重放计数、
+  `external` 跳过、`RUN3002` / `RUN3003` / `RUN3001` 各一条）。
+
+【踩坑】
+- 字面反引号事故：用 PowerShell 双引号串做 `.Replace()` 时反引号被当转义，把字面的
+  「反引号 r 反引号 n」写进了 `player.h` 与 `selftest.cpp`，报 C4067 / C2018（不允许使用字符 U+60）。
+  修法：用 `[char]96 + 'r' + [char]96 + 'n'` 拼出字面串再替换，或先全文 LF 化再用 here-string。
+- 修的时候顺手把连续两个换行替成一个，把 `player.h` 的空行全吃了（132 → 125 行）。
+  修法：`git checkout -- src/player.h` 还原，再用 Edit 分三块重加，最后统一 normalize 并确认 bareLF = 0。
+  教训：换行批量处理只做「统一」，不做「压缩」。
+- C4456：新用例的 `probe` 与旧变量重名，改名 `cursorProbe`。
+- 自测报 PLG5001：cursor 用例沿用了 `ping` 动词，与先前 handler 块**跨插件撞动词** → `PLG3013`，
+  插件没装上。改用 `cursorping` / `cursorboom`。
+- 断言算错两处：`emitted[0].value` 应为 `clock.nowMs(250) + id(2) = 252`（写成了 202）；
+  `Seek(0)` 期望 `called == 1` 是错的（0 ms 时 100 ms 的事件还没到）。改成 `Seek(250)` 测重放。
+- 教训：游标断言要按「事件时刻 vs 目标时刻」逐个对，别顺手复用一个数。
+
+【验证】
+- build60 `[OK]`；`--selftest` `[PASS] (0 failure(s))`，含 "event cursor" 用例。
+- 14 张谱面 `--check` 全 OK；`--diff` 与上一版逐项一致（0.0006 / 0.0002 为既有轮廓舍入，非回归）。
+
+【文档】
+- `docs/WMB-EVENTS.md`：全文按 v16 / ABI 11 改齐——标题、开头状态段、§1 版本表、§2 文件结构（33 字节）、
+  §3 事件记录（action/opcode 双字段）、§5 改写成「action 空间与 opcode」+ v15 翻译表、§7/§8 措辞、
+  §9 标题与 `WmEvent`、handler 表字段、§10 播放语义与游标、§11/§12 码表（含 `RUN3001`–`RUN3005`、
+  删 `PLG5008`）、§15 落地顺序。
+- `docs/PLUGINS.md`：ABI 11、3.5 补 `WmEvent` 双号说明与 opcode 非 once 的义务、§10 ABI 表加第 11 行。
+- `docs/ERRORS.md`：`RUN3001`–`RUN3005` 表行 + §8 逐条正文（新开一小节）+ 按症状反查五行；
+  `BIN1005` 改 v16；`PLG5007` 改 action 措辞；层表里 `RUN` 的发现者加上 `src/cursor.cpp`。
+- `CHANGELOG.md`：新条目（破坏性：ABI 10 的插件要重编）；顶表改 v16 / ABI 11。
+
+【留下的口子（下一步）】
+1. `emit_number` 的落地：游标已经收下 `(target, property, value)`，但「属性名 → 对象属性」的映射没有，
+   所以 handler 的输出目前不上屏（`CursorOutcome::emitted` 没有消费者）。
+2. `targetKind` 并入 action 元信息（用户认可的方向）还没做，`CompiledEvent` 仍有 `targetKind` 字段。
+3. 插件事件的谱面语法仍未拍板（"动词即事件"还是显式内核动词）；`AssignHandlers` 只有自测在调用。
+4. `tween` / `eval` 的编译仍未实现（语句层报 `WM6011`）。
+5. v15 兼容读路径（`SplitLegacyOpcode` + Load 的 split 分支）没有自动化测试，仓库里也没有 v15 存档可手测。
+6. 随机 / 增量动画在事件表口径下的语义（`seedMode` / `seedValue` / `splitmix64`）待讨论。
+7. `--plugin-check` 仍无人认领；错误模拟（故障注入自测）仍按"以后再说"搁置。

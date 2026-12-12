@@ -1,10 +1,12 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "chart.h"
 #include "compiled.h"
+#include "cursor.h"
 #include "framesource.h"
 #include "platform/stage.h"
 #include "platform/types.h"
@@ -71,6 +73,10 @@ public:
 
     bool Looping() const { return loop_; }
 
+    // The first thing that went wrong at playback and stopped it, already
+    // formatted as a RUN30xx line. Empty while the run is clean.
+    const std::wstring& RuntimeError() const { return runError_; }
+
     size_t BoundCount() const { return wins_.size(); }
 
 private:
@@ -118,6 +124,9 @@ private:
     // copy of so a .wmb does not depend on whoever loaded it.
     std::unique_ptr<FrameSource> source_;
     CompiledChart         compiledStore_;
+    EventCursor           cursor_;
+    CursorOutcome         cursorOutcome_;
+    std::wstring          runError_;
     std::vector<WindowState> wins_;
     double                startSeconds_ = 0.0;
     double                speed_ = 1.0;

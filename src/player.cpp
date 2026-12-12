@@ -291,8 +291,11 @@ bool WindowPlayer::Start(const Chart* chart, const std::vector<WindowTarget>& ta
 
     // Program mode: the text was parsed once by the caller and every frame now
     // evaluates curves, easing and object parameters. Nothing is baked, so a
-    // plugin or an animateParameter track is live.
+    // plugin or an animateParameter track is live. There is no event table in
+    // this mode -- the score is evaluated directly -- so the cursor binds to
+    // nothing.
     source_ = std::make_unique<ChartSource>(chart);
+    cursor_.Bind(nullptr);
     paused_ = false;
     pausedMs_ = 0.0;
     duration_ = std::max(chart->durationMs, 0.001);
@@ -315,6 +318,9 @@ bool WindowPlayer::Start(const CompiledChart& chart, const std::vector<WindowTar
     // Table mode: lookup plus interpolation, no parsing and no curve evaluation.
     compiledStore_ = chart;
     source_ = std::make_unique<TableSource>(&compiledStore_);
+    // Table mode is where the event table lives: the cursor walks it, and the
+    // sample rows it steps over are read through source_.
+    cursor_.Bind(&compiledStore_);
     paused_ = false;
     pausedMs_ = 0.0;
     duration_ = std::max(compiledStore_.durationMs, 0.001);
@@ -531,6 +537,9 @@ bool WindowPlayer::Begin(const std::vector<WindowTarget>& targets, double speedS
 
 void WindowPlayer::Stop() {
     source_.reset();
+    cursor_.Bind(nullptr);
+    cursorOutcome_ = CursorOutcome{};
+    runError_.clear();
     wins_.clear();
     duration_ = 0.0;
     loop_ = false;
@@ -552,6 +561,14 @@ void WindowPlayer::Seek(double ms) {
         return;
     }
     const double target = std::clamp(ms, 0.0, duration_);
+    // A seek is a rebuild, not a fast-forward: the cursor replays what has to be
+    // replayed and suppresses what must not happen twice.
+    if (!cursor_.Seek(target, cursorOutcome_)) {
+        const std::wstring why = cursorOutcome_.text;
+        Stop();
+        runError_ = why;
+        return;
+    }
     pausedMs_ = target;
     if (!paused_) {
         startSeconds_ = platform::NowSeconds() - (target + AudioOffsetMs()) / speed_ / 1000.0;
@@ -639,6 +656,14 @@ void WindowPlayer::Tick() {
 }
 
 void WindowPlayer::Apply(double positionMs) {
+    // The event table decides who wakes up at this instant before anything is
+    // drawn: a handler may write a value this very frame is supposed to show.
+    if (!cursor_.Advance(positionMs, cursorOutcome_)) {
+        const std::wstring why = cursorOutcome_.text;
+        Stop();
+        runError_ = why;
+        return;
+    }
     ApplyZOrder(false);
     // Refresh the object lists first: moving/resizing a window repaints its
     // screen-space objects synchronously, and that paint should use the

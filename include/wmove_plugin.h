@@ -108,8 +108,13 @@ extern "C" {
  * 10 -- `WmEventDecl` loses `opcode`. Numbers are the compiler's to hand out
  *      while it preprocesses a chart, and the file's to remember; a plugin that
  *      picked its own numbers was a dead end (two plugins could pick one number,
- *      and installing a plugin changed what an unrelated one could claim). */
-#define WMOVE_PLUGIN_ABI 10
+ *      and installing a plugin changed what an unrelated one could claim).
+ * 11 -- `WmEvent` splits the old `opcode` in two: `action` (which of this
+ *      plugin's verbs reached it) and `opcode` (how the event is carried out --
+ *      once, tween, sample, eval). The kernel already keeps them apart in the
+ *      file; a handler now sees the same two facts instead of one number that
+ *      meant the first and was named after the second. */
+#define WMOVE_PLUGIN_ABI 11
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -306,11 +311,17 @@ typedef double (*WmCurveFn)(void* user, double u);
  * every random draw (`R(seed, id, n)`), so two events of the same kind at the
  * same moment still roll different numbers.
  *
- * `opcode` is the number the file's handler table bound to this plugin. The
- * compiler handed it out while preprocessing the chart, so it is stable for the
- * life of that file and means nothing outside it -- the same verb in another chart
- * may carry a different number. It is how the kernel picked this handler, nothing
- * more.
+ * `action` is the number the file's handler table bound to this plugin, i.e.
+ * which of the verbs you declared reached you. The compiler handed it out while
+ * preprocessing the chart, so it is stable for the life of that file and means
+ * nothing outside it -- the same verb in another chart may carry a different
+ * number. It is how the kernel picked this handler, nothing more.
+ *
+ * `opcode` is a different question and deliberately a separate field: how the
+ * event is carried out. 1 = once (land at this moment), 2 = tween (interpolate
+ * from what the payload says now to what it says next), 3 = sample (the rows are
+ * baked; read them), 4 = eval (recompute at every t). The chart chooses this with
+ * <compile=...>, and the choice can differ between two events of the same verb.
  *
  * `targetKind` / `targetIndex` say what the event is addressed to (a window, an
  * object, a shape, a stage, a clock...); `targetIndex` is a row in that table,
@@ -326,7 +337,8 @@ typedef double (*WmCurveFn)(void* user, double u);
  * kernel does not pre-parse it. */
 typedef struct WmEvent {
     unsigned int   id;
-    unsigned short opcode;
+    unsigned short action;       /* which of your verbs: the file's number for it */
+    unsigned char  opcode;       /* how: 1 once / 2 tween / 3 sample / 4 eval */
     unsigned char  flags;        /* 1 = pure, 2 = stateful, 4 = external */
     unsigned char  targetKind;
     unsigned int   targetIndex;

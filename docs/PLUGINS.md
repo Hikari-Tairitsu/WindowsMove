@@ -66,7 +66,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 10
+#define WMOVE_PLUGIN_ABI 11
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -392,6 +392,26 @@ const WmEntry kEntries[] = {
 
 **为什么号归编译器**：号要是插件自报，号就成了跨插件共享的命名空间——装了什么会反过来影响一份无关谱面能不能编，两个插件撞号还得等人撞上才发现。交给编译器之后号只是"这份文件内部的索引"，冲突不存在，插件的可安装性只取决于动词名字，而那是作者本来就该管的事。
 
+**`WmEvent` 里有两个号，别混**（ABI 11 起）：
+
+```c
+typedef struct WmEvent {
+    unsigned int   id;
+    unsigned short action;      // 哪个动词：0x0100 以上，就是你声明的那个
+    unsigned char  opcode;      // 怎么走完：1 once / 2 tween / 3 sample / 4 eval
+    unsigned char  flags;
+    unsigned char  targetKind;
+    unsigned int   targetIndex;
+    double         timeMs;
+    const void*    payload;
+    unsigned int   payloadLen;
+} WmEvent;
+```
+
+`action` 回答"这是你哪个动词"，`opcode` 回答"这一刻是落地一次、跨一段时间缓动、读采样行、还是现算"。
+ABI 10 之前两者挤在一个 `opcode` 字段里，于是"插件事件能不能缓动"这种问题在字段层面根本问不出来。
+现在 `opcode != 1` 时你要准备好在 `[timeMs, timeMs + 时长]` 上被多次调用，时长取自 payload（自己去读）。
+
 **它是能力和代价一起长的一级台阶**：前四类插件编完就可以从机器上删掉，`handler` 不行——`.wmb` 声明了它、事件表指向它，缺了就不播。
 
 ---
@@ -593,6 +613,7 @@ easings      = easings.dll
 | 8 | `WM_ENTRY_HANDLER` 开通：`WmEntry` 加 `handler` / `verbs` / `verbCount`，新增 `WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn` | 插件第一次能在**播放期**被调用；`.wmb` 的 handler 表真正可装订（`PLG5006` / `PLG5007`），旧 DLL 因结构体变长而必须重编 |
 | 9 | `verbs` 换成 `events` / `eventCount`（`WmEventDecl`，带 flags），号一度写进声明 | 同一上午回退：号给插件等于把号变成全局命名空间，装什么会影响一份无关谱面 | 
 | 10 | `WmEventDecl` 去掉 `opcode`，只剩 `flags` + `verb` | 号回到编译器：预处理时按首次出现顺序发 `0x0100` 起，写进该文件的 handler 表，播放层照表找；插件的可安装性只取决于动词名。按 9 编的插件要重编 |
+| 11 | `WmEvent` 的 `opcode` 拆成 `action` + `opcode`（新增一个 `unsigned char`，结构体变宽） | "事件是什么"与"事件怎么走完"从此分开：`action` 是你的动词号，`opcode` 说 once / tween / sample / eval。`.wmb` 同步升到 v16，旧 v15 文件读进来时自动翻译。按 10 编的插件要重编 |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 
