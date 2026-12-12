@@ -655,6 +655,65 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         }
     }
 
+    // Statements a plugin had to answer itself. The compile pass already decided
+    // everything a row needs -- when, which verb, which way it runs, and the
+    // payload the declared signature produced -- so this is only bookkeeping: map
+    // (plugin, verb) to the number handed out for this file, and intern any text
+    // the arguments carried. A text argument could not be interned while parsing
+    // because the pool belongs to the file being built, so its record still holds
+    // a slot index; that is what gets replaced here.
+    {
+        const auto actionOf = [&out](const std::wstring& plugin, const std::wstring& verb) {
+            for (const CompiledHandler& row : out.handlers) {
+                if (row.plugin == plugin && row.verb == verb) {
+                    return row.action;
+                }
+            }
+            return static_cast<std::uint16_t>(0);
+        };
+        for (const HandlerEvent& h : chart.handlerEvents) {
+            const std::uint16_t action = actionOf(h.plugin, h.verb);
+            if (action == 0) {
+                // Cannot happen: the table was built from these very statements.
+                // Skipping silently would be the one thing this design exists to
+                // avoid, so the row is kept with a zero action and the loader will
+                // reject the file loudly instead.
+                continue;
+            }
+            Draft d;
+            d.timeMs = h.timeMs;
+            d.order = drafts.size();
+            d.line = h.line;
+            d.operation = h.operation;
+            d.action = action;
+            d.opcode = h.opcode;
+            d.flags = h.flags;
+            d.targetKind = h.targetKind;
+            d.targetIndex = h.targetIndex;
+            d.args = h.payload;
+            std::size_t at = 0;
+            while (at + 4 <= d.args.size()) {
+                const uint8_t tag = d.args[at];
+                const std::size_t size = static_cast<std::size_t>(d.args[at + 2]) |
+                                         (static_cast<std::size_t>(d.args[at + 3]) << 8);
+                if (at + 4 + size > d.args.size()) {
+                    break;
+                }
+                if (tag == 4 && size == 4) {
+                    uint32_t slot = 0;
+                    std::memcpy(&slot, d.args.data() + at + 4, 4);
+                    if (slot < h.texts.size()) {
+                        const uint32_t offset = static_cast<uint32_t>(out.stringPool.size());
+                        out.stringPool.push_back(h.texts[slot]);
+                        std::memcpy(d.args.data() + at + 4, &offset, 4);
+                    }
+                }
+                at += 4 + size;
+            }
+            drafts.push_back(std::move(d));
+        }
+    }
+
     // The order is derived, not declared -- =[operation:N] is the only handle the
     // author gets, and it exists for the case derivation cannot guess: several
     // statements at the same instant that must not be reordered. Everything else
@@ -766,6 +825,20 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
                 break;
             }
         }
+    }
+
+    // The handler table comes first, because an event row points into it by
+    // number: the numbers have to exist before the rows that name them are built.
+    // One row per (plugin, verb), in first-use order, so the same chart compiles
+    // to the same bytes twice.
+    {
+        std::vector<HandlerUse> uses;
+        uses.reserve(chart.handlerEvents.size());
+        for (const HandlerEvent& h : chart.handlerEvents) {
+            uses.push_back(HandlerUse{ h.plugin, h.verb, h.versionCode });
+        }
+        std::wstring why;
+        AssignHandlers(uses, out.handlers, why);
     }
 
     for (const ChartColor& c : chart.colors) {

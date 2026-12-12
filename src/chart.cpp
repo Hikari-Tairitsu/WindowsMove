@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <iostream>
 #include <cwctype>
@@ -1591,6 +1592,10 @@ struct Call {
     // <compile=…>, written on this statement or inherited from its block. Auto
     // means "the compiler picks the highest-priority way it implements".
     CompileMode  compile = CompileMode::Auto;
+    // The block this statement sits in, 0 = top level. Only a handler event asks
+    // -- its moment is the start of its scope, and that is resolved after every
+    // other statement has been timed.
+    int          block = 0;
 };
 
 struct Tangent {
@@ -4341,8 +4346,17 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         bool             hasCompile = false;
         bool             hasGroup = false;
         int              group = 0;
+        // Which scope this block is, for the one question only a scope can answer:
+        // when a handler event written inside it happens. Serial 1 upward, because
+        // 0 stands for "the top level" in Call::block.
+        int              serial = 0;
     };
     std::vector<OpenBlock> blocks;
+    // The line range of each block, indexed by serial - 1. A handler event's
+    // moment is the earliest moment among the blocks it sits in, and that is
+    // resolved after every other statement has been timed.
+    std::vector<std::pair<size_t, size_t>> blockLines;
+    int              nextBlockSerial = 1;
     std::vector<TransformSegment> pairs;   // transform(…) { … } { … } blocks
     int              pairIndex = -1;       // header parsed, waiting for its two braces
     int              pairBlocks = 0;
@@ -4442,6 +4456,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             nb.hasCompile = blockHasCompile;
             nb.hasGroup = item.hasGroup;
             nb.group = item.group;
+            nb.serial = nextBlockSerial++;
+            blockLines.emplace_back(item.line, item.line);
             if (pairIndex >= 0 && blocks.empty()) {
                 nb.transform = pairIndex;
                 nb.transformSlot = pairBlocks;
@@ -4494,8 +4510,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 calls[k].toCoord = closed.fromCoord;
             }
 
+            blockLines[static_cast<size_t>(closed.serial - 1)].second = item.line;
             blocks.pop_back();
             OpenBlock second{};
+            second.serial = nextBlockSerial++;
+            blockLines.emplace_back(item.line, item.line);
             second.clock = closed.clock;
             second.windows = closed.windows;
             second.firstCall = calls.size();
@@ -4523,6 +4542,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (blocks.back().transform >= 0 && pairBlocks >= 2) {
                 pairIndex = -1;   // the right block is closed too: the pair is done
             }
+            blockLines[static_cast<size_t>(blocks.back().serial - 1)].second = item.line;
             if (item.tag.number != 0) {
                 // Tag the whole block: every statement inside joins that group
                 // unless it was tagged on its own line. The operation is *not*
@@ -4748,6 +4768,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                  rawName, args, {}, callReference, callHasTransform, callWroteTransform, callFrom,
                  callTo };
         nc.compile = callCompile;
+        nc.block = blocks.empty() ? 0 : blocks.back().serial;
         if (!blocks.empty() && blocks.back().transform >= 0) {
             nc.transform = blocks.back().transform;
             nc.transformSlot = blocks.back().transformSlot;
@@ -5037,6 +5058,341 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         calls.swap(expanded);
     }
 
+    // A verb nobody can reduce: a handler's. Everything else in the language is
+    // finished by somebody downstream -- a statement expands into kernel
+    // statements, a track becomes rows, a curve becomes samples -- but a handler
+    // verb has no such layer. So the compiler builds the whole row here: which
+    // plugin answers, what the arguments mean (the declaration says; the plugin
+    // does not parse text), and how the event is carried out. Anything left
+    // undone at this point would only surface as a call nobody can make at
+    // playback, which is exactly the failure mode the declaration exists to
+    // remove.
+    //
+    // The statement leaves `calls` after this pass: downstream there is nothing
+    // that could dispatch it, so leaving it would turn a working event into
+    // "不认识的函数".
+    {
+        const auto sameName = [](const std::wstring& a, const std::wstring& b) {
+            if (a.size() != b.size()) {
+                return false;
+            }
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const wchar_t x = (a[i] >= L'A' && a[i] <= L'Z') ? a[i] + 32 : a[i];
+                const wchar_t y = (b[i] >= L'A' && b[i] <= L'Z') ? b[i] + 32 : b[i];
+                if (x != y) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        const auto opcodeNames = [](std::uint16_t bits) {
+            std::wstring out;
+            const struct { int bit; const wchar_t* name; } names[] = {
+                { 1, L"once" }, { 2, L"tween" }, { 3, L"sample" }, { 4, L"eval" } };
+            for (const auto& one : names) {
+                if ((bits & (1u << one.bit)) == 0) {
+                    continue;
+                }
+                if (!out.empty()) {
+                    out += L" / ";
+                }
+                out += one.name;
+            }
+            return out.empty() ? std::wstring(L"无") : out;
+        };
+        const auto putRecord = [](std::vector<std::uint8_t>& out, std::uint8_t tag,
+                                  const std::uint8_t* bytes, std::size_t size) {
+            out.push_back(tag);
+            out.push_back(0);
+            out.push_back(static_cast<std::uint8_t>(size & 0xFFu));
+            out.push_back(static_cast<std::uint8_t>((size >> 8) & 0xFFu));
+            out.insert(out.end(), bytes, bytes + size);
+        };
+        const auto putF64 = [&](std::vector<std::uint8_t>& out, double value) {
+            std::uint8_t raw[8];
+            std::memcpy(raw, &value, sizeof(raw));
+            putRecord(out, 1, raw, sizeof(raw));
+        };
+        const auto putI32 = [&](std::vector<std::uint8_t>& out, std::int32_t value) {
+            std::uint8_t raw[4];
+            std::memcpy(raw, &value, sizeof(raw));
+            putRecord(out, 2, raw, sizeof(raw));
+        };
+
+        std::vector<Call> kept;
+        kept.reserve(calls.size());
+        for (Call& call : calls) {
+            const std::wstring verb = Lower(call.name);
+            plugins::EventSource source;
+            std::wstring why;
+            if (!plugins::FindEvent(verb, source, why)) {
+                if (!why.empty()) {
+                    error = AtCode(L"WM1013", call.line, why);
+                    return false;
+                }
+                kept.push_back(std::move(call));
+                continue;
+            }
+            const plugins::EventDecl& decl = *source.decl;
+
+            // How it is carried out. Two sides have to agree, and neither may
+            // quietly stand in for the other: the plugin says what its handler
+            // implements, the kernel says what the player can drive, and a chart
+            // asks for something in the intersection or is told why not.
+            const std::uint16_t supported =
+                static_cast<std::uint16_t>(decl.opcodes & plugins::HandlerOpcodeSupport());
+            std::uint8_t opcode = 1;
+            if (call.compile != CompileMode::Auto) {
+                const std::uint8_t wanted = (call.compile == CompileMode::Sample) ? 3
+                                           : (call.compile == CompileMode::Tween) ? 2
+                                                                                  : 4;
+                const wchar_t* asked = wanted == 3 ? L"sample" : (wanted == 2 ? L"tween" : L"eval");
+                if ((decl.opcodes & (1u << wanted)) == 0) {
+                    error = AtCode(L"WM6011", call.line,
+                                   L"“" + call.name + L"” 要求用 " + asked + L" 编译，但插件 “" +
+                                       source.plugin + L"” 没有实现这种走法（它只声明了 " +
+                                       opcodeNames(decl.opcodes) + L"）");
+                    return false;
+                }
+                if ((supported & (1u << wanted)) == 0) {
+                    error = AtCode(L"WM6011", call.line,
+                                   L"“" + call.name + L"” 要求用 " + asked + L" 编译，插件能，但这一版" +
+                                       L"播放器还驱动不了 " + asked + L"（现在只有 once）");
+                    return false;
+                }
+                opcode = wanted;
+            } else {
+                if (supported == 0) {
+                    error = AtCode(L"WM6011", call.line,
+                                   L"“" + call.name + L"” 是插件 “" + source.plugin +
+                                       L"” 的事件，但它的 handler 声明的走法（" +
+                                       opcodeNames(decl.opcodes) + L"）这一版播放器一种也驱动不了");
+                    return false;
+                }
+                opcode = (supported & (1u << 3)) != 0   ? 3
+                         : (supported & (1u << 2)) != 0 ? 2
+                         : (supported & (1u << 4)) != 0 ? 4
+                                                        : 1;
+            }
+
+            // The arguments, read against the declaration. Positional ones are
+            // matched in declaration order among the unnamed slots; named ones by
+            // name. A chart that writes the wrong shape is a chart error with a
+            // line number -- the plugin never has to defend itself.
+            const std::size_t count = decl.params.size();
+            std::vector<std::vector<std::uint8_t>> encoded(count);
+            std::vector<bool> wrote(count, false);
+            std::vector<std::wstring> texts;
+            std::size_t positional = 0;
+
+            for (const std::wstring& piece : SplitArgs(call.args)) {
+                if (piece.empty()) {
+                    continue;
+                }
+                std::wstring key;
+                std::wstring value;
+                int index = -1;
+                if (SplitNamed(piece, key, value)) {
+                    for (std::size_t k = 0; k < count; ++k) {
+                        if (!decl.params[k].name.empty() &&
+                            sameName(decl.params[k].name, key)) {
+                            index = static_cast<int>(k);
+                            break;
+                        }
+                    }
+                    if (index < 0) {
+                        error = AtCode(L"WM1005", call.line,
+                                       L"“" + call.name + L"” 没有 “" + key +
+                                           L"” 这个参数；插件 “" + source.plugin +
+                                           L"” 声明的是 " + (count == 0 ? std::wstring(L"无参数") :
+                                           [&] {
+                                               std::wstring list;
+                                               for (const auto& one : decl.params) {
+                                                   if (!list.empty()) list += L", ";
+                                                   list += one.name.empty() ? L"<位置参数>"
+                                                                            : one.name;
+                                               }
+                                               return list;
+                                           }()));
+                        return false;
+                    }
+                } else {
+                    while (positional < count && !decl.params[positional].name.empty()) {
+                        ++positional;
+                    }
+                    if (positional >= count) {
+                        error = AtCode(L"WM1006", call.line,
+                                       L"“" + call.name + L"” 参数多了：插件 “" + source.plugin +
+                                           L"” 只声明了 " + std::to_wstring(count) + L" 个");
+                        return false;
+                    }
+                    index = static_cast<int>(positional);
+                    value = piece;
+                    ++positional;
+                }
+                if (wrote[static_cast<std::size_t>(index)]) {
+                    error = AtCode(L"WM1006", call.line,
+                                   L"“" + call.name + L"” 的参数 " + decl.params[static_cast<std::size_t>(index)].name +
+                                       L" 写了两次");
+                    return false;
+                }
+
+                std::vector<std::uint8_t>& out = encoded[static_cast<std::size_t>(index)];
+                switch (decl.params[static_cast<std::size_t>(index)].type) {
+                case WM_PARAM_NUMBER: {
+                    double n = 0.0;
+                    if (!ParseNumber(value, n)) {
+                        error = AtCode(L"WM3002", call.line,
+                                       L"“" + call.name + L"” 的这个参数不是数字：“" + value + L"”");
+                        return false;
+                    }
+                    putF64(out, n);
+                    break;
+                }
+                case WM_PARAM_INT: {
+                    int n = 0;
+                    if (!ParseInteger(value, n)) {
+                        error = AtCode(L"WM3004", call.line,
+                                       L"“" + call.name + L"” 的这个参数要是整数：“" + value + L"”");
+                        return false;
+                    }
+                    putI32(out, static_cast<std::int32_t>(n));
+                    break;
+                }
+                case WM_PARAM_TEXT: {
+                    const std::wstring literal = UnquoteText(value);
+                    if (literal.size() >= 0xFFFFu) {
+                        error = AtCode(L"WM1006", call.line, L"“" + call.name + L"” 的文本太长");
+                        return false;
+                    }
+                    std::uint8_t raw[4];
+                    const std::uint32_t slot = static_cast<std::uint32_t>(texts.size());
+                    std::memcpy(raw, &slot, sizeof(raw));
+                    putRecord(out, 4, raw, sizeof(raw));
+                    texts.push_back(literal);
+                    break;
+                }
+                case WM_PARAM_TIME: {
+                    NumberLiteral lit;
+                    double n = 0.0;
+                    const wchar_t* timeWhy = nullptr;
+                    if (!ParseLiteral(value, lit) ||
+                        !LiteralToChartTime(lit, timeScale, chart.bpm, n, timeWhy)) {
+                        error = AtCode(L"WM3002", call.line,
+                                       L"“" + call.name + L"” 的这个参数不是时间：“" + value +
+                                           L"”（可用 ms / s / m / bt）");
+                        return false;
+                    }
+                    putF64(out, n * timeScale);
+                    break;
+                }
+                case WM_PARAM_COORD: {
+                    NumberLiteral lit;
+                    double n = 0.0;
+                    const wchar_t* coordWhy = nullptr;
+                    if (!ParseLiteral(value, lit) ||
+                        !LiteralToChartCoord(lit, true, chartPercent, vw, vh, n,
+                                             coordWhy)) {
+                        error = AtCode(L"WM3002", call.line,
+                                       L"“" + call.name + L"” 的这个参数不是坐标：“" + value +
+                                           L"”（可用 px / pt）");
+                        return false;
+                    }
+                    putF64(out, n);
+                    break;
+                }
+                case WM_PARAM_FLAG: {
+                    const std::wstring flag = Lower(UnquoteText(value));
+                    int n = 0;
+                    if (flag == L"on" || flag == L"true" || flag == L"yes" || flag == L"1") {
+                        n = 1;
+                    } else if (flag == L"off" || flag == L"false" || flag == L"no" ||
+                               flag == L"0") {
+                        n = 0;
+                    } else {
+                        error = AtCode(L"WM1006", call.line,
+                                       L"“" + call.name + L"” 的这个参数要是 on / off：“" +
+                                           value + L"”");
+                        return false;
+                    }
+                    putI32(out, static_cast<std::int32_t>(n));
+                    break;
+                }
+                case WM_PARAM_POINT: {
+                    std::wstring body = value;
+                    Trim(body);
+                    if (body.size() >= 2 && body.front() == L'(' && body.back() == L')') {
+                        body = body.substr(1, body.size() - 2);
+                    }
+                    const std::vector<std::wstring> pair = SplitArgs(body);
+                    double x = 0.0;
+                    double y = 0.0;
+                    if (pair.size() != 2 || !ParseNumber(pair[0], x) ||
+                        !ParseNumber(pair[1], y)) {
+                        error = AtCode(L"WM1006", call.line,
+                                       L"“" + call.name + L"” 的这个参数要写成 (x, y)：“" +
+                                           value + L"”");
+                        return false;
+                    }
+                    std::uint8_t raw[16];
+                    std::memcpy(raw, &x, 8);
+                    std::memcpy(raw + 8, &y, 8);
+                    putRecord(out, 5, raw, sizeof(raw));
+                    break;
+                }
+                default: {
+                    error = AtCode(L"WM1013", call.line,
+                                   L"“" + call.name + L"” 的参数类型 " +
+                                       std::to_wstring(decl.params[static_cast<std::size_t>(index)].type) +
+                                       L" 这一版读不了");
+                    return false;
+                }
+                }
+                wrote[static_cast<std::size_t>(index)] = true;
+            }
+
+            for (std::size_t k = 0; k < count; ++k) {
+                if (!wrote[k] && decl.params[k].required) {
+                    error = AtCode(L"WM1006", call.line,
+                                   L"“" + call.name + L"” 少了必填参数 " +
+                                       (decl.params[k].name.empty()
+                                            ? std::wstring(L"<位置参数>")
+                                            : decl.params[k].name));
+                    return false;
+                }
+            }
+
+            HandlerEvent made;
+            made.line = call.line;
+            made.operation = call.tag.operation;
+            made.block = call.block;
+            made.plugin = source.plugin;
+            made.verb = decl.verb;
+            made.versionCode = plugins::PackPluginVersion(source.version);
+            made.opcode = opcode;
+            made.flags = decl.flags;
+            // What it is addressed to. A statement scoped to windows speaks for
+            // the first of them; an unscoped one is addressed to nothing, which a
+            // handler is expected to refuse rather than guess at.
+            made.targetKind = call.windows.empty() ? 0 : 1;
+            made.targetIndex = call.windows.empty() ? 0u
+                                                    : static_cast<std::uint32_t>(call.windows.front());
+            for (const std::vector<std::uint8_t>& one : encoded) {
+                made.payload.insert(made.payload.end(), one.begin(), one.end());
+            }
+            made.texts = std::move(texts);
+            chart.handlerEvents.push_back(std::move(made));
+            // The number space is 0x0100..0xFFFE, and the kinds of event a file
+            // can name is bounded by it. Checked here so the compile pass can hand
+            // out numbers without a failure path nobody would ever see.
+            if (chart.handlerEvents.size() > 60000) {
+                error = AtCode(L"WM6012", call.line,
+                               L"这份谱面引用了太多插件事件（上限 60000 种）");
+                return false;
+            }
+        }
+        calls.swap(kept);
+    }
     // <compile=…>: the author may name the way a statement reaches the .wmb.
     // That choice is about the event table, and the table only knows one way to
     // carry an animation today -- the sample rows. Honouring `tween` or `eval`
@@ -7514,7 +7870,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
     }
 
-    if (chart.Empty() && pairs.empty()) {
+    if (chart.Empty() && pairs.empty() && chart.handlerEvents.empty()) {
         error = AtFile(L"WM1002", L"谱面里没有任何 movePosition / controlSize / animateParameter / createObject");
         return false;
     }
@@ -7860,6 +8216,48 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (cur.startMs < prev.endMs) {
                 error = AtCode(L"WM7006", cur.line, L"animateParameter 对一个对象的同一参数时段重叠了");
                 return false;
+            }
+        }
+    }
+
+    // "When" for an event, resolved now that every other statement is timed: the
+    // start of the scope it was written in. A scope is a block, and a block's
+    // start is the earliest moment any statement inside it settles on -- that is
+    // the only reading of "起点" that does not need the author to repeat a time
+    // the block already implies. A block with nothing timed in it, and the top
+    // level itself, start at 0 ms.
+    if (!chart.handlerEvents.empty()) {
+        std::map<size_t, double> firstAtLine;
+        const auto note = [&](size_t line, double ms) {
+            const auto it = firstAtLine.find(line);
+            if (it == firstAtLine.end() || ms < it->second) {
+                firstAtLine[line] = ms;
+            }
+        };
+        for (const Clock& c : chart.clocks) {
+            for (const MoveSegment& m : c.moves) note(m.line, m.masterStartMs);
+            for (const SizeSegment& s : c.sizes) note(s.line, s.masterStartMs);
+            for (const WindowParamSegment& p : c.winParams) note(p.line, p.masterStartMs);
+            for (const ObjectParamSegment& p : c.objParams) note(p.line, p.masterStartMs);
+            for (const ObjectShowSegment& s : c.shows) note(s.line, s.masterStartMs);
+            for (const ParamSegment& p : c.params) note(p.line, p.startMs);
+        }
+        for (HandlerEvent& ev : chart.handlerEvents) {
+            ev.timeMs = 0.0;
+            if (ev.block <= 0 || static_cast<size_t>(ev.block) > blockLines.size()) {
+                continue;
+            }
+            const std::pair<size_t, size_t>& span =
+                blockLines[static_cast<size_t>(ev.block - 1)];
+            bool any = false;
+            for (const auto& one : firstAtLine) {
+                if (one.first < span.first || one.first > span.second) {
+                    continue;
+                }
+                if (!any || one.second < ev.timeMs) {
+                    ev.timeMs = one.second;
+                    any = true;
+                }
             }
         }
     }

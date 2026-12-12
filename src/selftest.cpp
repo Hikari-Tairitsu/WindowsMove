@@ -4097,6 +4097,135 @@ int RunSelfTest() {
             printf("[OK] handler channel: a plugin declares the verb, its arguments and the ways "
                    "it can run, the file carries the numbers, and a half declaration is refused\n");
         }
+
+        // The statement side of the same bargain, end to end: a chart writes the
+        // verb, the compiler reads it against the declaration, and what comes out
+        // is one row of the event table -- with the moment its scope starts, the
+        // payload the signature produced, and a number handed out per file. If any
+        // of that were left to the player, this is the test that would not notice
+        // until a live window failed to blink.
+        bool chartEvent = false;
+        bool scopeStart = false;
+        bool textInterned = false;
+        bool timesRead = false;
+        bool rowNamed = false;
+        bool missingRefused = false;
+        std::wstring rowWhy;
+        std::wstring activateWhy;
+        std::wstring parseWhy;
+        std::wstring brokenWhy;
+        {
+            const WmParamDecl rowParams[] = {
+                { nullptr, WM_PARAM_TEXT, 1 },   // positional: blip("hi", …)
+                { L"times", WM_PARAM_INT, 0 },
+            };
+            const WmEventDecl rowEvents[] = { { 1, L"blip", rowParams, 2, 1 << 1 } };
+            const WmEntry rowEntry{ L"pinger", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr,
+                                     nullptr, &PingHandler, rowEvents, 1 };
+            const WmPluginInfo rowInfo{ WMOVE_PLUGIN_ABI, L"selftest-events", L"1.0",
+                                         &rowEntry, 1, nullptr };
+            if (wmove::plugins::AddPlugin(rowInfo, L"selftest", rowWhy)) {
+                std::vector<wmove::PluginRequirement> needs;
+                for (const wmove::plugins::Plugin& known : wmove::plugins::List()) {
+                    if (!wmove::plugins::IsActive(known.name)) {
+                        continue;
+                    }
+                    wmove::PluginRequirement need;
+                    need.name = known.name;
+                    needs.push_back(std::move(need));
+                }
+                const std::vector<wmove::PluginRequirement> previous = needs;
+                wmove::PluginRequirement mine;
+                mine.name = L"selftest-events";
+                needs.push_back(std::move(mine));
+                if (wmove::plugins::Activate(needs, activateWhy)) {
+                    const std::wstring text =
+                        L"#plugin selftest-events(1.0)\n"
+                        L"Target:WindowsMove\nUnits:ms\nCoordUnits:percent\nDuration:4000\n"
+                        L"{\n"
+                        L"    controlSize(500, 1500, 0.5, 0.5, 0.3, 0.3)\n"
+                        L"    blip(\"hi\", times: 3)\n"
+                        L"}\n";
+                    wmove::Chart chart;
+                    if (ParseCase(text, chart, parseWhy)) {
+                        chartEvent = chart.handlerEvents.size() == 1;
+                        if (chartEvent) {
+                            // The block starts where its first timed statement
+                            // starts, so the event lands at 500 ms and not at 0.
+                            scopeStart = std::abs(chart.handlerEvents[0].timeMs - 500.0) < 0.001;
+                        }
+                        const wmove::CompiledChart compiled = wmove::CompileChart(chart, 4.0);
+
+                        rowNamed = compiled.handlers.size() == 1 &&
+                                   compiled.handlers[0].plugin == L"selftest-events" &&
+                                   compiled.handlers[0].verb == L"blip" &&
+                                   compiled.handlers[0].version == 100 &&
+                                   compiled.handlers[0].action == 0x0100;
+                        for (const wmove::CompiledEvent& ev : compiled.events) {
+                            if (ev.action != 0x0100) {
+                                continue;
+                            }
+                            chartEvent = chartEvent && ev.opcode == 1 &&
+                                         ev.timeMs > 499.0 && ev.timeMs < 501.0;
+                            std::size_t at = ev.payload;
+                            while (at + 4 <= compiled.payloadPool.size()) {
+                                const unsigned tag = compiled.payloadPool[at];
+                                const std::size_t size =
+                                    static_cast<std::size_t>(compiled.payloadPool[at + 2]) |
+                                    (static_cast<std::size_t>(compiled.payloadPool[at + 3]) << 8);
+                                if (at + 4 + size > compiled.payloadPool.size()) {
+                                    break;
+                                }
+                                if (tag == 4 && size == 4) {
+                                    std::uint32_t slot = 0;
+                                    std::memcpy(&slot, compiled.payloadPool.data() + at + 4, 4);
+                                    textInterned = slot < compiled.stringPool.size() &&
+                                                   compiled.stringPool[slot] == L"hi";
+                                } else if (tag == 2 && size == 4) {
+                                    std::int32_t n = 0;
+                                    std::memcpy(&n, compiled.payloadPool.data() + at + 4, 4);
+                                    timesRead = n == 3;
+                                }
+                                at += 4 + size;
+                            }
+                        }
+                    }
+                    // Half a statement is refused where it was written: the
+                    // required argument is missing, and the answer names it.
+                    const std::wstring broken =
+                        L"#plugin selftest-events(1.0)\n"
+                        L"Target:WindowsMove\nUnits:ms\nCoordUnits:percent\nDuration:4000\n"
+                        L"{\n"
+                        L"    blip(times: 3)\n"
+                        L"}\n";
+                    wmove::Chart discarded;
+                    if (!ParseCase(broken, discarded, brokenWhy)) {
+                        missingRefused =
+                            brokenWhy.find(L"WM1006") != std::wstring::npos &&
+                            brokenWhy.find(L"blip") != std::wstring::npos;
+                    }
+                }
+                // Put the table back the way the rest of the run expects it: this
+                // test needed one extra plugin on, not a different world.
+                wmove::plugins::Deactivate();
+                std::wstring restoreWhy;
+                wmove::plugins::Activate(previous, restoreWhy);
+            }
+        }
+        if (!chartEvent || !scopeStart || !textInterned || !timesRead || !rowNamed ||
+            !missingRefused) {
+
+            WriteStdout(L"  why: " + rowWhy + L" / " + activateWhy + L" / " + parseWhy +
+                        L" / " + brokenWhy + L"\n");
+            printf("[FAIL] handler chart: row %d, scope %d, text %d, times %d, named %d, "
+                   "missing %d\n",
+                   chartEvent ? 1 : 0, scopeStart ? 1 : 0, textInterned ? 1 : 0,
+                   timesRead ? 1 : 0, rowNamed ? 1 : 0, missingRefused ? 1 : 0);
+            ++failures;
+        } else {
+            printf("[OK] handler chart: a verb written in a chart becomes one row, at the start "
+                   "of its scope, with its payload and per-file number\n");
+        }
         wmove::plugins::ClearHandlers();
     }
     // The compiler hands out the numbers, so two files may number one verb

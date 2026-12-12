@@ -187,6 +187,11 @@ struct EventSource {
 // `#plugin` line differently from a typo.
 bool FindEvent(std::wstring_view verb, EventSource& out, std::wstring& why);
 
+// How a plugin version is written into a compiled file: major * 100 + minor,
+// the same packing `CompiledHandler::version` carries. The chart needs it because
+// the handler table is built from the declarations while the chart is parsed.
+int PackPluginVersion(const std::wstring& text);
+
 // What the player can actually drive, as bits of (1 << EventOpcode). A handler
 // may declare more than this -- its own harness might -- but a chart can only
 // ask for what both sides can do. One number, one place: the compile step

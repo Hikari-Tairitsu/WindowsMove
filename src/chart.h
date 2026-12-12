@@ -587,6 +587,37 @@ struct ChartObject {
 // showObject(t1, t2, object: N [, window: W | (A, B, …)]) is declared next to
 // Clock, because visibility is a timed track like movePosition.
 
+// One statement the compiler could not reduce: a verb only a plugin's handler
+// answers. It becomes one row of the file's event table, and that row is all the
+// player will ever know about it -- so everything the handler needs is decided
+// here, at parse time.
+//
+// "When" is the start of the scope the statement was written in (a block's first
+// moment, a step's moment, or 0 ms at the top level). A handler verb carries no
+// time argument of its own: the language decides when, the plugin decides what.
+//
+// `payload` is the file's ordinary TLV run, written from the signature the plugin
+// declared -- the compiler is the reader of the statement, not the plugin. A text
+// argument cannot be interned yet (the string pool belongs to the compiled file),
+// so its record carries an index into `texts` and CompileChart patches it.
+struct HandlerEvent {
+    std::size_t   line = 0;
+    double        timeMs = 0.0;
+    int           operation = 0;
+    // Which block it sat in, so the moment can be resolved once every other
+    // statement has been timed. 0 = top level (and therefore 0 ms).
+    int           block = 0;
+    std::wstring  plugin;
+    std::wstring  verb;
+    int           versionCode = 0;   // major * 100 + minor, as the file records it
+    std::uint8_t  opcode = 0;        // how it is carried out: 1 once / 2 tween / 3 sample / 4 eval
+    std::uint8_t  flags = 0;         // the declaration's seek behaviour
+    std::uint8_t  targetKind = 0;
+    std::uint32_t targetIndex = 0;
+    std::vector<std::uint8_t> payload;
+    std::vector<std::wstring> texts;   // string arguments, in payload order
+};
+
 struct Chart {
     std::wstring sourcePath;
     std::wstring targetTitle;
@@ -613,6 +644,10 @@ struct Chart {
     std::vector<ChartShape> shapeStates;
     std::vector<ChartObject> objects;   // createObject declarations, in file order
     std::vector<WindowBinding> bindings;   // bindWindow declarations, in file order
+    // Statements that became events instead of rows: a handler verb, in the order
+    // they were written. The compiler numbers them per file; nothing else sees
+    // them, because nothing else can carry them.
+    std::vector<HandlerEvent> handlerEvents;
 
     // Objects borrowed from a module (#define in an included library) get a
     // chart-local number the first time the chart mentions them, which is where

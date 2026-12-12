@@ -886,6 +886,16 @@ bool FindEvent(std::wstring_view verb, EventSource& out, std::wstring& why) {
     return false;
 }
 
+int PackPluginVersion(const std::wstring& text) {
+    PluginVersion parsed;
+    if (!ParsePluginVersion(text, parsed) || parsed.parts.empty()) {
+        return 0;
+    }
+    const int major = parsed.parts[0];
+    const int minor = parsed.parts.size() > 1 ? parsed.parts[1] : 0;
+    return major * 100 + minor;
+}
+
 std::uint16_t HandlerOpcodeSupport() {
     // What the player can drive today. The cursor walks the table once and calls
     // the handler with `durationMs = 0`; there is no per-frame path for a tween

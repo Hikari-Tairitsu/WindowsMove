@@ -5118,3 +5118,64 @@ ABI 9 让插件自报事件号（`0x0100` 起共用命名空间）。用户否�
   §7（payload 只装插件参数）、§11、§12、§15 第 8 条。
 - `docs/ERRORS.md`：`BIN1005` 改 v17，`BIN2010` 表行与正文加「采样跨度不成立」。
 - `CHANGELOG.md`：新条目 + 顶表改 v17。
+
+========================================================
+2026-12-13 · 谱面里写事件：不可归约的动词编成一行
+========================================================
+
+【用户的话】
+「不可规约的动词，是需要插件自己解释清楚的（即提供完整实现方案，
+任何一层不掉链子）」
+
+这句话把两件事钉在一起：插件声明必须自足（参数 + 走法，见上一节 ABI 12），
+谱面侧必须真的把它当语句读、编成事件——不能"能写但不能编"。
+
+【做了什么】
+- `Chart` 多一个 `handlerEvents`，每个元素就是将来的一行：行号、时刻、
+  operation、所在块号、plugin/verb/versionCode、opcode、flags、target、
+  payload（TLV）、`texts`（文本参数，等编译时进池再回填偏移）。
+- `chart.cpp` 在轨道展开之后加了一个 handler 通道：`plugins::FindEvent` 命中
+  的语句在这里被读成事件，然后从 `calls` 里摘掉——不摘就会在派发末尾撞上
+  "不认识的函数"。
+- 参数按声明读：positional 先按声明顺序占不具名的坑，具名按名字找；七种类型
+  分别走 ParseNumber / ParseInteger / UnquoteText / LiteralToChartTime /
+  LiteralToChartCoord / on-off / `(x, y)`。
+- 时刻：`Call` 记 `block`，块在开时拿到 serial、在关时记下结束行；
+  **解析末尾**（`masterStartMs` 那一遍之后）再按 `blockLines` 取块内最早的一刻。
+  顶层和没有计时语句的块是 0 ms。
+- `Compiled.cpp`：`CompileChart` 先 `AssignHandlers`（号要先行），
+  `BuildEventTable` 再把 `handlerEvents` 翻成 Draft，顺手把 payload 里 tag 4
+  的槽号换成字符串池偏移。排序沿用原规则：插件事件的 kindRank 是 3。
+- 上限：一份谱面 60000 种插件事件（`WM6012`），保证发号不会失败。
+
+【踩过的坑（都值得记住）】
+- `masterStartMs` 是在 ParseChartText 末尾才填的（第 8119 行那段）。第一版把
+  时刻解析放在派发循环后、`Empty()` 检查前，拿到的全是 0——事件全落在 0 ms。
+  位置对了值才是对的：时刻解析必须排在 master 时间那一遍之后。
+- 平移那一段代码时先落到了 `ParseChartSource` 里（那里没有 `blockLines`），
+  编译期才发现。函数边界靠 `^bool ...` 找，别靠"看起来像结尾"。
+- 自测里用 `wmove::ParseChartText` 写带 `#plugin` 的文本会报 `WM9003`：
+  指令是预处理器的行，得用文件里已有的 `ParseCase`（走 ParseChartSource）。
+- `#plugin` 必须写在头部指令**之前**，写在 `Duration:` 后面也是 WM9003。
+- `movePosition(0, 500, …)` 的 500 不一定是起点：只有一组时间时它更像时长，
+  `masterStartMs` 会是 0。测试里改用 `controlSize(500, 1500, …)`，两段时间无歧义。
+- 自测注册的 handler 动词别和已有用例撞名（`ping` 已经被 "handler channel" 占了，
+  新的用 `blip`），否则 `PLG3013`。
+- 全部参数都具名时，谱面里写位置参数会报"参数多了"——位置参数要有不具名的坑。
+
+【验证】
+- build83 `[OK]`；`--selftest` `[PASS] (0 failure(s))`，含新用例
+  "handler chart: a verb written in a chart becomes one row, at the start of its
+  scope, with its payload and per-file number"。
+- 14 张谱面 `--check` 全 OK；`--diff` 与基线逐项一致（0.0006 / 0.0002 是既有轮廓舍入）。
+
+【还没做的】
+- handler 的输出还没上屏：`WmOut::emit_number` 收下了 (target, property, value)，
+  但"属性名 → 对象属性"的映射没有，所以 handler 写了也白写。
+- `tween` / `eval` 的驱动：游标只有 once（`HandlerOpcodeSupport` 就一位）。
+- 语句动词与 handler 动词同名（不同插件）还没有编译期报错，先到先得。
+
+【文档】
+- `docs/SYNTAX.md` 新增 4.2「插件事件：不可归约的动词」。
+- `docs/PLUGINS.md` 3.5 补了谱面侧写法与"能省 / 不能省"。
+- `CHANGELOG.md` 新条目；`docs/ERRORS.md` 的 `WM6012` 早就在表里。
