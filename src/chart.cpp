@@ -3721,7 +3721,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                      GroupTag{}, L""));
             continue;
         }
+        // A brace is not a statement, so it cannot carry a step: "operation applies
+        // to the one statement it is written on" would otherwise be quietly false
+        // for everything inside the block.
+        const auto refuseStepOnBlock = [&](const wchar_t* where) {
+            if (hasTag && tag.operation != 0) {
+                error = AtCode(L"WM6005", line.number,
+                               std::wstring(L"operation 只作用在单条语句上，不写在") + where);
+                return true;
+            }
+            return false;
+        };
         if (IsCloseBrace(t)) {
+            if (refuseStepOnBlock(L"“}”上")) {
+                return false;
+            }
             items.push_back(MakeItem(ItemKind::CloseGroup, line.number, ClockMark{},
                                      hasTag ? tag : GroupTag{}, L""));
             continue;
@@ -3733,19 +3747,27 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         // A bare "{" opens a plain block, and "{ statement }" on one line is a
         // whole block; transform(…) pairs are written either way.
         if (t == L"{") {
+            if (refuseStepOnBlock(L"开块那一行")) {
+                return false;
+            }
             items.push_back(MakeItem(ItemKind::OpenGroup, line.number, ClockMark{},
-                                     GroupTag{}, L""));
+                                     hasTag ? tag : GroupTag{}, L""));
             continue;
         }
         if (t.size() > 2 && t.front() == L'{' && t.back() == L'}') {
+            if (refuseStepOnBlock(L"开块那一行")) {
+                return false;
+            }
             std::wstring inner = t.substr(1, t.size() - 2);
             Trim(inner);
+            // The group rides on the closing item: that is where a block's tag is
+            // distributed to the members that did not name one themselves.
             items.push_back(MakeItem(ItemKind::OpenGroup, line.number, ClockMark{},
                                      GroupTag{}, L""));
             items.push_back(MakeItem(ItemKind::Statement, line.number, ClockMark{}, GroupTag{},
                                      inner));
             items.push_back(MakeItem(ItemKind::CloseGroup, line.number, ClockMark{},
-                                     GroupTag{}, L""));
+                                     hasTag ? tag : GroupTag{}, L""));
             continue;
         }
         if (t.front() == L'<') {
@@ -3764,7 +3786,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
             } else if (rest == L"{") {
                 // "=[group:N]" belongs to the line and therefore to the block it
-                // opens: every statement inside joins that group.
+                // opens: every statement inside joins that group. A step cannot
+                // ride along, because a step belongs to one statement.
+                if (refuseStepOnBlock(L"开块那一行")) {
+                    return false;
+                }
                 items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark,
                                          hasTag ? tag : GroupTag{}, L""));
             } else if (IsCloseBrace(rest)) {

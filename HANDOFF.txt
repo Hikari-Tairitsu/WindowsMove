@@ -4424,3 +4424,18 @@ PLUGINS.md/SYNTAX.md 补事件与 after:。
 
 下一步候选：播放器游标与分派（sample 事件走 SampleCompiled，与 v14 对拍）→ ABI 6 handler 装订 →
 live 求值器上线时再发 tween 事件。
+## 2026-12-12 operation 收口：只作用在单条语句上
+
+用户口径：operation 只作用在单条语句上。据此补的硬约束（改前是「不继承但静默忽略」）：
+- 花括号上写 operation 一律报 WM6005（文案：`operation 只作用在单条语句上，不写在开块那一行` /
+  `…不写在“}”上`）：`<…>{`、裸 `{`、单行 `{ … }` 三处都在 strip 标签之后立刻拒。
+- 块标记里只能有 group；close-brace 下发 group 时仍保留各语句自己的 operation（这块逻辑不能删：
+  把整块 tag 覆盖过去会把成员已有的 operation 抹成 0）。
+- 顺带修掉同类静默：裸 `{` 与单行 `{ … }` 上的 `=[group:N]` 以前被丢掉，现在照常下发
+  （单行的 tag 挂在 CloseGroup 上，走同一条下发逻辑）。已实测：`{ … }=[group:3]`、`{ … }=[group:4]` 都进组。
+
+验证：build.bat [OK]；--selftest [PASS] 0 failure（Bad 表新增「step on the opening brace」）；
+三支探针 a/b/c：a 报 WM6005，b/c 打 groups : 3(1, 0-1000 ms) / 4(1, 0-1000 ms)。
+
+文档：SYNTAX.md 10.1 补「块标记只能有 group」、10.4 补「只作用在单条语句上」、块那节改口径；
+ERRORS.md 的 WM6005 逐条加这条说明文案；CHANGELOG 同一节里补一句。

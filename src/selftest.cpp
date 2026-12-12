@@ -1368,6 +1368,9 @@ int RunSelfTest() {
               L"只能加在", "tag on createClock" },
             { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[operation:0]\n",
               L"1 到 64", "operation number 0" },
+            { L"Units:ms\nDuration:1000\ncreateClock(number: 1)\n<clock=1>{=[operation:1]\n"
+              L"movePosition(0, 1000, 100, 500, 500, 500)\n}\n",
+              L"只作用在单条语句", "step on the opening brace" },
         };
         for (const Bad& b : bad) {
             wmove::Chart bc;
