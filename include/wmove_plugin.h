@@ -113,8 +113,16 @@ extern "C" {
  *      plugin's verbs reached it) and `opcode` (how the event is carried out --
  *      once, tween, sample, eval). The kernel already keeps them apart in the
  *      file; a handler now sees the same two facts instead of one number that
- *      meant the first and was named after the second. */
-#define WMOVE_PLUGIN_ABI 11
+ *      meant the first and was named after the second.
+ * 12 -- `WmEventDecl` grows `params` / `paramCount` (the argument signature) and
+ *      `opcodes` (the ways of being carried out this plugin implements). A
+ *      handler verb is the one thing in the language no other layer can finish
+ *      on the plugin's behalf: there is no expansion to reduce it to, so the
+ *      plugin has to own the whole chain -- how the chart spells it, what its
+ *      arguments mean, and which of `once` / `tween` / `sample` / `eval` it can
+ *      actually carry out. A declaration that leaves any of the three empty is
+ *      refused while the plugin registers, not discovered on the night it runs. */
+#define WMOVE_PLUGIN_ABI 12
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -405,6 +413,46 @@ typedef struct WmOut {
 typedef int (*WmHandlerFn)(void* user, const WmEvent* event, const WmClock* clock,
                            WmOut* out, WmError* error);
 
+/* WM_ENTRY_HANDLER only: one argument of one event verb.
+ *
+ * A handler verb is the only place in the language where nobody else can say what
+ * an argument means, so the plugin says it here instead of parsing text at
+ * playback: `type` is how the compiler reads the literal and how the payload
+ * carries it, `name` is the key the chart writes or NULL for positional, and
+ * `required` says whether leaving it out is an error.
+ *
+ * The payload is the file's ordinary TLV run (docs/WMB-EVENTS.md section 7), in
+ * declaration order, one record per argument that was written: tag 1 for f64,
+ * tag 2 for i32, tag 4 for a string (a pool offset in the record, four bytes).
+ * That is why a handler can read its arguments with a twelve-line loop and no
+ * knowledge of the chart's syntax. */
+typedef enum WmParamType {
+    /* A bare number, in the chart's own unit for that field: `1.5` is 1.5. */
+    WM_PARAM_NUMBER = 1,
+    /* An integer. `3` is 3; `3.5` is refused rather than truncated. */
+    WM_PARAM_INT    = 2,
+    /* A quoted string: `ping("hello")`. The payload carries a pool offset. */
+    WM_PARAM_TEXT   = 3,
+    /* A time literal -- `500ms`, `0.5s`, `4bt` -- converted to milliseconds with
+     * the chart's own rules, so `4bt` costs the plugin nothing to understand. */
+    WM_PARAM_TIME   = 4,
+    /* A coordinate literal -- `120px`, `0.5pt` -- converted with the chart's
+     * CoordUnits, exactly as the rest of the language reads one. */
+    WM_PARAM_COORD  = 5,
+    /* A bare word: `on` / `off` / `true` / `false` / `yes` / `no`, as i32 1 or 0.
+     * Anything else is a chart error; the plugin never sees a string to guess at. */
+    WM_PARAM_FLAG   = 6,
+    /* Two numbers `x, y` written as one parenthesised pair: `(0.5, 0.5)`.
+     * Carried as tag 5, two f64. */
+    WM_PARAM_POINT  = 7
+} WmParamType;
+
+typedef struct WmParamDecl {
+    const wchar_t*  name;      /* NULL = positional, matched in declaration order */
+    unsigned char   type;      /* WmParamType */
+    unsigned char   required;  /* 0 = may be left out; absent from the payload then */
+} WmParamDecl;
+
 /* WM_ENTRY_HANDLER only: one event a handler answers.
  *
  * `verb` is the spelling the chart writes (`blink`, `ping`), the whole name and
@@ -427,6 +475,35 @@ typedef int (*WmHandlerFn)(void* user, const WmEvent* event, const WmClock* cloc
 typedef struct WmEventDecl {
     unsigned char  flags;
     const wchar_t* verb;
+    /* The arguments, in the order the chart should write them. The compiler reads
+     * the statement against this list and writes the payload itself, so a handler
+     * never parses text: what reaches it is already an f64, an i32, a string from
+     * the file's pool or a point, in the type it asked for. A name that does not
+     * appear, or a type that does not match, is a chart error with a line number
+     * -- the plugin does not have to defend itself against `ping("a", "b")`.
+     *
+     * `name` is the key the chart writes (`ping("hi", times: 3)`), compared like
+     * every other plugin name. NULL means positional: matched by position among
+     * the unnamed arguments, in declaration order, so a verb may take `ping("hi",
+     * 3)` and mean the same thing. A named parameter may be left out when
+     * `required` is 0, and is then simply absent from the payload. */
+    const WmParamDecl* params;
+    int            paramCount;
+    /* Which ways of being carried out this plugin implements, as bits of
+     * `1 << EventOpcode`: bit 1 once, bit 2 tween, bit 3 sample, bit 4 eval. This
+     * is the plugin's half of a two-sided fact, and it is not a hint: the kernel
+     * keeps its own mask of what the player can actually drive, a chart's
+     * <compile=...> is answered from the intersection, and an empty intersection
+     * is refused with both halves named. Without <compile=...> the highest way in
+     * the intersection is chosen -- sample before tween before eval before once.
+     *
+     * The bit has to mean something. `once` means the handler is called once at
+     * the moment and the picture is whatever it wrote; `tween` means it is called
+     * again as the moment approaches, with `clock.durationMs` set; `eval` means
+     * every frame; `sample` means the rows are baked and the handler is only told
+     * where they are. Declaring one it does not implement is the same kind of
+     * mistake as declaring a verb it does not answer. */
+    unsigned short opcodes;
 } WmEventDecl;
 
 typedef struct WmEntry {

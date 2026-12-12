@@ -237,6 +237,83 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                 EventDecl added;
                 added.flags = decl.flags;
                 added.verb = decl.verb;
+                // The arguments. A handler verb is the one thing in the language
+                // with no expansion behind it, so the compiler has to be told how
+                // to read the statement -- it cannot guess, and it must not pass
+                // the raw text on (that would make every handler a parser).
+                if (decl.paramCount < 0 || decl.paramCount > 16 ||
+                    (decl.paramCount > 0 && decl.params == nullptr)) {
+                    error = Problem(L"PLG3014", where,
+                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                    L"” 的 “" + decl.verb + L"” 参数表不成立",
+                                    L"WmEventDecl::params 要么为空，要么有 paramCount 项（最多 16 项）");
+                    return false;
+                }
+                bool sawNamed = false;
+                for (int p = 0; p < decl.paramCount; ++p) {
+                    const WmParamDecl& pd = decl.params[p];
+                    if (pd.type < WM_PARAM_NUMBER || pd.type > WM_PARAM_POINT) {
+                        error = Problem(L"PLG3014", where,
+                                        L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                        L"” 的 “" + decl.verb + L"” 第 " +
+                                        std::to_wstring(p + 1) + L" 个参数类型 " +
+                                        std::to_wstring(pd.type) + L" 不认识",
+                                        L"用 WmParamType 里的编号（1..7）");
+                        return false;
+                    }
+                    EventParam param;
+                    param.type = pd.type;
+                    param.required = pd.required != 0;
+                    if (pd.name == nullptr || pd.name[0] == L'\0') {
+                        // Positional. Once a verb has named one argument, a
+                        // positional one after it would be matched by "the third
+                        // unnamed argument", which is not something a chart can
+                        // express -- so the shape is refused here rather than
+                        // silently unreachable.
+                        if (sawNamed) {
+                            error = Problem(L"PLG3016", where,
+                                            L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                            L"” 的 “" + decl.verb +
+                                            L"” 把不具名参数写在具名参数后面了",
+                                            L"不具名参数按位置匹配，只能排在前面");
+                            return false;
+                        }
+                    } else {
+                        sawNamed = true;
+                        param.name = pd.name;
+                        for (const EventParam& seen : added.params) {
+                            if (!seen.name.empty() && SameName(seen.name, param.name)) {
+                                error = Problem(L"PLG3017", where,
+                                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                                L"” 的 “" + decl.verb + L"” 有两个 “" +
+                                                param.name + L"” 参数",
+                                                L"同一个事件里参数名不能重复");
+                                return false;
+                            }
+                        }
+                    }
+                    added.params.push_back(std::move(param));
+                }
+                // How it is carried out. Zero would mean "the plugin answers this
+                // verb but has no way to run it", which is a declaration with a
+                // hole in it: the compiler could write the event and the player
+                // would have nothing to call it as.
+                if (decl.opcodes == 0) {
+                    error = Problem(L"PLG3015", where,
+                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                    L"” 的 “" + decl.verb + L"” 没说它能怎么走完",
+                                    L"填 WmEventDecl::opcodes（1<<1 once / 1<<2 tween / "
+                                    L"1<<3 sample / 1<<4 eval），至少一位");
+                    return false;
+                }
+                if ((decl.opcodes >> 5) != 0) {
+                    error = Problem(L"PLG3015", where,
+                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                    L"” 的 “" + decl.verb + L"” 声明了不存在的走法",
+                                    L"opcodes 只有第 1..4 位有意义（once / tween / sample / eval）");
+                    return false;
+                }
+                added.opcodes = decl.opcodes;
                 entry.events.push_back(std::move(added));
             }
             entry.handler = raw.handler;
@@ -735,6 +812,87 @@ std::vector<std::wstring> ActiveTrackNames() {
     }
     std::sort(names.begin(), names.end());
     return names;
+}
+
+bool EventProvided(std::wstring_view verb) {
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind != Kind::Handler) {
+                continue;
+            }
+            for (const EventDecl& decl : entry.events) {
+                if (SameName(decl.verb, verb)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<std::wstring> ActiveEventNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind != Kind::Handler) {
+                continue;
+            }
+            for (const EventDecl& decl : entry.events) {
+                names.push_back(decl.verb);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool FindEvent(std::wstring_view verb, EventSource& out, std::wstring& why) {
+    // Active first: that is the only case that compiles. Then a second pass over
+    // everything known, so "you forgot `#plugin`" is said as such instead of
+    // being reported as a verb the language never had.
+    for (const std::size_t index : Active()) {
+        const Plugin& plugin = Table()[index];
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind != Kind::Handler) {
+                continue;
+            }
+            for (const EventDecl& decl : entry.events) {
+                if (SameName(decl.verb, verb)) {
+                    out.plugin = plugin.name;
+                    out.version = plugin.versionText;
+                    out.abi = plugin.abi;
+                    out.decl = &decl;
+                    return true;
+                }
+            }
+        }
+    }
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind != Kind::Handler) {
+                continue;
+            }
+            for (const EventDecl& decl : entry.events) {
+                if (SameName(decl.verb, verb)) {
+                    why = L"“" + std::wstring(verb) + L"” 是插件 “" + plugin.name +
+                          L"” 的事件，谱面要先用 #plugin " + plugin.name +
+                          L"(version) 把它打开";
+                    return false;
+                }
+            }
+        }
+    }
+    why.clear();
+    return false;
+}
+
+std::uint16_t HandlerOpcodeSupport() {
+    // What the player can drive today. The cursor walks the table once and calls
+    // the handler with `durationMs = 0`; there is no per-frame path for a tween
+    // and no evaluator for `eval`. Claiming more here would be the exact thing
+    // this mask exists to prevent: a chart asking for a way of running an event
+    // that nobody implements.
+    return static_cast<std::uint16_t>(1u << 1);   // once
 }
 
 bool CurveProvided(std::wstring_view name) {

@@ -32,12 +32,30 @@ enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
 // Prefix used when a kind is spelled in a message or a registry key.
 const wchar_t* KindName(Kind kind);
 
-// One event a Kind::Handler entry answers: the chart verb that produces it and
-// how it survives a seek (kEventFlags). The number is the compiler's to hand out
-// per file, so it is deliberately absent here.
+// One argument a handler verb takes, as the plugin declared it. The compiler is
+// the side that reads a statement against this list -- the plugin never parses
+// chart text -- so `type` is a promise about what will arrive, not a suggestion.
+struct EventParam {
+    std::wstring name;             // empty = positional
+    std::uint8_t type = 0;         // WmParamType
+    bool         required = false;
+};
+
+// One event a Kind::Handler entry answers: the chart verb that produces it, the
+// arguments it takes, how it survives a seek (kEventFlags) and which ways of
+// being carried out it implements (bits of 1 << EventOpcode). The number is the
+// compiler's to hand out per file, so it is deliberately absent here.
+//
+// All four are part of the same promise. A handler verb is the one thing in the
+// language with no other layer behind it -- nothing reduces it to kernel
+// statements -- so a declaration that names a verb but not its arguments, or
+// claims a way of running it that the handler cannot do, is a hole the compiler
+// would otherwise fall into at playback time.
 struct EventDecl {
     std::uint8_t  flags = 0;
     std::wstring  verb;
+    std::vector<EventParam> params;
+    std::uint16_t opcodes = 0;     // bit (1 << EventOpcode)
 };
 
 struct Entry {
@@ -147,6 +165,34 @@ std::vector<std::wstring> ActiveShapeNames();
 // with whatever text the plugin writes back.
 bool StatementProvided(std::wstring_view name);
 std::vector<std::wstring> ActiveStatementNames();
+
+// True when some known plugin (active or not) provides handler verb `name`. A
+// handler verb is a statement the kernel cannot reduce, so the parser asks this
+// before it reports "no such function": the difference between a typo and a
+// missing `#plugin` line is the difference between two very different messages.
+bool EventProvided(std::wstring_view verb);
+std::vector<std::wstring> ActiveEventNames();
+
+// One handler verb, resolved to the plugin that answers it. `decl` points into
+// the plugin table and stays valid until the table is rebuilt (Deactivate).
+struct EventSource {
+    std::wstring      plugin;
+    std::wstring      version;   // as the plugin states it, for the manifest
+    int               abi = 0;
+    const EventDecl*  decl = nullptr;
+};
+
+// Looks a handler verb up among the *active* plugins. False when it is unknown or
+// its plugin is off; `why` then says which, so the parser can report a missing
+// `#plugin` line differently from a typo.
+bool FindEvent(std::wstring_view verb, EventSource& out, std::wstring& why);
+
+// What the player can actually drive, as bits of (1 << EventOpcode). A handler
+// may declare more than this -- its own harness might -- but a chart can only
+// ask for what both sides can do. One number, one place: the compile step
+// intersects the declaration with this and names the missing half when the
+// intersection is empty.
+std::uint16_t HandlerOpcodeSupport();
 
 // Expands statement.<name>(params) into chart text. Fails with `why` when the
 // plugin is off, does not provide it, or reports a failure of its own.

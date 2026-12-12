@@ -139,6 +139,10 @@ const std::vector<CodeInfo> kCodes = {
     { L"PLG3011", Level::Error, L"handler 动词为空" },
     { L"PLG3012", Level::Error, L"handler 字段放错" },
     { L"PLG3013", Level::Error, L"两个 handler 抢一个动词" },
+{ L"PLG3014", Level::Error, L"事件参数表不成立" },
+{ L"PLG3015", Level::Error, L"事件没说怎么走完" },
+{ L"PLG3016", Level::Error, L"事件参数顺序不对" },
+{ L"PLG3017", Level::Error, L"事件参数重名" },
 
     // PLG4xxx -- reserved for faults inside a plugin's own expand / render.
     // (Today those come up through the chart layer, quoting the plugin's words.)

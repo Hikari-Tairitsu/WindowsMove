@@ -66,7 +66,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 11
+#define WMOVE_PLUGIN_ABI 12
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -109,9 +109,21 @@ typedef struct WmEntry {
 
 ```c
 typedef struct WmEventDecl {
-    unsigned char  flags;    // 1 = pure，2 = stateful，4 = external
-    const wchar_t* verb;     // 谱面里写的动词（号由编译器发，见 3.5）
+    unsigned char      flags;    // 1 = pure，2 = stateful，4 = external
+    const wchar_t*     verb;     // 谱面里写的动词（号由编译器发，见 3.5）
+    const WmParamDecl* params;   // 参数签名；编译器照它读语句、写 payload
+    int                paramCount;
+    unsigned short     opcodes;  // 你能怎么走完：1<<1 once / 1<<2 tween / 1<<3 sample / 1<<4 eval
 } WmEventDecl;
+
+typedef struct WmParamDecl {
+    const wchar_t* name;      // NULL = 不具名，按声明顺序匹配
+    unsigned char  type;      // WmParamType
+    unsigned char  required;  // 0 = 可以不写，payload 里就没有这一项
+} WmParamDecl;
+
+/* 参数类型（WmParamType）：1 number / 2 int / 3 "文本" / 4 时间 / 5 坐标 /
+ * 6 on|off / 7 (x, y)。每一个都由编译器读成值再写进 payload，插件不解析文本。*/
 ```
 
 `kind` 取值：
@@ -614,6 +626,7 @@ easings      = easings.dll
 | 9 | `verbs` 换成 `events` / `eventCount`（`WmEventDecl`，带 flags），号一度写进声明 | 同一上午回退：号给插件等于把号变成全局命名空间，装什么会影响一份无关谱面 | 
 | 10 | `WmEventDecl` 去掉 `opcode`，只剩 `flags` + `verb` | 号回到编译器：预处理时按首次出现顺序发 `0x0100` 起，写进该文件的 handler 表，播放层照表找；插件的可安装性只取决于动词名。按 9 编的插件要重编 |
 | 11 | `WmEvent` 的 `opcode` 拆成 `action` + `opcode`（新增一个 `unsigned char`，结构体变宽） | "事件是什么"与"事件怎么走完"从此分开：`action` 是你的动词号，`opcode` 说 once / tween / sample / eval。`.wmb` 同步升到 v16，旧 v15 文件读进来时自动翻译。按 10 编的插件要重编 |
+| 12 | `WmEventDecl` 加 `params` / `paramCount` / `opcodes` | 不可归约的动词要自带完整方案：编译器照签名读参数、写 payload，`opcodes` 说你能怎么走完。半份声明在注册期就被拒（`PLG3014`–`PLG3017`）。`.wmb` 不动，仍是 v17；按 11 编的插件要重编 |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 

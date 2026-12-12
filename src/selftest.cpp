@@ -3905,7 +3905,7 @@ int RunSelfTest() {
     // number, and the load is where "somebody answers this number" is decided --
     // never the moment the playhead arrives, and never by counting plugins.
     {
-        const WmEventDecl pingEvents[] = { { 2, L"ping" }, { 1, L"blink" } };
+        const WmEventDecl pingEvents[] = { { 2, L"ping", nullptr, 0, 1 << 1 }, { 1, L"blink", nullptr, 0, 1 << 1 } };
         double probeValue = 0.0;
         const WmEntry pingEntry{ L"pinger", WM_ENTRY_HANDLER, &probeValue, nullptr, nullptr,
                                  nullptr, &PingHandler, pingEvents, 2 };
@@ -4002,13 +4002,13 @@ int RunSelfTest() {
         // Two events in one entry may not share a verb: the compiler would not know
         // which one a statement means. Numbers are not the plugin's business any
         // more, so there is nothing to collide there.
-        const WmEventDecl twice[] = { { 1, L"tick" }, { 1, L"TICK" } };
+        const WmEventDecl twice[] = { { 1, L"tick", nullptr, 0, 1 << 1 }, { 1, L"TICK", nullptr, 0, 1 << 1 } };
         const bool duplicateVerb = refuseEntry(
             WmEntry{ .name = L"echo", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
                      .events = twice, .eventCount = 2 },
             L"selftest-handler-sameverb", L"PLG3013");
-        const WmEventDecl tickA[] = { { 1, L"tick" } };
-        const WmEventDecl tickB[] = { { 1, L"TICK" } };
+        const WmEventDecl tickA[] = { { 1, L"tick", nullptr, 0, 1 << 1 } };
+        const WmEventDecl tickB[] = { { 1, L"TICK", nullptr, 0, 1 << 1 } };
         const WmEntry clashEntries[2] = {
             WmEntry{ .name = L"ticker", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
                      .events = tickA, .eventCount = 1 },
@@ -4022,7 +4022,7 @@ int RunSelfTest() {
 
         // And a verb is a name shared by every installed plugin: a second plugin
         // answering `ping` is refused no matter which order the two were installed.
-        const WmEventDecl taken[] = { { 1, L"ping" } };
+        const WmEventDecl taken[] = { { 1, L"ping", nullptr, 0, 1 << 1 } };
         const WmEntry takenEntry{ L"booper", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr,
                                   nullptr, &PingHandler, taken, 1 };
         const WmPluginInfo takenInfo{ WMOVE_PLUGIN_ABI, L"selftest-handler-taken", L"1.0",
@@ -4032,22 +4032,70 @@ int RunSelfTest() {
             !wmove::plugins::AddPlugin(takenInfo, L"selftest", takenWhy) &&
             takenWhy.find(L"PLG3013") != std::wstring::npos;
 
+        // A verb nobody can reduce has to be complete in itself, and the
+        // declaration is where that is checked: the arguments the compiler reads
+        // the statement against, and the ways of carrying it out the handler can
+        // actually do. Half a declaration is refused while the plugin registers,
+        // because the alternative is discovering the hole at playback.
+        const WmParamDecl brokenSigParams[] = { { L"n", WM_PARAM_NUMBER, 1 } };
+        const WmEventDecl brokenSig[] = { { 1, L"pingsig", brokenSigParams, 1, 0 } };
+        const bool noOpcode = refuseEntry(
+            WmEntry{ .name = L"quiet", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = brokenSig, .eventCount = 1 },
+            L"selftest-handler-noopcode", L"PLG3015");
+        const WmParamDecl badTypeParams[] = { { L"n", 9, 1 } };
+        const WmEventDecl badType[] = { { 1, L"pigbad", badTypeParams, 1, 1 << 1 } };
+        const bool unknownType = refuseEntry(
+            WmEntry{ .name = L"odd", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = badType, .eventCount = 1 },
+            L"selftest-handler-badtype", L"PLG3014");
+        const WmEventDecl halfSig[] = { { 1, L"pighalf", nullptr, 2, 1 << 1 } };
+        const bool countWithoutTable = refuseEntry(
+            WmEntry{ .name = L"half", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = halfSig, .eventCount = 1 },
+            L"selftest-handler-halfsig", L"PLG3014");
+        const WmParamDecl latePositional[] = { { L"a", WM_PARAM_NUMBER, 1 },
+                                               { nullptr, WM_PARAM_NUMBER, 0 } };
+        const WmEventDecl lateOrder[] = { { 1, L"piglater", latePositional, 2, 1 << 1 } };
+        const bool positionalLate = refuseEntry(
+            WmEntry{ .name = L"late", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = lateOrder, .eventCount = 1 },
+            L"selftest-handler-late", L"PLG3016");
+        const WmParamDecl twinParams[] = { { L"a", WM_PARAM_NUMBER, 1 },
+                                           { L"A", WM_PARAM_TEXT, 0 } };
+        const WmEventDecl twins[] = { { 1, L"pigtwin", twinParams, 2, 1 << 1 } };
+        const bool twinNames = refuseEntry(
+            WmEntry{ .name = L"twin", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = twins, .eventCount = 1 },
+            L"selftest-handler-twin", L"PLG3017");
+
+        // The other half of the same bargain: what the kernel can drive. A chart
+        // may only ask for a way of running an event both sides implement, so the
+        // mask is consulted -- and today it says `once` and nothing else, because
+        // the cursor has no per-frame path and no evaluator.
+        const std::uint16_t supported = wmove::plugins::HandlerOpcodeSupport();
+        const bool onceOnly = supported == (1u << 1);
+
         if (!bound || !called || !missingVerb || !doubleBound || !tooOld || !notInstalled ||
             !freeNumber || !noCallback || !bakedAnyway || !noVerbs || !strayHandler ||
-            !duplicateVerb || !clashRefused || !numberTaken) {
+            !duplicateVerb || !clashRefused || !numberTaken || !noOpcode || !unknownType ||
+            !countWithoutTable || !positionalLate || !twinNames || !onceOnly) {
             printf("[FAIL] handler channel: bound %d, called %d, missing %d, double %d, old %d, "
                    "absent %d, freenum %d, no-fn %d, bake %d, no-events %d, stray %d, "
-                   "dupverb %d, clash %d, taken %d\n",
+                   "dupverb %d, clash %d, taken %d, no-opcode %d, bad-type %d, half-sig %d, "
+                   "late-pos %d, twin %d, once-only %d\n",
                    bound ? 1 : 0, called ? 1 : 0, missingVerb ? 1 : 0, doubleBound ? 1 : 0,
                    tooOld ? 1 : 0, notInstalled ? 1 : 0, freeNumber ? 1 : 0, noCallback ? 1 : 0,
                    bakedAnyway ? 1 : 0, noVerbs ? 1 : 0, strayHandler ? 1 : 0,
-                   duplicateVerb ? 1 : 0, clashRefused ? 1 : 0, numberTaken ? 1 : 0);
+                   duplicateVerb ? 1 : 0, clashRefused ? 1 : 0, numberTaken ? 1 : 0,
+                   noOpcode ? 1 : 0, unknownType ? 1 : 0, countWithoutTable ? 1 : 0,
+                   positionalLate ? 1 : 0, twinNames ? 1 : 0, onceOnly ? 1 : 0);
             WriteStdout(L"  bind:  " + why + L"\n  clash: " + clashWhy + L"\n  taken: " +
                         takenWhy + L"\n");
             ++failures;
         } else {
-            printf("[OK] handler channel: a plugin declares verbs only, the file carries the "
-                   "numbers, and missing/old/absent/double are refused at load\n");
+            printf("[OK] handler channel: a plugin declares the verb, its arguments and the ways "
+                   "it can run, the file carries the numbers, and a half declaration is refused\n");
         }
         wmove::plugins::ClearHandlers();
     }
@@ -4084,13 +4132,13 @@ int RunSelfTest() {
     // anything to call at all -- and a seek rebuilds instead of living through the
     // outside world twice.
     {
-        const WmEventDecl cursorEvents[] = { { 1, L"cursorping" } };
+        const WmEventDecl cursorEvents[] = { { 1, L"cursorping", nullptr, 0, 1 << 1 } };
         double cursorProbe = 0.0;
         const WmEntry cursorEntry{ L"pinger", WM_ENTRY_HANDLER, &cursorProbe, nullptr, nullptr,
                                    nullptr, &PingHandler, cursorEvents, 1 };
         const WmPluginInfo cursorInfo{ WMOVE_PLUGIN_ABI, L"selftest-cursor", L"1.0",
                                        &cursorEntry, 1, nullptr };
-        const WmEventDecl failEvents[] = { { 1, L"cursorboom" } };
+        const WmEventDecl failEvents[] = { { 1, L"cursorboom", nullptr, 0, 1 << 1 } };
         const WmEntry failEntry{ L"boomer", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr, nullptr,
                                  &FailHandler, failEvents, 1 };
         const WmPluginInfo failInfo{ WMOVE_PLUGIN_ABI, L"selftest-cursor-fail", L"1.0",
