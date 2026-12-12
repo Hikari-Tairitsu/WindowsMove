@@ -32,6 +32,14 @@ enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
 // Prefix used when a kind is spelled in a message or a registry key.
 const wchar_t* KindName(Kind kind);
 
+// One event a Kind::Handler entry answers: the number the plugin picked, the
+// chart verb that produces it, and how it survives a seek (kEventFlags).
+struct EventDecl {
+    std::uint16_t opcode = 0;
+    std::uint8_t  flags = 0;
+    std::wstring  verb;
+};
+
 struct Entry {
     std::wstring name;      // bare name, e.g. "pentagram"
     Kind         kind = Kind::Shape;
@@ -39,11 +47,11 @@ struct Entry {
     WmExpandFn   expand = nullptr;
     WmExpandFn   render = nullptr;
     WmCurveFn    curve = nullptr;   // Kind::Function only
-    // Kind::Handler only: the callback and the chart verbs it answers. A verb is
-    // the whole spelling the chart writes, compared case-insensitively like every
-    // other plugin name.
+    // Kind::Handler only: the callback and the events it answers. The number is
+    // the plugin's own, and the verb is the whole spelling the chart writes,
+    // compared case-insensitively like every other plugin name.
     WmHandlerFn  handler = nullptr;
-    std::vector<std::wstring> verbs;
+    std::vector<EventDecl> events;
     // Set the moment the parser looks this entry up, which is the moment it is
     // about to use it. A plugin with no used entry was declared for nothing.
     bool         used = false;
@@ -217,6 +225,7 @@ bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error);
 // messages when the handler fails at playback).
 struct HandlerBinding {
     std::uint16_t opcode = 0;
+    std::uint8_t  flags = 0;      // as the plugin declared it: pure / stateful / external
     WmHandlerFn   fn = nullptr;
     void*         user = nullptr;
     std::wstring  plugin;
@@ -225,12 +234,14 @@ struct HandlerBinding {
 
 // Resolves the handler table of a compiled file against the installed plugins.
 //
-// The file only says "opcode 0x0102 is plugin.verb of plugin X at version V"; the
+// The file says "opcode 0x0102 is plugin.verb of plugin X at version V"; the
 // kernel is what turns that into a callable pointer, once, before playback, so a
-// frame never looks a name up. Three things can be wrong and each is fatal to the
-// load rather than to the moment the event would have fired: the plugin is not
-// installed (PLG5001), it does not offer that verb (PLG5006), or it is older than
-// the compile used (PLG5003).
+// frame never looks a name up -- and never depends on the order the plugins
+// happened to load, because the number came from the plugin and the file kept it.
+// Four things can be wrong and each is fatal to the load rather than to the moment
+// the event would have fired: the plugin is not installed (PLG5001), it does not
+// offer that verb (PLG5006), it offers the verb on a different number than the one
+// the file recorded (PLG5008), or it is older than the compile used (PLG5003).
 //
 // The bindings stay valid until Deactivate(), so the player holds no pointer into
 // a plugin table. A plugin that is unloaded or replaced invalidates them all:

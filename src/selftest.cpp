@@ -3880,14 +3880,14 @@ int RunSelfTest() {
     }
     // The playback side of the contract. A handler is the only extension point
     // that runs after the file is compiled, so what has to hold is different:
-    // the entry declares verbs, the file binds each verb to an opcode, and the
-    // load is where "somebody answers this" is decided -- never the moment the
-    // playhead arrives.
+    // the entry declares events (number, verb, flags), the file records that
+    // number, and the load is where "somebody answers this number" is decided --
+    // never the moment the playhead arrives, and never by counting plugins.
     {
-        const wchar_t* verbs[] = { L"ping", L"blink" };
+        const WmEventDecl pingEvents[] = { { 0x0100, 2, L"ping" }, { 0x0101, 1, L"blink" } };
         double probeValue = 0.0;
         const WmEntry pingEntry{ L"pinger", WM_ENTRY_HANDLER, &probeValue, nullptr, nullptr,
-                                 nullptr, &PingHandler, verbs, 2 };
+                                 nullptr, &PingHandler, pingEvents, 2 };
         const WmPluginInfo pingInfo{ WMOVE_PLUGIN_ABI, L"selftest-handler", L"1.2", &pingEntry, 1,
                                      nullptr };
         std::wstring why;
@@ -3948,6 +3948,10 @@ int RunSelfTest() {
             bindFails({ row(0x0100, L"selftest-handler", L"ping", 200) }, L"PLG5003");
         const bool notInstalled =
             bindFails({ row(0x0100, L"selftest-ghost", L"ping", 102) }, L"PLG5001");
+        // The plugin answers the verb, but on a number the file does not know:
+        // playing it would fire whatever that number means now.
+        const bool renumberd =
+            bindFails({ row(0x0177, L"selftest-handler", L"ping", 102) }, L"PLG5008");
 
         // And the entry itself is checked before any file mentions it.
         const auto refuseEntry = [](const WmEntry& entry, const wchar_t* name,
@@ -3959,45 +3963,74 @@ int RunSelfTest() {
         };
         const bool noCallback = refuseEntry(
             WmEntry{ .name = L"silent", .kind = WM_ENTRY_HANDLER, .handler = nullptr,
-                     .verbs = verbs, .verbCount = 2 },
+                     .events = pingEvents, .eventCount = 2 },
             L"selftest-handler-nofn", L"PLG3008");
         const bool bakedAnyway = refuseEntry(
             WmEntry{ .name = L"hybrid", .kind = WM_ENTRY_HANDLER, .expand = &DummyExpand,
-                     .handler = &PingHandler, .verbs = verbs, .verbCount = 2 },
+                     .handler = &PingHandler, .events = pingEvents, .eventCount = 2 },
             L"selftest-handler-bake", L"PLG3009");
         const bool noVerbs = refuseEntry(
             WmEntry{ .name = L"mute", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
-                     .verbs = nullptr, .verbCount = 0 },
+                     .events = nullptr, .eventCount = 0 },
             L"selftest-handler-mute", L"PLG3010");
         const bool strayHandler = refuseEntry(
             WmEntry{ .name = L"stray", .kind = WM_ENTRY_SHAPE, .expand = &DummyExpand,
-                     .handler = &PingHandler, .verbs = verbs, .verbCount = 2 },
+                     .handler = &PingHandler, .events = pingEvents, .eventCount = 2 },
             L"selftest-handler-stray", L"PLG3012");
-        const wchar_t* clash[] = { L"tick" };
+        // A number has to be the plugin's own range, and two events may not share
+        // one -- the number is what the player dispatches on.
+        const WmEventDecl kernelNum[] = { { 0x0042, 1, L"tick" } };
+        const bool kernelRange = refuseEntry(
+            WmEntry{ .name = L"thief", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = kernelNum, .eventCount = 1 },
+            L"selftest-handler-range", L"PLG3014");
+        const WmEventDecl twice[] = { { 0x0120, 1, L"tick" }, { 0x0120, 1, L"tock" } };
+        const bool sameNumber = refuseEntry(
+            WmEntry{ .name = L"echo", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = twice, .eventCount = 2 },
+            L"selftest-handler-samenum", L"PLG3013");
+        const WmEventDecl tickA[] = { { 0x0130, 1, L"tick" } };
+        const WmEventDecl tickB[] = { { 0x0131, 1, L"tick" } };
         const WmEntry clashEntries[2] = {
             WmEntry{ .name = L"ticker", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
-                     .verbs = clash, .verbCount = 1 },
+                     .events = tickA, .eventCount = 1 },
             WmEntry{ .name = L"tocker", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
-                     .verbs = clash, .verbCount = 1 } };
+                     .events = tickB, .eventCount = 1 } };
         const WmPluginInfo clashInfo{ WMOVE_PLUGIN_ABI, L"selftest-handler-clash", L"1.0",
                                       clashEntries, 2, nullptr };
         std::wstring clashWhy;
         const bool clashRefused = !wmove::plugins::AddPlugin(clashInfo, L"selftest", clashWhy) &&
                                   clashWhy.find(L"PLG3013") != std::wstring::npos;
 
+        // And the numbers are one namespace across plugins: a second plugin
+        // picking 0x0100 is refused no matter which order the two were installed.
+        const WmEventDecl taken[] = { { 0x0100, 1, L"boop" } };
+        const WmEntry takenEntry{ L"booper", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr,
+                                  nullptr, &PingHandler, taken, 1 };
+        const WmPluginInfo takenInfo{ WMOVE_PLUGIN_ABI, L"selftest-handler-taken", L"1.0",
+                                      &takenEntry, 1, nullptr };
+        std::wstring takenWhy;
+        const bool numberTaken =
+            !wmove::plugins::AddPlugin(takenInfo, L"selftest", takenWhy) &&
+            takenWhy.find(L"PLG3013") != std::wstring::npos;
+
         if (!bound || !called || !missingVerb || !doubleBound || !tooOld || !notInstalled ||
-            !noCallback || !bakedAnyway || !noVerbs || !strayHandler || !clashRefused) {
+            !renumberd || !noCallback || !bakedAnyway || !noVerbs || !strayHandler ||
+            !kernelRange || !sameNumber || !clashRefused || !numberTaken) {
             printf("[FAIL] handler channel: bound %d, called %d, missing %d, double %d, old %d, "
-                   "absent %d, no-fn %d, bake %d, no-verbs %d, stray %d, clash %d\n",
+                   "absent %d, renumbered %d, no-fn %d, bake %d, no-events %d, stray %d, "
+                   "range %d, samenum %d, clash %d, taken %d\n",
                    bound ? 1 : 0, called ? 1 : 0, missingVerb ? 1 : 0, doubleBound ? 1 : 0,
-                   tooOld ? 1 : 0, notInstalled ? 1 : 0, noCallback ? 1 : 0,
+                   tooOld ? 1 : 0, notInstalled ? 1 : 0, renumberd ? 1 : 0, noCallback ? 1 : 0,
                    bakedAnyway ? 1 : 0, noVerbs ? 1 : 0, strayHandler ? 1 : 0,
-                   clashRefused ? 1 : 0);
-            WriteStdout(L"  bind:  " + why + L"\n  clash: " + clashWhy + L"\n");
+                   kernelRange ? 1 : 0, sameNumber ? 1 : 0, clashRefused ? 1 : 0,
+                   numberTaken ? 1 : 0);
+            WriteStdout(L"  bind:  " + why + L"\n  clash: " + clashWhy + L"\n  taken: " +
+                        takenWhy + L"\n");
             ++failures;
         } else {
-            printf("[OK] handler channel: an opcode binds to its verb, the pointer reaches the "
-                   "plugin, and missing/double/old/absent are refused at load\n");
+            printf("[OK] handler channel: a plugin picks its numbers, the file keeps them, and "
+                   "missing/renumbered/old/absent/double are refused at load\n");
         }
         wmove::plugins::ClearHandlers();
     }

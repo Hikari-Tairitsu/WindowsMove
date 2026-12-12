@@ -71,13 +71,14 @@
  * cannot dispatch them, so the promise would be empty.
  *
  * The playback side has its own kind, WM_ENTRY_HANDLER: the compile side turns
- * the entry's verbs into rows of the event table, and the handler is called when
- * the playhead reaches them. That is the only channel where a plugin still runs
- * *after* the chart has been compiled -- everything else is baked into numbers,
- * text or bytes and plays without the plugin. Because of that, a handler owes the
- * kernel more: it has to declare which verbs it answers (`verbs`), it must be
- * able to rebuild its state when the player seeks backwards, and its failures are
- * reported at playback (`RUN3xxx`), not at parse time.
+ * the entry's declared events into rows of the file's handler table, and the
+ * handler is called when the playhead reaches them. That is the only channel where
+ * a plugin still runs *after* the chart has been compiled -- everything else is
+ * baked into numbers, text or bytes and plays without the plugin. Because of that,
+ * a handler owes the kernel more: it declares the event numbers and verbs it
+ * answers (`events`), it must be able to rebuild its state when the player seeks
+ * backwards, and its failures are reported at playback (`RUN3xxx`), not at parse
+ * time.
  */
 
 #ifndef WMOVE_PLUGIN_H
@@ -100,8 +101,12 @@ extern "C" {
  *      `verbCount`, and the playback-side structs (`WmEvent`, `WmClock`,
  *      `WmOut`) appear. A plugin built for 7 still has the same layout up to
  *      `curve`, but the entry table itself is read by index, so the number moves
- *      anyway. */
-#define WMOVE_PLUGIN_ABI 8
+ *      anyway.
+ * 9 -- `verbs` becomes `events` / `eventCount` of `WmEventDecl`: a handler now
+ *      states the *number* it answers as well as the verb, because the number is
+ *      the plugin's to choose and the file's to remember. A plugin built for 8
+ *      is refused (its array would be read as numbers, not names). */
+#define WMOVE_PLUGIN_ABI 9
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -126,14 +131,13 @@ typedef enum WmEntryKind {
      * because reducing such motion to the straight from/to of `animateParameter`
      * would change the shape of the path, not just its spelling. */
     WM_ENTRY_TRACK = 7,
-    /* Playback-side code. The entry's verbs become rows of the event table at
-     * compile time; when the playhead reaches one, the kernel calls `handler`.
-     *
-     * This is the only extension point that still runs after the chart has been
-     * compiled, which is exactly why it is the last one to arrive: it is not a
-     * way to make the .wmb smaller, it is a way to say "this moment does
-     * something only code can do" -- talk to another window, read the machine,
-     * decide while playing. Everything a handler does must therefore be
+    /* Playback-side code. The entry's declared events become rows of the file's
+     * handler table at compile time; when the playhead reaches one, the kernel
+     * calls `handler`. This is the only extension point that still runs after the
+     * chart has been compiled, which is exactly why it is the last one to arrive:
+     * it is not a way to make the .wmb smaller, it is a way to say "this moment
+     * does something only code can do" -- talk to another window, read the
+     * machine, decide while playing. Everything a handler does must therefore be
      * reproducible from (event, clock): the player may seek into the middle of a
      * chart and replay the events before that point to rebuild state, and it
      * will skip the ones flagged external. A handler that cannot survive being
@@ -141,8 +145,9 @@ typedef enum WmEntryKind {
      *
      * A handler entry does not bake: `expand` must be NULL, because the
      * arguments are already in the source and the compiler writes them into the
-     * payload as they are. It must declare its verbs (`verbs`, `verbCount`);
-     * those names are what the chart writes to produce an event. */
+     * payload as they are. It must declare its events (`events`, `eventCount`):
+     * each one's verb is what the chart writes, each one's number is what the
+     * file remembers. */
     WM_ENTRY_HANDLER = 8
 } WmEntryKind;
 
@@ -382,6 +387,35 @@ typedef struct WmOut {
 typedef int (*WmHandlerFn)(void* user, const WmEvent* event, const WmClock* clock,
                            WmOut* out, WmError* error);
 
+/* WM_ENTRY_HANDLER only: one event a handler answers.
+ *
+ * `opcode` is the number, and **the plugin picks it**. The kernel keeps
+ * 0x0001..0x00FF for itself, so pick 0x0100..0xFFFF. Choose once and never move
+ * it: the number is copied into every .wmb that mentions this event, and the
+ * player dispatches by looking the number up in that table -- not by counting
+ * plugins, not by load order. Two plugins claiming one number is refused when the
+ * second one registers (PLG3013), so the number space is a namespace shared by
+ * everyone installed, not a per-plugin index.
+ *
+ * `verb` is the spelling the chart writes (`blink`, `ping`), the whole name and
+ * not a pattern. The compiler turns `<verb>(…)` into an event carrying `opcode`,
+ * and writes the pair (opcode, verb) into the file's handler table so a reader
+ * can say which plugin a number belongs to without guessing.
+ *
+ * `flags` is how the event behaves when the player has to seek: 1 = pure (recompute
+ * from arguments), 2 = stateful (replay in order), 4 = external (skip on seek).
+ * The plugin states it because only the plugin knows whether its work can be done
+ * twice with the same result.
+ *
+ * A plugin that moves a verb to another number breaks files compiled against the
+ * old one: they record the old number, and the load is refused (PLG5008) rather
+ * than playing the wrong event. Treat the number as part of the verb's meaning. */
+typedef struct WmEventDecl {
+    unsigned short opcode;
+    unsigned char  flags;
+    const wchar_t* verb;
+} WmEventDecl;
+
 typedef struct WmEntry {
     const wchar_t* name;
     int            kind;
@@ -392,15 +426,15 @@ typedef struct WmEntry {
      * `expand`: the plugin has nothing to bake, because the kernel is the one
      * holding the sampling clock and the rows it writes. */
     WmCurveFn      curve;
-    /* WM_ENTRY_HANDLER only; NULL elsewhere. `verbs` lists the chart verbs this
-     * entry answers, `verbCount` of them, in any order. A verb name is the whole
-     * spelling the chart writes (`blink`, `ping`), not a prefix and not a
-     * pattern. The kernel refuses a handler whose verb it cannot resolve, and
-     * refuses a chart that would make two entries answer one verb, so the
-     * mapping from verb to handler is always a function. */
+    /* WM_ENTRY_HANDLER only; NULL elsewhere. `events` lists the events this
+     * entry answers, `eventCount` of them, in any order. Every one carries its
+     * own number and its chart verb; the kernel refuses an entry with no events,
+     * with a number in its own range, or with two events sharing a number or a
+     * verb -- within the plugin or against any other installed plugin -- so
+     * "opcode -> handler" and "verb -> handler" are both functions. */
     WmHandlerFn    handler;
-    const wchar_t* const* verbs;
-    int            verbCount;
+    const WmEventDecl* events;
+    int            eventCount;
 } WmEntry;
 
 typedef struct WmPluginInfo {

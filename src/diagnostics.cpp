@@ -134,10 +134,11 @@ const std::vector<CodeInfo> kCodes = {
     { L"PLG3007", Level::Error, L"扩展点重复提供" },
     { L"PLG3008", Level::Error, L"handler 缺回调" },
     { L"PLG3009", Level::Error, L"handler 多给了 expand" },
-    { L"PLG3010", Level::Error, L"handler 没声明动词" },
+    { L"PLG3010", Level::Error, L"handler 没声明事件" },
     { L"PLG3011", Level::Error, L"handler 动词为空" },
     { L"PLG3012", Level::Error, L"handler 字段放错" },
-    { L"PLG3013", Level::Error, L"handler 动词撞车" },
+    { L"PLG3013", Level::Error, L"事件号或动词撞车" },
+    { L"PLG3014", Level::Error, L"事件号占用内核段" },
 
     // PLG4xxx -- reserved for faults inside a plugin's own expand / render.
     // (Today those come up through the chart layer, quoting the plugin's words.)
@@ -150,6 +151,7 @@ const std::vector<CodeInfo> kCodes = {
     { L"PLG5005", Level::Error, L"插件读不懂数据" },
     { L"PLG5006", Level::Error, L"插件没有这个动词" },
     { L"PLG5007", Level::Error, L"一个动词绑了两个码" },
+    { L"PLG5008", Level::Error, L"事件号和插件不符" },
 
     // BIN1xxx -- reading and writing the file itself.
     { L"BIN1001", Level::Error, L"编译文件写不进" },

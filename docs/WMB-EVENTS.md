@@ -17,8 +17,9 @@
 **状态（2026-12-12）**：格式、读写、编译期产出三件都已落地——`SaveCompiled` / `LoadCompiled` 写读四段新数据，
 装载校验与 `BIN2010`/`BIN2012`/`BIN2013` 已生效；`CompileChart` 会为每个动画段按窗口发一条 `sample` 事件
 （payload 三个 `i32`：属性、起始行、结束行），并按第 8 节的四级键排序。
-插件侧契约也已落地（ABI 8）：`WM_ENTRY_HANDLER`、`WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn`、
-注册期的 `PLG3008`–`PLG3013`，以及装载期的 handler 表装订（`BindHandlers`，报 `PLG5001` / `PLG5003` / `PLG5006` / `PLG5007`）。
+插件侧契约也已落地（ABI 9）：`WM_ENTRY_HANDLER`、`WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn`、
+`WmEventDecl`（号由插件自报），注册期的 `PLG3008`–`PLG3014`，以及装载期的 handler 表装订
+（`BindHandlers`，报 `PLG5001` / `PLG5003` / `PLG5006` / `PLG5007` / `PLG5008`）。
 **还差两块**：播放器没有事件游标（第 10 节的四步仍是纸面），谱面里还没有能写出插件事件的语法，所以 handler 表目前只能由自测手工构造。
 `tween` 事件与 `RUN3xxx` 同样仍只是纸面。`BIN2011` 已随「顺序自动推导」删除。
 
@@ -27,7 +28,7 @@
 | 项 | 值 |
 | --- | --- |
 | 文件版本 | `v15`（`kVersion = 15`，magic 仍是 `WMB1`） |
-| 插件 ABI | `8`（`WMOVE_PLUGIN_ABI`；`WmEntry` 加 `handler` / `verbs` / `verbCount`，见第 9 节） |
+| 插件 ABI | `9`（`WMOVE_PLUGIN_ABI`；`WmEntry` 的 `events` 是 `WmEventDecl` 数组，号由插件挑，见第 9 节） |
 | 读 | 认 `v2`–`v15`，`v15` 之前的事件表当作空 |
 | 写 | 只写 `v15` |
 
@@ -178,14 +179,22 @@ payload 是一串 TLV：`u8 tag` + `u8 保留` + `u16 len` + `len` 字节。
 - 文件中不存任何依赖信息，运行期只按表内顺序执行，不做拓扑判断。
 - 隐式排序只存在于「作者没说话」的场合；作者一写 `=[operation:N]`，第 3 级自动让位。
 
-## 9. 插件侧（ABI 8）
+## 9. 插件侧（ABI 9）
 
-`WmEntry` 增三个成员，`WmPluginInfo` 不变：
+`WmEntry` 换三个成员，`WmPluginInfo` 不变：
 
 ```c
 /* 事件到达时调用一次。没有事件要处理就返回 1。 */
 typedef int (*WmHandlerFn)(void* user, const WmEvent* ev, const WmClock* clock,
                            WmOut* out, WmError* error);
+
+/* 一个事件：号由插件挑，文件记住，播放层照表找。 */
+typedef struct WmEventDecl {
+    unsigned short opcode;   /* 0x0100..0xFFFF */
+    unsigned char  flags;    /* 1 pure / 2 stateful / 4 external */
+    const wchar_t* verb;     /* 谱面里写的动词 */
+} WmEventDecl;
+
 typedef struct WmEntry {
     const wchar_t* name;
     int            kind;       /* 增 WM_ENTRY_HANDLER = 8 */
@@ -194,15 +203,20 @@ typedef struct WmEntry {
     WmExpandFn     render;
     WmCurveFn      curve;
     WmHandlerFn    handler;    /* WM_ENTRY_HANDLER only */
-    const wchar_t* const* verbs;   /* 本 entry 提供的动词名 */
-    int            verbCount;
+    const WmEventDecl* events; /* 本 entry 提供的事件 */
+    int            eventCount;
 } WmEntry;
 ```
 
-草稿里 `verbs` 写成「NULL 结尾」，落地时改成 `verbCount`：内核在注册时逐项检查，长度由调用方声明，
-不用担心谁忘了写结尾而让内核读出表外；也让「一项都没有」和「表没写结尾」成为两个能分别报出来的错误。
+**为什么号由插件挑**：号要是由编译器按出现顺序发，同一份谱面在两台机器上装插件的次序不同就会得到两套号，
+`.wmb` 不再自解释。插件自报 + 文件记账，「这一行是谁的」就写死在文件里；代价是作者要像对待 API 一样对待自己的号，
+装了多个插件时号是**共用命名空间**（撞号第二个注册就被 `PLG3013` 拒）。
 
-ABI 6 已经因为别的两件事落地过一次：`WmRequest::units`（内核的字面量读法，`motion` 用它接管 `movePosition`）与 `WmError::code`（插件可以把失败报回码表里已有的码）；ABI 7 又把 `emit_move` 换成带通道的 `emit_motion`（`motion` 借此接管 `controlSize` / `controlState`）。这两个版本都已经用掉了，handler 通道落在 8：`WmEntry` 加三个成员、`plugins.cpp` 装订 handler 表。详见 [`PLUGINS.md`](PLUGINS.md) 的 2.3 / 3.5 与第 10 节。
+草稿里 `verbs` 写成「NULL 结尾」，ABI 8 落地时改成 `verbCount`：内核在注册时逐项检查，长度由调用方声明，
+不用担心谁忘了写结尾而让内核读出表外；也让「一项都没有」和「表没写结尾」成为两个能分别报出来的错误。
+ABI 9 再把 `verbCount` 换成 `eventCount` + `WmEventDecl`：一个动词光有名字不够，播放层要的是号。
+
+ABI 6 已经因为别的两件事落地过一次：`WmRequest::units`（内核的字面量读法，`motion` 用它接管 `movePosition`）与 `WmError::code`（插件可以把失败报回码表里已有的码）；ABI 7 又把 `emit_move` 换成带通道的 `emit_motion`（`motion` 借此接管 `controlSize` / `controlState`）；ABI 8 是 handler 通道本身；ABI 9 把「谁定义号」交给插件。详见 [`PLUGINS.md`](PLUGINS.md) 的 2.3 / 3.5 与第 10 节。
 
 `WmEvent` 给 handler 的是**只读视图**，字段与文件里那条记录一一对应（顺序与宽度见第 3 节；`payloadLen` 用 `unsigned int`，
 与文件里的 `u32` 一致，不再借 `size_t`）：
@@ -239,14 +253,18 @@ handler 要记状态就记在自己那边；seek 重建时内核按第 10 节回
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
-| `opcode` | `u16` | `0x0100` 以上，本文件内唯一 |
+| `opcode` | `u16` | `0x0100` 以上，本文件内唯一，**由插件声明、编译器照抄** |
 | `plugin` | `u32` | 字符串池偏移，插件名 |
 | `verb` | `u32` | 字符串池偏移，动词名 |
 | `version` | `u32` | 编译时用的插件版本，装订时核对（打包成 `major * 100 + minor`，补丁号不参与：1.2 编的文件在 1.2.7 上照样播） |
 
-装载时逐条解析：插件没装 → `PLG5001`；动词查不到 → `PLG5006`；同一 `插件.动词` 被绑到两个码 → `PLG5007`；
-版本低于记录值 → `PLG5003`。四种都不在「事件真的来了」时才报，而是在打开文件时就把这份 `.wmb` 拒掉——
-一份指向不存在代码的文件，早失败比晚失败好。
+这张表是**权威对应表**：号属于哪一行、哪个插件、哪个动词，全写在这里。播放层打开文件时照表装订，
+不数插件、不看装载顺序——插件装得早晚、DLL 谁先谁都一样。
+
+装载时逐条解析：插件没装 → `PLG5001`；动词查不到 → `PLG5006`；动词在、号对不上 → `PLG5008`；
+同一 `插件.动词` 被绑到两个码 → `PLG5007`；版本低于记录值 → `PLG5003`。五种都不在「事件真的来了」时才报，
+而是在打开文件时就把这份 `.wmb` 拒掉——一份指向不存在代码的文件，早失败比晚失败好。
+号不符必须拒：插件换过号之后，那个号可能已经属于别的事件，硬播就是播错东西。
 解析成功后，播放器拿到的是 `const HandlerBinding*`（函数指针 + `user` + 出错的插件名），运行期不做字符串查找；
 `Deactivate()` 会清空全部绑定，因为那些指针指向的插件表已经不存在了。
 
@@ -296,7 +314,8 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
 | --- | --- | --- | --- |
 | `PLG5006` | 装配 | handler 表里的动词，插件没提供 | 已落 |
 | `PLG5007` | 装配 | 同一个 `插件.动词` 被绑到两个码 | 已落 |
-| `PLG3008`–`PLG3013` | 注册 | handler 缺回调 / 多给 `expand` / 没声明动词 / 动词为空 / 字段放错 / 同插件内动词撞车 | 已落 |
+| `PLG5008` | 装配 | 插件还答这个动词，但号与文件记的不符 | 已落 |
+| `PLG3008`–`PLG3014` | 注册 | handler 缺回调 / 多给 `expand` / 没声明事件 / 动词为空 / 字段放错 / 号或动词撞车 / 号占内核段 | 已落 |
 | `BIN2010` | 装载 | 事件表损坏：越界偏移、时间倒序、`eventCount` 对不上 | 已落 |
 | `BIN2012` | 装载 | `mode` 不认识（含 v15 写到 `1`） | 已落 |
 | `BIN2013` | 编译 | 插件 opcode 超过 `0xFFFF` 或 handler 数超限 | 已落 |
@@ -342,6 +361,8 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
      等求值器上线再发，而不是现在先写一份用不上的。
 3. 播放器加游标与分派，`sample` 事件走现有 `SampleCompiled`，行为与 v14 对拍。（未做）
 4. ABI 8：`WmEntry` 加 `handler` / `verbs` / `verbCount`，`plugins.cpp` 装订 handler 表。（已做：契约 + 注册校验 + `BindHandlers`）
+   - ABI 9 紧接着把 `verbs` 换成 `events` / `eventCount`（`WmEventDecl`）：号由插件自报、编译器照抄进 handler 表，
+     装载时按表核对（不符报 `PLG5008`）。这样播放层只认表，不认装载顺序。（已做）
    - 还缺一件：谱面里写出插件事件的语法。handler 表能被装订，但编译器还没有产出它的来源，
      所以现在只有自测能手工程造一份表；语法定下来之前不写死。
 5. `--diff` 扩成「同谱 bake 两次、一次走事件一次走直读」的对拍。（未做）

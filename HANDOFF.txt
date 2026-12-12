@@ -11,7 +11,7 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v15（事件表）；插件 ABI 8（handler 通道的契约与装订已落地，播放器游标还没做）；
+当前状态：`.wmb` v15（事件表）；插件 ABI 9（事件号由插件自报、`.wmb` 记账，handler 通道已装订，播放器游标还没做）；
 谱面侧新增尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval`，这版只实现 `sample`，其余报 `WM6011`）；
 随构建产出的插件三个（`basic-shapes` 1.1、
 `path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1；
@@ -4847,3 +4847,55 @@ movePosition 已在 ABI 6 那轮搬完，本轮搬剩下两个，顺手把"一�
    下一轮要拍板的是"动词即事件"还是显式内核动词（HANDOFF 上一节第五段有提案）。
 3. 播放器游标仍未写，RUN3001..3005 仍未进 kCodes。
 - 错误模拟（故障注入类自测）继续搁置，用户没让开工。
+
+================================================================
+2026-12-12 事件号归插件：ABI 9，文件记账，播放层不认顺序
+================================================================
+
+一、用户口径
+- "插件在需要的情况下注册事件编号，这时候就可以使用已有的编译逻辑和解析逻辑
+  （即以事件表为驱动）。"
+- 我问号段归谁（插件自报 / 内核分段 / 名哈希），用户答："把对应表记下来，
+  防止播放层因为插件顺序卡住。"
+=> 结论：号由插件自报，编译器照抄进 .wmb 的 handler 表；那张表是权威对应表，
+   播放层照表装订，不数插件、不看装载顺序。
+
+二、为什么不能由编译器发号
+编译器按"首次出现顺序"发号，意味着同一份谱面在两台机器上装插件的次序不同就会得到
+两套号，.wmb 不再自解释。插件自报 + 文件记账，等于把"这一行是谁的"写死在文件里；
+代价是作者要像对待 API 一样对待自己的号（换号 = 换含义）。
+
+三、落地（ABI 9）
+- include/wmove_plugin.h：WMOVE_PLUGIN_ABI 9；新增 WmEventDecl
+  { unsigned short opcode; unsigned char flags; const wchar_t* verb; }；
+  WmEntry 的 verbs/verbCount 换成 events/eventCount。
+- src/plugins.h：EventDecl{opcode, flags, verb}；Entry::events 取代 verbs；
+  HandlerBinding 加 flags（供播放层判 seek 行为）。
+- src/plugins.cpp 注册期：
+  PLG3010 没声明事件 / PLG3011 空动词 / PLG3014 号占内核段（< 0x0100）/
+  PLG3013 号撞号或动词撞动词。撞号有两种来源，分别报：
+    a) 同一个 entry 内两项同号；
+    b) 跨插件——遍历 Table() 里所有已装插件，第二个注册的被拒。
+  这一点是本轮补过的一个 bug：最初只查同插件内（种在 plugin.entries 循环里），
+  自测的 numberTaken 用例暴露后补了一段对 Table() 的全局检查。
+- BindHandlers：按 (plugin, verb) 找到 decl 之后核对 decl->opcode == row.opcode，
+  不符报新码 PLG5008（插件换过号）。不硬播：那个号现在可能属于别的事件。
+- diagnostics.cpp：PLG3010 话术改"没声明事件"、PLG3013 改"事件号或动词撞车"、
+  新增 PLG3014 / PLG5008。
+
+四、验证
+- build [OK]（E:\DoubaoScratch\tmp\build50.out）。build48 挂过一次：
+  selftest 里留着旧的 const wchar_t* clash[] 变量没人用（C4189 -> /WX 当错误）。
+- --selftest 0 failure。"handler channel" 用例扩成：号自报后装订成功、指针真能调到
+  插件、缺动词/换号/版本低/没装/双绑全被拒；注册侧七条各一例（缺回调、多给 expand、
+  没声明、空动词、字段放错、号占内核段、同 entry 同号、跨插件同号）。
+- 14 张谱面 --check / --diff 全过（events 与 operation 的用例也在其中）。
+
+五、遗留（下一轮入口）
+1. 插件事件的谱面语法仍未定。handler 表能被装订，但没有编译器写它的来源；
+   自测里那张表是手搓的。语法定下来之前不写死。
+2. 播放器游标仍未写，RUN3001..3005 仍未进 kCodes。
+3. 号冲突只在"两个插件都装着"时才看得见：一个谱面用到插件 A(0x0100)，
+   机器上还装着插件 B(0x0100) 但谱面没用 B —— 现在装载期会因 B 占号而让 A 的
+   注册失败。这是有意的（共用命名空间），但作者要意识到"装了什么"也影响局面；
+   真要解决得引入号段分配，本轮不做。

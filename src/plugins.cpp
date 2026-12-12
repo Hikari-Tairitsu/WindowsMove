@@ -179,19 +179,21 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 L"function 要填 WmEntry::curve，把进度映射成缓动值");
                 return false;
             }
-            if (raw.handler != nullptr || raw.verbs != nullptr || raw.verbCount != 0) {
+            if (raw.handler != nullptr || raw.events != nullptr || raw.eventCount != 0) {
                 error = Problem(L"PLG3012", where,
                                 L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                L"” 不是 handler，却给了 handler 或 verbs",
-                                L"handler / verbs 只属于 handler 扩展点");
+                                L"” 不是 handler，却给了 handler 或 events",
+                                L"handler / events 只属于 handler 扩展点");
                 return false;
             }
         } else if (entry.kind == Kind::Handler) {
             // A handler is the other kind that bakes nothing -- but for the
             // opposite reason: what it does is decided while playing, so there is
             // no text to write at compile time. What it must declare instead is
-            // the set of verbs the chart may write to reach it, because the
-            // compiler needs that set to turn a statement into an event row.
+            // the set of events the chart may write to reach it -- verb, number
+            // and seek behaviour -- because the compiler needs the pair to turn a
+            // statement into a row, and the player needs the number to find this
+            // callback again in a file compiled on some other machine.
             if (raw.handler == nullptr) {
                 error = Problem(L"PLG3008", where,
                                 L"插件 “" + plugin.name + L"” 的 “" + raw.name +
@@ -207,32 +209,60 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 L"要展开就用 statement 扩展点");
                 return false;
             }
-            if (raw.verbs == nullptr || raw.verbCount <= 0) {
+            if (raw.events == nullptr || raw.eventCount <= 0) {
                 error = Problem(L"PLG3010", where,
                                 L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                L"” 没有声明它答哪些动词",
-                                L"填 WmEntry::verbs（动词名数组），否则谱面没法写出这个事件");
+                                L"” 没有声明它答哪些事件",
+                                L"填 WmEntry::events（WmEventDecl 数组：号、flags、动词），"
+                                L"否则谱面没法写出这个事件");
                 return false;
             }
-            for (int v = 0; v < raw.verbCount; ++v) {
-                const wchar_t* verb = raw.verbs[v];
-                if (verb == nullptr || verb[0] == L'\0') {
+            for (int v = 0; v < raw.eventCount; ++v) {
+                const WmEventDecl& decl = raw.events[v];
+                if (decl.verb == nullptr || decl.verb[0] == L'\0') {
                     error = Problem(L"PLG3011", where,
                                     L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                    L"” 的动词表里有一个空名字",
-                                    L"verbs 里每一项都要是非空的动词名");
+                                    L"” 的事件表里有一个空动词",
+                                    L"events 里每一项都要是非空的动词名");
                     return false;
                 }
-                bool repeat = false;
-                for (const std::wstring& seen : entry.verbs) {
-                    if (SameName(seen, verb)) {
-                        repeat = true;
-                        break;
+                if (decl.opcode < kOpPluginBase) {
+                    // The kernel owns 0x0001..0x00FF and dispatches those itself.
+                    // A plugin number down there would be either dead or a
+                    // hijack, and both are worth refusing at the door.
+                    error = Problem(L"PLG3014", where,
+                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                    L"” 把事件号 " + std::to_wstring(decl.opcode) +
+                                    L" 给了动词 “" + decl.verb + L"”",
+                                    L"0x0001..0x00FF（即 1..255）是内核自己的号；"
+                                    L"插件从 256（0x0100）起挑一个号");
+                    return false;
+                }
+                for (const EventDecl& seen : entry.events) {
+                    if (seen.opcode == decl.opcode) {
+                        error = Problem(L"PLG3013", where,
+                                        L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                        L"” 把号 " + std::to_wstring(decl.opcode) +
+                                        L" 给了两个事件（“" + seen.verb + L"” 和 “" +
+                                        decl.verb + L"”）",
+                                        L"一个号只能有一个事件：号是播放层找回调的键，"
+                                        L"撞了就没法说这条事件该由谁来办");
+                        return false;
+                    }
+                    if (SameName(seen.verb, decl.verb)) {
+                        error = Problem(L"PLG3013", where,
+                                        L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                        L"” 把动词 “" + decl.verb + L"” 给了两个号",
+                                        L"一个动词只能产生一种事件：给其中一个换名字，"
+                                        L"或者把两个号合成一个");
+                        return false;
                     }
                 }
-                if (!repeat) {
-                    entry.verbs.emplace_back(verb);
-                }
+                EventDecl added;
+                added.opcode = decl.opcode;
+                added.flags = decl.flags;
+                added.verb = decl.verb;
+                entry.events.push_back(std::move(added));
             }
             entry.handler = raw.handler;
         } else {
@@ -252,14 +282,14 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 L"曲线只属于 function 扩展点，其余种类删掉 curve 字段");
                 return false;
             }
-            if (raw.handler != nullptr || raw.verbs != nullptr || raw.verbCount != 0) {
+            if (raw.handler != nullptr || raw.events != nullptr || raw.eventCount != 0) {
                 // Same rule as `curve` above: a field this kind cannot use is a
                 // misunderstanding, and quietly ignoring it would hide it until
                 // the plugin author wonders why nothing happens.
                 error = Problem(L"PLG3012", where,
                                 L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                L"” 不是 handler，却给了 handler 或 verbs",
-                                L"handler / verbs 只属于 handler 扩展点");
+                                L"” 不是 handler，却给了 handler 或 events",
+                                L"handler / events 只属于 handler 扩展点");
                 return false;
             }
         }
@@ -293,19 +323,70 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 L"同一种扩展点里名字不能重复（大小写不敏感）");
                 return false;
             }
-            // A verb has to name exactly one handler, or the compiler could not
-            // say which entry an event belongs to. The planner refuses such a
-            // file too (PLG5006/PLG5007); catching it here names the plugin
-            // author's mistake instead of the chart's.
+            // A number has to name exactly one handler, and so does a verb, or
+            // the compiler could not say which entry an event belongs to and the
+            // player could not say who answers a number. The numbers are a
+            // namespace shared by every installed plugin -- not a per-plugin
+            // index -- so this check is the only thing standing between two
+            // plugins that both picked 256. The planner refuses such a file too
+            // (PLG5006/PLG5007); catching it here names the plugin author's
+            // mistake instead of the chart's.
             if (entry.kind == Kind::Handler && seen.kind == Kind::Handler) {
-                for (const std::wstring& verb : entry.verbs) {
-                    for (const std::wstring& other : seen.verbs) {
-                        if (SameName(verb, other)) {
+                for (const EventDecl& decl : entry.events) {
+                    for (const EventDecl& other : seen.events) {
+                        if (decl.opcode == other.opcode) {
                             error = Problem(L"PLG3013", where,
                                             L"插件 “" + plugin.name + L"” 的 “" + seen.name +
-                                            L"” 和 “" + entry.name + L"” 都答动词 “" + verb + L"”",
+                                            L"” 和 “" + entry.name + L"” 都用了事件号 " +
+                                            std::to_wstring(decl.opcode),
+                                            L"号是全局的：换一个，或者把两个扩展点合并。"
+                                            L"0x0100 起，装着的每个插件都看得见这个空间");
+                            return false;
+                        }
+                        if (SameName(decl.verb, other.verb)) {
+                            error = Problem(L"PLG3013", where,
+                                            L"插件 “" + plugin.name + L"” 的 “" + seen.name +
+                                            L"” 和 “" + entry.name + L"” 都答动词 “" +
+                                            decl.verb + L"”",
                                             L"一个动词只能由一个 handler 答；改名，或者合并成一个扩展点");
                             return false;
+                        }
+                    }
+                }
+            }
+        }
+        // And the numbers are one namespace across *every* installed plugin, not
+        // only within the one being registered: two plugins picking 256 would
+        // leave the file's handler table ambiguous about who answers it.
+        if (entry.kind == Kind::Handler) {
+            for (const Plugin& other : Table()) {
+                for (const Entry& otherEntry : other.entries) {
+                    if (otherEntry.kind != Kind::Handler) {
+                        continue;
+                    }
+                    for (const EventDecl& mine : entry.events) {
+                        for (const EventDecl& theirs : otherEntry.events) {
+                            if (mine.opcode == theirs.opcode) {
+                                error = Problem(L"PLG3013", where,
+                                                L"插件 “" + other.name + L"” 已经用掉了事件号 " +
+                                                std::to_wstring(mine.opcode) + L"（“" +
+                                                otherEntry.name + L"”." + theirs.verb + L"），"
+                                                L"插件 “" + plugin.name + L"” 又把它给了 “" +
+                                                entry.name + L"”." + mine.verb,
+                                                L"号是全局的：换一个。0x0100 起，装着的每个插件"
+                                                L"都看得见这个空间");
+                                return false;
+                            }
+                            if (SameName(mine.verb, theirs.verb)) {
+                                error = Problem(L"PLG3013", where,
+                                                L"插件 “" + other.name + L"” 的 “" +
+                                                otherEntry.name + L"” 和插件 “" + plugin.name +
+                                                L"” 的 “" + entry.name + L"” 都答动词 “" +
+                                                mine.verb + L"”",
+                                                L"一个动词只能由一个 handler 答；改名，或者"
+                                                L"把两个扩展点合并");
+                                return false;
+                            }
                         }
                     }
                 }
@@ -1022,13 +1103,15 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
             return false;
         }
         const Entry* entry = nullptr;
+        const EventDecl* decl = nullptr;
         for (const Entry& e : plugin->entries) {
             if (e.kind != Kind::Handler) {
                 continue;
             }
-            for (const std::wstring& verb : e.verbs) {
-                if (SameName(verb, row.verb)) {
+            for (const EventDecl& d : e.events) {
+                if (SameName(d.verb, row.verb)) {
                     entry = &e;
+                    decl = &d;
                     break;
                 }
             }
@@ -1036,11 +1119,23 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
                 break;
             }
         }
-        if (entry == nullptr || entry->handler == nullptr) {
+        if (entry == nullptr || decl == nullptr || entry->handler == nullptr) {
             error = Problem(L"PLG5006", row.plugin,
                             L"这份 .wmb 要插件 “" + row.plugin + L"” 执行动词 “" + row.verb +
                             L"”，但装着的这个插件没有提供它",
                             L"换上编译时用的那个插件，或者用当前插件重新 --compile");
+            return false;
+        }
+        if (decl->opcode != row.opcode) {
+            // The plugin answers this verb, but on a different number than the one
+            // this file recorded. Playing it anyway would send the event to
+            // whatever that number means now -- a wrong event is worse than none.
+            error = Problem(L"PLG5008", row.plugin,
+                            L"这份 .wmb 里 “" + row.plugin + L"." + row.verb + L"” 的号是 " +
+                            std::to_wstring(row.opcode) + L"，插件现在用的是 " +
+                            std::to_wstring(decl->opcode),
+                            L"插件换过事件号。换上编译时用的那个插件，或者重新 --compile 一次；"
+                            L"号一旦发出去就不该再动");
             return false;
         }
         if (VersionCode(plugin->version) < row.version) {
@@ -1057,6 +1152,7 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
         }
         HandlerBinding binding;
         binding.opcode = row.opcode;
+        binding.flags = decl->flags;
         binding.fn = entry->handler;
         binding.user = entry->user;
         binding.plugin = row.plugin;
