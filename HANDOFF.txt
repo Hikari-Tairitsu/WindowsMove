@@ -4488,3 +4488,64 @@ CHANGELOG 新增一节。
 
 下一步候选：对象位置的跨系统过渡（若要支持，需要定"反算回对象单位"的口径）、live 求值器再发 tween 事件、
 播放器按事件表分派。
+
+================================================================================
+2026-12-12 transform 泛化（追击）：对象侧也是跨坐标系
+================================================================================
+
+用户一句话纠正了上一版的口径：「transform 最初的目的就是跨坐标系」。上一版对对象用的是
+「在对象自己的坐标系里按裸数字插值，并拒绝对象轨迹自带 <transform>」，这等于让对象侧
+退化成普通补间，跨坐标系这件事白丢了。本区块是返工后的实现与验证。
+
+语义（现在的口径）
+- 「一对过渡」= 一次跨坐标系。两侧各自在**自己那一侧声明的坐标系**里求值：
+  screen 的原点是屏幕左上角，window(N) 的原点是该窗口此刻的锚点（默认中心），object(N) 是对象中心。
+- 两侧先各自换成**屏幕像素**，再按 w 混合，最后换回对象自己的单位
+  （space: view → 相对它的显示窗口；space: screen → 屏幕像素）。
+- **系统只换原点，不换数字的单位**：数值仍然按它原本的单位解释（pt 就按对象框/屏幕的比例算），
+  只是搬到那个系统的原点去。跟窗口轨迹的读法完全一致（窗口轨迹也走 InSystemX/InSystemY）。
+- 于是同一串数字写在 window(N) 里会跟着窗口走，写在 screen 里就钉在屏幕上——这正是跨坐标系
+  想表达的东西。
+
+结构（chart.h）
+- `BlendTrack` 增 `bool sysA / sysB`：对象侧可以没有系统（没写 <transform> 也没被块盖章），
+  窗口侧总有。`AttachWindowTrack` / `AttachObjectTrack` 都改成收 per-side 系统并写进去。
+
+解析侧（chart.cpp）
+- `AttachObjectTrack` 不再拒绝"对象位置过渡带 <transform>"，只校验 x、y 落在同一个系统里（WM6005），
+  并写入 coordA/sysA 或 coordB/sysB。
+- `}~>{` 分支恢复：A 块所有 call 盖 `hasTransform = true`，`second.hasTransform = true`
+  （from = to = 块的 toCoord），对象语句因此能拿到块的系统。
+- 对象分支：`objTransform = call.hasTransform`（不再区分 wroteTransform）；`WM6003`（非自由对象带
+  transform 必须先声明坐标系）加 `call.transform < 0` 条件，让 pair 成员豁免。
+- pair 收口：删掉"对象两条轨迹要同一单位（比例 vs 像素）"的 WM6006——两侧各自换像素之后可以混。
+
+采样侧（chart.cpp，SampleObjectDepth 里 pair 段）
+- `homeX/homeY`：自由对象用 base，否则用显示窗口的 home.left/top；
+  `FrameShiftX(cs, hasSystem)` = OriginOf(cs).x - homeX（screen 或没有系统时为 0）。
+- 每侧：`SidePx = SX/SY(值, 该侧 percent) + FrameShift`；`px = pa + (pb - pa) * w`；
+  再用 `UnX/UnY` 反算回对象单位，`out.x = UnX(px) - anchorX*width`，`sx = SX(out.x, xPct)`。
+- 注意：window(N) 的原点是**锚点（中心）**，不是左上角。所以「x=60 读在 window(1)」是
+  「window(1) 锚点往右 60 像素」。这一点和窗口轨迹一致，自测的期望值也是按它算的。
+
+验证（本轮实跑）
+- build.bat → [OK] built（/W4 /WX 无警告）。
+- --selftest → [PASS] 0 failure。13f1 用例已按跨坐标系重写：窗口 0 在 (200,100)、窗口 1 在 (900,400)
+  宽 200 高 100（锚点 (1000,450)）；A 侧值 (60,60)→(160,160) 读在 window(1)、B 侧 (900,300)→(1000,400)
+  读在 screen；混合后对象 x = 860 → 930 → 1000、y = 410 → 405 → 400（屏幕像素混合后减对象锚点）。
+  如果对象侧还按裸数字插值，这里会是 60/110/160 一类的数，测不过。
+- charts 14 个 .wmc 全部 --check / --compile / --diff 通过；pair-multi 的 --diff 偏差 0.00
+  （position / size / objects / outline 全 0）。
+- charts/demo/pair-multi.wmc 重写：第一对两窗口（A 读 screen、B 读 window(2)），第二对对象 x、y
+  （两侧都读 screen），六条轨道，两块书写顺序故意不同；对象改成 px 值，不再用比例。
+
+文档：SYNTAX.md 7.3 改成跨坐标系说法（并删掉"对象两侧必须同单位""对象轨迹不能自带 transform"）；
+ERRORS.md WM6006 删除"一边按比例一边按像素"文案与反查表那一行；CHANGELOG 本节改写。
+
+踩坑记录
+- 自测期望值一开始按"窗口左上角当原点"算，差 100 px；调试时临时在 pair 采样里打 home/pa/pb/w
+  （getenv_s 探测，MSVC 下 getenv 会撞 C4996 并被 /WX 判成错误），确认 OriginOf(window) 用的是锚点。
+- 比例对象的"数字单位"仍是它自己所在窗口/屏幕的比例，只换原点；若要"数字也按目标系统尺寸解释"，
+  需要 OriginOf 之外的尺寸信息，目前没有——先按"只换原点"落。
+
+下一步候选：live 求值器（届时才发 tween 事件）、播放器按事件表分派 handler、插件能力分层落地。

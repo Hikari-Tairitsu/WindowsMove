@@ -978,25 +978,28 @@ int RunSelfTest() {
         }
 
         // 13f1) A pair drives every position animation, not just a window's path:
-        // an object's x is a position too, and both axes of one object in one
-        // block are two tracks, not two blocks.
+        // an object's x is a position too, and a pair is a crossing of two systems,
+        // so the two ends of an object's axis are read where each side says they
+        // are. Window 1 sits 700 px to the right of window 0, so the same numbers
+        // written in window(1) land 700 px further right than in screen.
         {
             const wchar_t* pairBody =
                 L"Units:ms\nDuration:2000\nCoordUnits:px\n"
-                L"createWindow(index: 0, x: 0, y: 0, width: 800, height: 600, layer: 0)\n"
+                L"createWindow(index: 0, x: 200, y: 100, width: 800, height: 600, layer: 0)\n"
+                L"createWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
                 L"createColor(index: 1, type: pure, rgb: \"#4CC9F0\", transparent: 0)\n"
                 L"createObject(index: 0, window: 0, space: view,\n"
                 L"             shape: (type: rect),\n"
-                L"             size: (width: 0.10, height: 0.10),\n"
-                L"             position: (x: 0.10, y: 0.10, layer: 0),\n"
+                L"             size: (width: 120, height: 120),\n"
+                L"             position: (x: 60, y: 60, layer: 0),\n"
                 L"             fill: (type: color, color: 1))\n";
             const wchar_t* objPair =
-                L"<transform=(screen, screen)>{\n"
+                L"<transform=(window(1), screen)>{\n"
                 L"    animateParameter(0, 2000, object: obj(0), parameter: (object.x, object.y),\n"
-                L"                     value: ((0.10, 0.10), (0.30, 0.30)))\n"
+                L"                     value: ((60, 60), (160, 160)))\n"
                 L"}~>{\n"
                 L"    animateParameter(0, 2000, object: obj(0), parameter: (object.x, object.y),\n"
-                L"                     value: ((0.60, 0.60), (0.80, 0.80)))\n"
+                L"                     value: ((900, 300), (1000, 400)))\n"
                 L"}\n";
             wmove::Chart oc;
             std::wstring objErr;
@@ -1005,10 +1008,19 @@ int RunSelfTest() {
             const wmove::ObjectGeometry g0 = wmove::SampleObject(oc, 0.0, 0);
             const wmove::ObjectGeometry gm = wmove::SampleObject(oc, 1000.0, 0);
             const wmove::ObjectGeometry g1 = wmove::SampleObject(oc, 2000.0, 0);
-            // Laid over the same span, the blend leaves A and enters B: 0.10 -> 0.45 -> 0.80.
-            const bool blended = built && std::fabs(g0.x - 0.10) < 0.01 &&
-                                 std::fabs(gm.x - 0.45) < 0.02 &&
-                                 std::fabs(g1.x - 0.80) < 0.01 && g0.xPercent == g1.xPercent;
+            // Window 1 is anchored at (1000, 450) and window 0 at (200, 100), so
+            // the same numbers written on side A land 800 px right and 350 px down
+            // compared with the screen: reading a side in a system moves the point,
+            // it does not reinterpret the unit. In screen px A runs x 1060 -> 1160
+            // and B runs 1100 -> 1200, so the blend reads 1060 -> 1130 -> 1200 and
+            // the object, anchored at x = 200, reports 860 -> 930 -> 1000;
+            // likewise y 410 -> 405 -> 400.
+            const bool blended = built && std::fabs(g0.x - 860.0) < 1.0 &&
+                                 std::fabs(gm.x - 930.0) < 1.0 &&
+                                 std::fabs(g1.x - 1000.0) < 1.0 && !g0.xPercent &&
+                                 std::fabs(g0.y - 410.0) < 1.0 &&
+                                 std::fabs(gm.y - 405.0) < 1.0 &&
+                                 std::fabs(g1.y - 400.0) < 1.0;
             // A statement with no position has no side, so it is not quietly played
             // as an ordinary animation inside a pair.
             wmove::Chart bc;
@@ -1029,8 +1041,8 @@ int RunSelfTest() {
                        g0.x, gm.x, g1.x, refused ? 1 : 0, objErr.c_str());
                 ++failures;
             } else {
-                printf("[OK] transform covers object position: x leaves A and enters B, "
-                       "a size has no side\n");
+                printf("[OK] transform covers object position: the two ends meet in screen px "
+                       "across systems, a size has no side\n");
             }
         }
 

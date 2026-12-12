@@ -3660,12 +3660,14 @@ bool AttachObjectTrack(TransformSegment& tr, int slot, const ObjectParamSegment&
                        L"transform 块里只放位置动画：对象的 x / y 可以，其它参数不行");
         return false;
     }
-    // An object's x and y are numbers in the object's own frame; a pair blends
-    // them as they are, so a side cannot bring its own coordinate system along --
-    // two systems would make the two ends incomparable.
-    if (seg.hasTransform) {
+    // A side is read in one system, exactly like a window path: the pair is the
+    // crossing of two systems, so an object side may name its own (or inherit the
+    // block's). `x` and `y` of one side cannot live in two different systems --
+    // there would be no single place to read the number from.
+    if (seg.hasTransform &&
+        (seg.fromCoord.kind != seg.toCoord.kind || seg.fromCoord.index != seg.toCoord.index)) {
         error = AtCode(L"WM6005", line,
-                       L"对象位置过渡不能带 <transform>：两边都在对象自己的坐标系里");
+                       L"transform 块里的语句要固定在一个坐标系里，写成 <transform:((S), (S))>");
         return false;
     }
     BlendTrack* track = FindTrack(tr, BlendKind::ObjectParam, seg.object, seg.prop);
@@ -3679,6 +3681,13 @@ bool AttachObjectTrack(TransformSegment& tr, int slot, const ObjectParamSegment&
     }
     if (!AttachSide(tr, *track, slot, line, error)) {
         return false;
+    }
+    if (slot == 0) {
+        track->coordA = seg.fromCoord;
+        track->sysA = seg.hasTransform;
+    } else {
+        track->coordB = seg.fromCoord;
+        track->sysB = seg.hasTransform;
     }
     ObjectParamSegment& dst = (slot == 0) ? track->a.param : track->b.param;
     dst = seg;
@@ -4306,6 +4315,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             for (size_t k = closed.firstCall; k < calls.size(); ++k) {
                 calls[k].transform = index;
                 calls[k].transformSlot = 0;
+                calls[k].hasTransform = true;
                 calls[k].fromCoord = closed.fromCoord;
                 calls[k].toCoord = closed.fromCoord;
             }
@@ -4316,6 +4326,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             second.windows = closed.windows;
             second.firstCall = calls.size();
             second.reference = closed.reference;
+            second.hasTransform = true;
             second.fromCoord = closed.toCoord;
             second.toCoord = closed.toCoord;
             second.transform = index;
@@ -6451,12 +6462,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 // animateParameter(object: obj(3)): the object's own geometry.
                 // Values stay in the declaration's units (percent stays percent),
                 // so there is no toX/toY conversion here.
-                // A pair's coordinate systems belong to the windows it moves: an
-                // object's x and y are numbers in the object's own frame, so a
-                // `<transform=(A,B)>` inherited from the block says nothing here
-                // and must not be mistaken for one written on this statement.
-                const bool objTransform =
-                    call.hasTransform && !(call.transform >= 0 && !call.wroteTransform);
+                // A pair's systems are the whole point of a pair: they are read here just as
+                // they are for a window path, so an object side may name a system (or
+                // inherit the block's) and the numbers are read there.
+                const bool objTransform = call.hasTransform;
                 for (const int slot : slots) {
                     if (slot == 4) {
                         error = AtCode(L"WM7007", call.line, L"animateParameter 指向对象时不支持 bpm");
@@ -6475,7 +6484,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                                   L" 还没有用 createObject 声明");
                     return false;
                 }
-                if ((objTransform || call.reference >= 0) && !shape->freeSpace) {
+                // A pair crosses systems by construction, so it does not need the object to
+                // declare one for itself: the conversion is what the pair is for.
+                if ((objTransform || call.reference >= 0) && !shape->freeSpace &&
+                    call.transform < 0) {
                     error = AtCode(L"WM6003", call.line, L"操作组 " + std::to_wstring(call.group) +
                                                   L" 用的是显示窗口的客户区坐标；先在 createObject 里 "
                                                   L"用 <reference> 或 <transform> 选好坐标系");
@@ -7448,13 +7460,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (std::fabs(aStart - bStart) > 0.5 || std::fabs(aEnd - bEnd) > 0.5) {
                 error = AtCode(L"WM6006", tr.line,
                                L"transform 的两条" + what + L"要同一时间段");
-                return false;
-            }
-            if (track.kind == BlendKind::ObjectParam &&
-                track.a.param.percent != track.b.param.percent) {
-                error = AtCode(L"WM6006", tr.line,
-                               L"transform 的两条" + what +
-                                   L"要同一单位：一边按比例、一边按像素配不成一对");
                 return false;
             }
             if (track.kind == BlendKind::WindowPosition) {
@@ -8705,9 +8710,55 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
         }
     }
 
-    // A transform pair can drive this object's x or y just as it drives a
-    // window: the two ends are blended where they were written -- the object's
-    // own frame -- and the result is simply this channel's animation.
+    // A transform pair drives this object's x or y just as it drives a window.
+    // Each side is read in its own system -- that is what a pair is for -- so the
+    // two ends meet in screen pixels, where they are comparable, and the blend is
+    // carried back into the object's own unit afterwards. A side names a frame,
+    // not a unit: the number keeps the object's own unit and is placed in that
+    // frame, which is exactly what "read in another system" means.
+    const double homeX = obj->freeSpace ? base.x : home.left;
+    const double homeY = obj->freeSpace ? base.y : home.top;
+    const auto FrameShiftX = [&](const CoordSystem& cs, bool hasSystem) {
+        if (!hasSystem || cs.kind == CoordKind::Screen) {
+            return 0.0;
+        }
+        const CoordOrigin o = OriginOf(chart, tMs, cs, depth + 1);
+        return o.ok ? o.x - homeX : 0.0;
+    };
+    const auto FrameShiftY = [&](const CoordSystem& cs, bool hasSystem) {
+        if (!hasSystem || cs.kind == CoordKind::Screen) {
+            return 0.0;
+        }
+        const CoordOrigin o = OriginOf(chart, tMs, cs, depth + 1);
+        return o.ok ? o.y - homeY : 0.0;
+    };
+    const auto ValueOf = [&](const ObjectParamSegment& p, double local) {
+        const double span = p.endMs - p.startMs;
+        double u = (span > 0.0) ? (local - p.startMs) / span : 1.0;
+        u = std::clamp(u, 0.0, 1.0);
+        return p.from + (p.to - p.from) * u;
+    };
+    // Screen pixel back to the number SX/SY would turn into that pixel.
+    const auto UnX = [&](double px) {
+        if (obj->freeSpace) {
+            return (chart.coords == CoordUnits::Percent) ? (px - base.x) / Screen().w
+                                                         : px - base.x;
+        }
+        if (!home.ok) {
+            return (chart.coords == CoordUnits::Percent) ? (px - Screen().left) / Screen().w : px;
+        }
+        return xPct ? (px - home.left) / home.w : (px - home.left);
+    };
+    const auto UnY = [&](double px) {
+        if (obj->freeSpace) {
+            return (chart.coords == CoordUnits::Percent) ? (px - base.y) / Screen().h
+                                                         : px - base.y;
+        }
+        if (!home.ok) {
+            return (chart.coords == CoordUnits::Percent) ? (px - Screen().top) / Screen().h : px;
+        }
+        return yPct ? (px - home.top) / home.h : (px - home.top);
+    };
     for (const TransformSegment& tr : chart.transforms) {
         for (const BlendTrack& track : tr.tracks) {
             if (track.kind != BlendKind::ObjectParam || track.index != objectIndex) {
@@ -8718,24 +8769,25 @@ ObjectGeometry SampleObjectDepth(const Chart& chart, double tMs, int objectIndex
             if (!BlendPhase(chart, tr, track, tMs, w, local)) {
                 continue;
             }
-            const auto ValueOf = [&](const ObjectParamSegment& p) {
-                const double span = p.endMs - p.startMs;
-                double u = (span > 0.0) ? (local - p.startMs) / span : 1.0;
-                u = std::clamp(u, 0.0, 1.0);
-                return p.from + (p.to - p.from) * u;
+            const bool xAxis = (track.prop == ObjectParamProp::X);
+            const auto SidePx = [&](const ObjectParamSegment& p, const CoordSystem& cs,
+                                    bool hasSystem) {
+                const double v = ValueOf(p, local);
+                const double px = xAxis ? SX(v, p.percent) : SY(v, p.percent);
+                return px + (xAxis ? FrameShiftX(cs, hasSystem) : FrameShiftY(cs, hasSystem));
             };
-            const double va = ValueOf(track.a.param);
-            const double vb = ValueOf(track.b.param);
-            const double value = va + (vb - va) * w;
-            if (track.prop == ObjectParamProp::X) {
-                out.xPercent = track.a.param.percent;
-                xPct = track.a.param.percent;
-                out.x = value - obj->anchorX * out.width;
+            const double pa = SidePx(track.a.param, track.coordA, track.sysA);
+            const double pb = SidePx(track.b.param, track.coordB, track.sysB);
+            const double px = pa + (pb - pa) * w;
+            if (xAxis) {
+                xPct = obj->xPercent;
+                out.xPercent = xPct;
+                out.x = UnX(px) - obj->anchorX * out.width;
                 sx = SX(out.x, xPct);
             } else {
-                out.yPercent = track.a.param.percent;
-                yPct = track.a.param.percent;
-                out.y = value - obj->anchorY * out.height;
+                yPct = obj->yPercent;
+                out.yPercent = yPct;
+                out.y = UnY(px) - obj->anchorY * out.height;
                 sy = SY(out.y, yPct);
             }
         }

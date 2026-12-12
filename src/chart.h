@@ -301,6 +301,10 @@ struct BlendTrack {
     ObjectParamProp prop = ObjectParamProp::X;    // ObjectParam only
     CoordSystem     coordA{};                     // system the left side lives in
     CoordSystem     coordB{};                     // system the right side lives in
+    // An object's side may name no system at all, in which case its numbers are
+    // read in the object's own home frame. Windows always carry one.
+    bool            sysA = false;
+    bool            sysB = false;
     BlendSide       a;                            // written in the left block
     BlendSide       b;                            // written in the right block
 };
