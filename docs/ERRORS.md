@@ -522,10 +522,10 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 - 说明：`操作组 2 的动画效果已经调整过了`
 - 修法：一个组只留一条 `tangent`（或一条缓动设定）
 
-`WM6005` **变换块结构不对**。`transform` 后面的 `{}` 块没收成一对，或者块里写的东西没有"两端"（尺寸、单轴参数、无关指令）；也包括把步骤号写在花括号上。
+`WM6005` **变换块结构不对**。`transform` 后面的 `{}` 块没收成一对，或者块里写的东西没有"两端"（尺寸、无关指令）；也包括把步骤号写在花括号上。
 
-- 说明：`transform 后面只能跟两个“{}”块`、`operation 只作用在单条语句上，不写在开块那一行`、`transform 块里只放位置动画（movePosition / 对象的 x、y），“controlSize”不是位置`、`transform 块里写窗口位置请用 movePosition：animateParameter 的单轴参数配不成位置对`、`transform 的同一个块里把窗口 0 的位置写了两遍`
-- 修法：块里只写位置——窗口用 `movePosition`（或插件的轨迹动词），对象用 `parameter: object.x / object.y`；尺寸写在块外；同一目标一块里只写一次
+- 说明：`transform 后面只能跟两个“{}”块`、`operation 只作用在单条语句上，不写在开块那一行`、`transform 块里只放位置动画（movePosition / 窗口或对象的 x、y），“controlSize”不是位置`、`transform 块里只放位置动画：窗口的 x / y 可以，宽高请写在块外`、`transform 的同一个块里把窗口 0 的位置写了两遍`
+- 修法：块里只写位置——窗口用 `movePosition`（或插件的轨迹动词）或 `parameter: x / y`，对象用 `parameter: object.x / object.y`；尺寸写在块外；同一目标一块里只写一次
 
 `WM6006` **两条轨迹不一致**。按目标配对之后，某一侧缺了对应的那条轨迹，或者两侧时间段对不上。
 
@@ -916,7 +916,7 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 | 同一个组写了两条 `tangent` | `WM6004` |
 | `transform` 后面只跟了一个 `{}` | `WM6005` |
 | 变换块里写了 `controlSize` 或其它没有两端的语句 | `WM6005` |
-| 变换块里用 `animateParameter(parameter: x)` 改窗口位置 | `WM6005` |
+| 变换块里用 `animateParameter(parameter: width / height)` 改窗口尺寸 | `WM6005` |
 | 同一块里把同一个窗口的位置写了两遍 | `WM6005` |
 | `transform` 两块里缺了同一批目标中的某一个 | `WM6006` |
 | `tangent` 写进了 `{}` 块里 | `WM6007` |

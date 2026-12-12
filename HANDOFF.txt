@@ -4549,3 +4549,48 @@ ERRORS.md WM6006 删除"一边按比例一边按像素"文案与反查表那一�
   需要 OriginOf 之外的尺寸信息，目前没有——先按"只换原点"落。
 
 下一步候选：live 求值器（届时才发 tween 事件）、播放器按事件表分派 handler、插件能力分层落地。
+
+================================================================================
+2026-12-12 过渡对（再追击）：窗口的单轴位置也是位置
+================================================================================
+
+用户两条指令：① 适配 animateParameter（窗口的 x / y 进过渡对）；② movePosition 现在
+归插件，它的实现"甚至应该是插件的事"。本区块记 ① 的实现与验证，② 的可行性结论。
+
+① 已落地：animateParameter(object: window(N), parameter: x / y) 进过渡对
+- 结构：`BlendKind` 加 `WindowAxis`；`BlendSide` 加 `WindowParamSegment win`；`prop` 复用
+  存轴（X = x，Y = y）。轨道身份 = (kind, index, prop)，与对象侧同一套 FindTrack。
+- 解析：新 `AttachWindowAxisTrack(tr, slot, seg, coord, line, error)`，收 X / Y，宽高报
+  WM6005（"窗口的 x / y 可以，宽高请写在块外"）；进对之前先算 master 时间、校验组号与
+  计时器一致，再挂上去。窗口分支里原先那句"单轴参数配不成位置对"的 WM6005 删掉，
+  改成 `inPair` 分流；另外把 `parameter: width / height` 在块里明确拒掉。
+- 收口：时间比对与 masterMs、组的自动区间、`NeededWindows()` 都加 WindowAxis 分支；
+  `WM6008`（不能拿自己动的窗口当原点）从"只查 WindowPosition"放宽到"所有窗口轨道"。
+  新增小工具 `TrackName(track)` 统一诊断里的目标名（窗口 N 的位置 / 窗口 N 的 x / 对象 N 的 x）。
+- 采样：放在窗口位置那一段之后、对象那一段之前的独立循环里，逐 track：
+  `SidePx = InSystemX/Y(OriginOf(coordA|coordB), from + (to-from)*u)` → `pa + (pb-pa)*w`
+  → 只写回它点名的轴（`out.hasX/out.x` 或 `hasY/y`）。另一轴不写，所以"没被这张对提到的轴
+  保持原值"是真的：采样里 hasY 保持 false，窗口维持自己声明的 y。
+- 验证：build [OK]；--selftest [PASS] 0 failure（新增 13f1b：x 走 1060 → 1030 → 1000、
+  y 不被写过、`parameter: width` 被拒）；14 个谱面 --check/--compile/--diff 全过，
+  pair-multi 偏差 0.00（position / size / objects / outline）。
+- 样例：pair-multi 加第三对（group 4），只动窗口 2 的 y：A 读 screen (400→300)、
+  B 读 window(1) (0→40)（锚点 y = 450）。
+
+② movePosition 归插件：能走到哪一步，卡在哪
+- 现状比想象的好：插件轨迹已经走的是同一条路。`TrackProvided` → `ExpandTrack` →
+  `Call made; made.name = L"movePosition"; made.numbers = 轨迹数字`，也就是说
+  "插件写数字、内核按谱面规则解单位/参考/坐标系/组/过渡对"这件事已经成立，
+  `movePosition` 只要换个来源就能变成插件动词。
+- 真正的卡点只有一个：**插件拿不到谱面上下文**。`WmRequest` 只有 `name/kind/params/stepMs`，
+  参数是原始文本；而 `movePosition` 的单位后缀（`0.5s` / `4bt` / `120px` / `120pt`）要靠
+  `CoordUnits` 与 `BPM` 才能解成数字（`bt` 还要 BPM）。内置 `bezierMove` 之所以只收裸数字，
+  正是因为它没有这个上下文。
+- 所以要么 ABI 6：`WmRequest` 加 `coordUnits`（"px"/"pt"）与 `bpm`，SDK 的
+  `wmove_plugin_util.h` 补 `ParseTime` / `ParseCoord`（照 `LiteralToChartTime` 与
+  `CoordValue` 的语义写一遍），`motion` 插件用它解析后 emit_move；内核删掉自己的
+  movePosition 文本分支，只保留"数字 → 轨迹"的那半段。要么接受退化：插件动词只收裸数字
+  （`ms` 与 `CoordUnits` 隐含），`0.5s` / `bt` 在 movePosition 里不再合法。
+- 还需要一个"核心插件总是开着"的口子（`Plugin::core`，Activate 时强制打开），否则所有
+  现有谱面都得补 `#plugin motion(...)`——14 个谱面里 17 处 movePosition，自测里另有一批。
+- 未做。等用户选 ABI 6 还是接受退化，再动。

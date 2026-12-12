@@ -1457,7 +1457,7 @@ std::vector<int> Chart::NeededWindows() const {
     }
     for (const TransformSegment& tr : transforms) {
         for (const BlendTrack& track : tr.tracks) {
-            if (track.kind == BlendKind::WindowPosition) {
+            if (track.kind != BlendKind::ObjectParam) {
                 indexes.push_back(track.index);
             }
         }
@@ -3610,6 +3610,20 @@ BlendTrack* FindTrack(TransformSegment& tr, BlendKind kind, int index, ObjectPar
     return nullptr;
 }
 
+// The name a track's target goes by in a diagnostic.
+std::wstring TrackName(const BlendTrack& track) {
+    switch (track.kind) {
+    case BlendKind::WindowPosition:
+        return L"窗口 " + std::to_wstring(track.index) + L" 的位置";
+    case BlendKind::WindowAxis:
+        return L"窗口 " + std::to_wstring(track.index) + L" 的 " +
+               (track.prop == ObjectParamProp::X ? L"x" : L"y");
+    default:
+        return L"对象 " + std::to_wstring(track.index) + L" 的 " +
+               (track.prop == ObjectParamProp::X ? L"x" : L"y");
+    }
+}
+
 // A side that already has a statement for this target means the block drives the
 // same position twice: there is no curve to pick, so it is an error rather than a
 // silent "last one wins".
@@ -3617,12 +3631,9 @@ bool AttachSide(TransformSegment& tr, BlendTrack& track, int slot, size_t line,
                 std::wstring& error) {
     BlendSide& side = (slot == 0) ? track.a : track.b;
     if (side.filled) {
-        const std::wstring what = (track.kind == BlendKind::WindowPosition)
-                                      ? (L"窗口 " + std::to_wstring(track.index) + L" 的位置")
-                                      : (L"对象 " + std::to_wstring(track.index) + L" 的 " +
-                                         (track.prop == ObjectParamProp::X ? L"x" : L"y"));
         error = AtCode(L"WM6005", line,
-                       L"transform 的同一个块里把" + what + L"写了两遍：一条位置只能有一条轨迹");
+                       L"transform 的同一个块里把" + TrackName(track) +
+                           L"写了两遍：一条位置只能有一条轨迹");
         return false;
     }
     side.filled = true;
@@ -3649,6 +3660,41 @@ bool AttachWindowTrack(TransformSegment& tr, int slot, int window, const CoordSy
         track->coordB = coord;
     }
     MoveSegment& dst = (slot == 0) ? track->a.move : track->b.move;
+    dst = seg;
+    return true;
+}
+
+// A window's x or y on its own, written with animateParameter. It is a position
+// like any other -- one axis of one window -- so a pair may drive it: the two ends
+// are read in the system each side names, then met in screen pixels. Size is not a
+// position and has no two ends to blend, so it stays out.
+bool AttachWindowAxisTrack(TransformSegment& tr, int slot, const WindowParamSegment& seg,
+                           const CoordSystem& coord, size_t line, std::wstring& error) {
+    if (seg.prop != WindowParamProp::X && seg.prop != WindowParamProp::Y) {
+        error = AtCode(L"WM6005", line,
+                       L"transform 块里只放位置动画：窗口的 x / y 可以，宽高不行（尺寸在块外写）");
+        return false;
+    }
+    const ObjectParamProp axis = (seg.prop == WindowParamProp::X) ? ObjectParamProp::X
+                                                                  : ObjectParamProp::Y;
+    BlendTrack* track = FindTrack(tr, BlendKind::WindowAxis, seg.window, axis);
+    if (track == nullptr) {
+        BlendTrack fresh{};
+        fresh.kind = BlendKind::WindowAxis;
+        fresh.index = seg.window;
+        fresh.prop = axis;
+        tr.tracks.push_back(std::move(fresh));
+        track = &tr.tracks.back();
+    }
+    if (!AttachSide(tr, *track, slot, line, error)) {
+        return false;
+    }
+    if (slot == 0) {
+        track->coordA = coord;
+    } else {
+        track->coordB = coord;
+    }
+    WindowParamSegment& dst = (slot == 0) ? track->a.win : track->b.win;
     dst = seg;
     return true;
 }
@@ -6731,13 +6777,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 error = AtCode(L"WM7007", call.line, L"animateParameter 指向窗口时不支持 bpm");
                 return false;
             }
-            if (call.transform >= 0) {
-                // animateParameter moves one axis of one window, which the pair
-                // format has no track for; the same motion is a straight
-                // movePosition, so say so instead of playing it half-blended.
+            const bool inPair = (call.transform >= 0);
+            if (inPair && std::find_if(slots.begin(), slots.end(),
+                                       [](int s) { return s >= 2; }) != slots.end()) {
+                // Size is not a position: it has no two ends to blend, so a pair
+                // cannot carry it. The same animation is two controlSize calls,
+                // one outside each block.
                 error = AtCode(L"WM6005", call.line,
-                               L"transform 块里写窗口位置请用 movePosition："
-                               L"animateParameter 的单轴参数配不成位置对");
+                               L"transform 块里只放位置动画：窗口的 x / y 可以，宽高请写在块外");
                 return false;
             }
             if ((call.hasTransform || call.reference >= 0) &&
@@ -6835,6 +6882,31 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.prop = prop;
                     seg.from = from;
                     seg.to = to;
+                    if (inPair && (prop == WindowParamProp::X || prop == WindowParamProp::Y)) {
+                        TransformSegment& pair = pairs[call.transform];
+                        if (pair.group != 0 && seg.group != 0 && pair.group != seg.group) {
+                            error = AtCode(L"WM1011", call.line,
+                                           L"transform 的组号和语句上的组标记不一致");
+                            return false;
+                        }
+                        if (pair.clock != call.clockNumber) {
+                            error = AtCode(L"WM6006", call.line,
+                                           L"transform 的两条轨迹要在同一个计时器里");
+                            return false;
+                        }
+                        seg.masterStartMs = (clock->number == 0)
+                                                ? seg.startMs
+                                                : ClockMasterAt(*clock, seg.startMs, chart.bpm);
+                        seg.masterEndMs = (clock->number == 0)
+                                              ? seg.endMs
+                                              : ClockMasterAt(*clock, seg.endMs, chart.bpm);
+                        seg.group = pair.group;
+                        if (!AttachWindowAxisTrack(pair, call.transformSlot, seg, call.fromCoord,
+                                                   call.line, error)) {
+                            return false;
+                        }
+                        continue;
+                    }
                     clock->winParams.push_back(seg);
                 }
             }
@@ -7431,15 +7503,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     for (TransformSegment& tr : pairs) {
         if (tr.tracks.empty()) {
             error = AtCode(L"WM6006", tr.line,
-                           L"transform 的两个“{}”块里都要有位置动画（movePosition / 对象 x、y）");
+                           L"transform 的两个“{}”块里都要有位置动画"
+                           L"（movePosition / 窗口或对象的 x、y）");
             return false;
         }
         for (const BlendTrack& track : tr.tracks) {
-            const std::wstring what =
-                (track.kind == BlendKind::WindowPosition)
-                    ? (L"窗口 " + std::to_wstring(track.index) + L" 的位置")
-                    : (L"对象 " + std::to_wstring(track.index) + L" 的 " +
-                       (track.prop == ObjectParamProp::X ? L"x" : L"y"));
+            const std::wstring what = TrackName(track);
             if (!track.a.filled || !track.b.filled) {
                 error = AtCode(L"WM6006", tr.line,
                                L"transform 的两块里都要写" + what + L"，现在只有一边有");
@@ -7447,22 +7516,32 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             const double aStart = (track.kind == BlendKind::WindowPosition)
                                       ? track.a.move.startMs
-                                      : track.a.param.startMs;
+                                      : (track.kind == BlendKind::WindowAxis)
+                                            ? track.a.win.startMs
+                                            : track.a.param.startMs;
             const double aEnd = (track.kind == BlendKind::WindowPosition)
                                     ? track.a.move.endMs
-                                    : track.a.param.endMs;
+                                    : (track.kind == BlendKind::WindowAxis)
+                                          ? track.a.win.endMs
+                                          : track.a.param.endMs;
             const double bStart = (track.kind == BlendKind::WindowPosition)
                                       ? track.b.move.startMs
-                                      : track.b.param.startMs;
+                                      : (track.kind == BlendKind::WindowAxis)
+                                            ? track.b.win.startMs
+                                            : track.b.param.startMs;
             const double bEnd = (track.kind == BlendKind::WindowPosition)
                                     ? track.b.move.endMs
-                                    : track.b.param.endMs;
+                                    : (track.kind == BlendKind::WindowAxis)
+                                          ? track.b.win.endMs
+                                          : track.b.param.endMs;
             if (std::fabs(aStart - bStart) > 0.5 || std::fabs(aEnd - bEnd) > 0.5) {
                 error = AtCode(L"WM6006", tr.line,
                                L"transform 的两条" + what + L"要同一时间段");
                 return false;
             }
-            if (track.kind == BlendKind::WindowPosition) {
+            if (track.kind != BlendKind::ObjectParam) {
+                // A window cannot be its own frame: it is wherever the curve puts
+                // it, so reading its position in itself has no answer.
                 for (const CoordSystem& cs : { track.coordA, track.coordB }) {
                     if (cs.kind == CoordKind::Window && cs.index == track.index) {
                         error = AtCode(L"WM6008", tr.line,
@@ -7491,6 +7570,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (track.kind == BlendKind::WindowPosition) {
                 masterMs = std::max(masterMs, std::max(track.a.move.masterEndMs,
                                                        track.b.move.masterEndMs));
+            } else if (track.kind == BlendKind::WindowAxis) {
+                masterMs = std::max(masterMs, std::max(track.a.win.masterEndMs,
+                                                       track.b.win.masterEndMs));
             } else {
                 masterMs = std::max(masterMs, std::max(track.a.param.masterEndMs,
                                                        track.b.param.masterEndMs));
@@ -7667,10 +7749,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             for (const BlendTrack& track : tr.tracks) {
                 const double start = (track.kind == BlendKind::WindowPosition)
                                          ? track.a.move.masterStartMs
-                                         : track.a.param.masterStartMs;
+                                         : (track.kind == BlendKind::WindowAxis)
+                                               ? track.a.win.masterStartMs
+                                               : track.a.param.masterStartMs;
                 const double end = (track.kind == BlendKind::WindowPosition)
                                        ? track.a.move.masterEndMs
-                                       : track.a.param.masterEndMs;
+                                       : (track.kind == BlendKind::WindowAxis)
+                                             ? track.a.win.masterEndMs
+                                             : track.a.param.masterEndMs;
                 lo = any ? std::min(lo, start) : start;
                 hi = any ? std::max(hi, end) : end;
                 any = true;
@@ -8038,9 +8124,11 @@ bool BlendPhase(const Chart& chart, const TransformSegment& tr, const BlendTrack
         local = ClockLocalMs(*tc, tMs, chart.bpm);
     }
     double lo = (track.kind == BlendKind::WindowPosition) ? track.a.move.masterStartMs
-                                                          : track.a.param.masterStartMs;
+                : (track.kind == BlendKind::WindowAxis) ? track.a.win.masterStartMs
+                                                        : track.a.param.masterStartMs;
     double hi = (track.kind == BlendKind::WindowPosition) ? track.a.move.masterEndMs
-                                                          : track.a.param.masterEndMs;
+                : (track.kind == BlendKind::WindowAxis) ? track.a.win.masterEndMs
+                                                        : track.a.param.masterEndMs;
     const Group* g = (tr.group != 0) ? chart.FindGroup(tr.group) : nullptr;
     if (g) {
         lo = g->startMs;
@@ -8428,6 +8516,48 @@ ChartSample SampleChartDepth(const Chart& chart, double tMs, int windowIndex, in
             out.y = by;
             out.center.x = static_cast<int>(std::llround(bx));
             out.center.y = static_cast<int>(std::llround(by));
+        }
+    }
+
+    // A pair may also drive one axis of this window on its own, written as
+    // `animateParameter(parameter: x / y)`. Same crossing, same meeting point:
+    // each side is read in its own system, the two ends meet in screen pixels, and
+    // only the axis the track names is written back -- the other keeps whatever
+    // the clocks and plain animations said.
+    for (const TransformSegment& tr : chart.transforms) {
+        for (const BlendTrack& track : tr.tracks) {
+            if (track.kind != BlendKind::WindowAxis || track.index != windowIndex) {
+                continue;
+            }
+            double w = 0.0;
+            double local = 0.0;
+            if (!BlendPhase(chart, tr, track, tMs, w, local)) {
+                continue;
+            }
+            const bool xAxis = (track.prop == ObjectParamProp::X);
+            const auto SidePx = [&](const WindowParamSegment& p, const CoordSystem& cs) {
+                const double span = p.endMs - p.startMs;
+                double u = (span > 0.0) ? (local - p.startMs) / span : 1.0;
+                u = std::clamp(u, 0.0, 1.0);
+                double value = p.from + (p.to - p.from) * u;
+                if (cs.kind != CoordKind::Screen) {
+                    const CoordOrigin o = OriginOf(chart, tMs, cs, depth + 1);
+                    if (o.ok) {
+                        value = xAxis ? InSystemX(chart, o, value) : InSystemY(chart, o, value);
+                    }
+                }
+                return value;
+            };
+            const double pa = SidePx(track.a.win, track.coordA);
+            const double pb = SidePx(track.b.win, track.coordB);
+            const double px = pa + (pb - pa) * w;
+            if (xAxis) {
+                out.hasX = true;
+                out.x = px;
+            } else {
+                out.hasY = true;
+                out.y = px;
+            }
         }
     }
 

@@ -1046,6 +1046,63 @@ int RunSelfTest() {
             }
         }
 
+        // 13f1b) One axis of one window, written with animateParameter, is a
+        // position too: a pair may drive it, and it crosses systems like the rest.
+        // A reads in window(1) (anchor x = 1000), B reads in screen, so the axis
+        // slides 1060 -> 1030 -> 1000 while y keeps the declared 100.
+        {
+            const wchar_t* axisChart =
+                L"Units:ms\nDuration:2000\nCoordUnits:px\n"
+                L"createWindow(index: 0, x: 200, y: 100, width: 800, height: 600, layer: 0)\n"
+                L"createWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
+                L"<transform=(window(1), screen)>{\n"
+                L"    animateParameter(0, 2000, object: window(0), parameter: x,\n"
+                L"                     value: (60, 160))\n"
+                L"}~>{\n"
+                L"    animateParameter(0, 2000, object: window(0), parameter: x,\n"
+                L"                     value: (900, 1000))\n"
+                L"}\n";
+            wmove::Chart ac;
+            std::wstring axisErr;
+            const bool built = ParseCase(axisChart, ac, axisErr) && ac.transforms.size() == 1 &&
+                               ac.transforms[0].tracks.size() == 1 &&
+                               ac.transforms[0].tracks[0].kind == wmove::BlendKind::WindowAxis;
+            const wmove::ChartSample a0 = wmove::SampleChart(ac, 0.0, 0);
+            const wmove::ChartSample am = wmove::SampleChart(ac, 1000.0, 0);
+            const wmove::ChartSample a1 = wmove::SampleChart(ac, 2000.0, 0);
+            const bool blended = built && std::fabs(a0.x - 1060.0) < 1.0 &&
+                                 std::fabs(am.x - 1030.0) < 1.0 &&
+                                 std::fabs(a1.x - 1000.0) < 1.0 && a0.hasX && a1.hasX &&
+                                 // y is not written by this pair, so the sample
+                                 // leaves it alone and the window keeps its own.
+                                 !a0.hasY && !a1.hasY;
+            // A size is not a position, even when it is written the same way.
+            wmove::Chart sc;
+            std::wstring widthErr;
+            const bool refused =
+                !ParseCase(L"Units:ms\nDuration:2000\nCoordUnits:px\n"
+                           L"createWindow(index: 0, x: 200, y: 100, width: 800, height: 600, layer: 0)\n"
+                           L"<transform=(screen, screen)>{\n"
+                           L"    animateParameter(0, 2000, object: window(0), parameter: width,\n"
+                           L"                     value: (100, 200))\n"
+                           L"}~>{\n"
+                           L"    animateParameter(0, 2000, object: window(0), parameter: width,\n"
+                           L"                     value: (10, 20))\n"
+                           L"}\n",
+                           sc, widthErr) &&
+                widthErr.find(L"WM6005") != std::wstring::npos;
+            if (!blended || !refused) {
+                printf("[FAIL] transform covers a window axis: built %d tracks %zu, x %.1f %.1f "
+                       "%.1f y %.1f, width refused %d (%ls)\n",
+                       built ? 1 : 0, ac.transforms.empty() ? 0 : ac.transforms[0].tracks.size(),
+                       a0.x, am.x, a1.x, a0.y, refused ? 1 : 0, axisErr.c_str());
+                ++failures;
+            } else {
+                printf("[OK] transform covers a window axis: animateParameter(x) crosses systems, "
+                       "a width has no side\n");
+            }
+        }
+
         // 13f2) Angle brackets belong at the start of a line. The trailing form
         // used to be legal too; two spellings of the same scope meant every
         // reader had to know both, so the old one is now a pointed error.

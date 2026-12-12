@@ -4,6 +4,7 @@
 // 终点读在 window(2)——同一串数字放在 window(2) 的坐标系里，位置就跟着它走。
 // 两块里语句的书写顺序故意不同：配对不靠顺序，靠"谁的位置"。
 // 第二对走对象：对象的 x、y 各一条轨道，两侧都读在 screen。
+// 第三对只驱动窗口 2 的一个轴，用的是 animateParameter。
 // 混合一律发生在屏幕像素上，最后再换回各自的本单位。
 
 #plugin easings(1.0)
@@ -47,4 +48,17 @@ tangent(group: 3, mod: crossfade)
     animateParameter(0, 4000, object: obj(0),
                      parameter: (object.x, object.y),
                      value: ((150, 300), (20, 380)))
+}
+
+// 第三对只驱动一个轴：窗口 2 的 y 用 animateParameter 写，起点读在 screen、
+// 终点读在 window(1)——450 + 0 起、450 + 40 收。x 没被这张对提到，原样不动。
+
+tangent(group: 4, mod: crossfade)
+
+<transform=(screen, window(1))>{ =[group:4]
+    animateParameter(0, 4000, object: window(2), parameter: y,
+                     value: (400, 300))
+}~>{
+    animateParameter(0, 4000, object: window(2), parameter: y,
+                     value: (0, 40))
 }

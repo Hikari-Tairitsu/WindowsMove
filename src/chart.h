@@ -280,25 +280,27 @@ struct Clock {
 //
 // A block holds as many position statements as it likes, and "position" means
 // every position animation the chart has: anything that writes a window path
-// (movePosition, a plugin's track, controlState's position) and an object's x/y.
-// Two statements are one track when they drive the same thing -- the same
-// window's position, or the same object's same axis -- so the pairing never
-// depends on the order the two blocks were written in. One axis may appear on its
-// own: only what the pair names is blended, and the other axis keeps its value.
+// (movePosition, a plugin's track, controlState's position), a window's x or y
+// through animateParameter, and an object's x/y. Two statements are one track
+// when they drive the same thing -- the same window's position, the same window's
+// same axis, or the same object's same axis -- so the pairing never depends on the
+// order the two blocks were written in. One axis may appear on its own: only what
+// the pair names is blended, and the other axis keeps its value.
 
-enum class BlendKind { WindowPosition, ObjectParam };
+enum class BlendKind { WindowPosition, WindowAxis, ObjectParam };
 
 // One side of a track: the segment as written, and the system it is read in.
 struct BlendSide {
-    bool               filled = false;
-    MoveSegment        move;    // BlendKind::WindowPosition
-    ObjectParamSegment param;   // BlendKind::ObjectParam
+    bool                filled = false;
+    MoveSegment         move;   // BlendKind::WindowPosition
+    WindowParamSegment  win;    // BlendKind::WindowAxis
+    ObjectParamSegment  param;  // BlendKind::ObjectParam
 };
 
 struct BlendTrack {
     BlendKind       kind = BlendKind::WindowPosition;
     int             index = 0;                    // window index, or object index
-    ObjectParamProp prop = ObjectParamProp::X;    // ObjectParam only
+    ObjectParamProp prop = ObjectParamProp::X;    // WindowAxis / ObjectParam: which axis
     CoordSystem     coordA{};                     // system the left side lives in
     CoordSystem     coordB{};                     // system the right side lives in
     // An object's side may name no system at all, in which case its numbers are

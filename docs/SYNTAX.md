@@ -366,9 +366,10 @@ movePosition(0, 1000, 0, 0, 100, 100)
 `transform` 接的是**所有位置动画**：
 
 - 窗口位置：`movePosition`，以及插件提供的轨迹动词（插件写曲线，内核写轨道）。
+- 窗口的单轴位置：`animateParameter(object: window(N), parameter: x / y)`。一个轴也是一条轨道，可以单独配对，另一轴不动。
 - 对象位置：`animateParameter(object: obj(N), parameter: object.x / object.y, …)`。**`transform` 的意义就是跨坐标系**，对象也不例外：两侧的 x / y 各自在**自己那一侧声明的坐标系**里求值，换算成屏幕像素之后才混合，混合完再换回对象自己的单位（`space: view` 下是相对它的显示窗口，`space: screen` 下是屏幕像素）。所以同一串数字写在 `window(N)` 里会跟着那个窗口的锚点走，写在 `screen` 里就固定在屏幕上。只写一个轴也配对，另一个轴不动。
 - 对象可以自带 `<transform=(…, …)>`，也可以由所在块的 `transform` 盖章，写法与会话同窗口位置一致。
-- 其它语句没有“两端”，放进变换块会被拒绝（`WM6005`）：尺寸请写在块外（位置和尺寸本来就是两条轨道），窗口的单轴参数请改用 `movePosition`。
+- 其它语句没有“两端”，放进变换块会被拒绝（`WM6005`）：尺寸（`controlSize` / `animateParameter(parameter: width / height)`）不是位置，请写在块外。
 
 约束：
 
