@@ -106,6 +106,40 @@ const std::vector<CodeInfo> kCodes = {
     { L"WM9003", Level::Error, L"指令不认识" },
     { L"WM9004", Level::Error, L"模块对象有问题" },
     { L"WM9005", Level::Error, L"颜色引用写法不对" },
+
+    // PLG1xxx -- installation: plugins.txt, loading the DLL, the handshake.
+    { L"PLG1001", Level::Error, L"插件文件缺失" },
+    { L"PLG1002", Level::Error, L"插件载入失败" },
+    { L"PLG1003", Level::Error, L"注册握手被拒" },
+    { L"PLG1004", Level::Error, L"安装单名字不符" },
+    { L"PLG1005", Level::Error, L"安装单读不了" },
+    { L"PLG1006", Level::Error, L"安装单行缺文件名" },
+
+    // PLG2xxx -- what the plugin says about itself: ABI, name, version, entries.
+    { L"PLG2001", Level::Error, L"ABI 不符" },
+    { L"PLG2002", Level::Error, L"插件没有名字" },
+    { L"PLG2003", Level::Error, L"插件没有扩展点" },
+    { L"PLG2004", Level::Error, L"插件重复注册" },
+    { L"PLG2005", Level::Error, L"插件版本看不懂" },
+
+    // PLG3xxx -- one entry table row that does not hold up.
+    { L"PLG3001", Level::Error, L"扩展点没写名字" },
+    { L"PLG3002", Level::Error, L"曲线函数缺失" },
+    { L"PLG3003", Level::Error, L"烘焙函数缺失" },
+    { L"PLG3004", Level::Error, L"曲线放错位置" },
+    { L"PLG3005", Level::Error, L"扩展点类型不认识" },
+    { L"PLG3006", Level::Error, L"这一版不收" },
+    { L"PLG3007", Level::Error, L"扩展点重复提供" },
+
+    // PLG4xxx -- reserved for faults inside a plugin's own expand / render.
+    // (Today those come up through the chart layer, quoting the plugin's words.)
+
+    // PLG5xxx -- the plugin manifest baked into a .wmb.
+    { L"PLG5001", Level::Error, L"编译文件缺插件" },
+    { L"PLG5002", Level::Error, L"编译版本字段坏" },
+    { L"PLG5003", Level::Error, L"编译插件版本低" },
+    { L"PLG5004", Level::Error, L"插件没有读取入口" },
+    { L"PLG5005", Level::Error, L"插件读不懂数据" },
 };
 
 std::wstring& EntryReadable() {

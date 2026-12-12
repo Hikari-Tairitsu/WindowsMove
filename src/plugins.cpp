@@ -77,6 +77,14 @@ const wchar_t* KindName(Kind kind) {
 
 namespace {
 
+// One install problem, stamped with its code. There is no chart line to point at
+// here -- the fault is in a DLL or in plugins.txt -- so the "file" is the DLL, and
+// the renderer drops the source line and the caret on its own.
+std::wstring Problem(const wchar_t* code, const std::wstring& file, std::wstring message,
+                     std::wstring hint = std::wstring()) {
+    return diag::Raise(code, 0, 0, std::wstring(), std::move(message), std::move(hint), file);
+}
+
 // Why a kind cannot be installed even though the contract names it. An entry the
 // kernel accepts and then never calls is a promise nobody keeps: the chart would
 // parse, nothing would happen, and the plugin author would have no way to find
@@ -97,38 +105,48 @@ const wchar_t* Refusal(Kind kind) {
 } // namespace
 
 bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error) {
+    const std::wstring who = info.name != nullptr ? std::wstring(info.name) : std::wstring();
+    const std::wstring where = origin.empty() ? std::wstring(L"built in") : origin;
     if (info.abi != WMOVE_PLUGIN_ABI) {
-        error = L"插件 ABI 版本不对（插件是 " + std::to_wstring(info.abi) + L"，程序是 " +
-                std::to_wstring(WMOVE_PLUGIN_ABI) + L"）";
+        error = Problem(L"PLG2001", where,
+                        L"插件 ABI 版本不对（插件是 " + std::to_wstring(info.abi) + L"，程序是 " +
+                        std::to_wstring(WMOVE_PLUGIN_ABI) + L"）",
+                        L"用当前的 include/wmove/plugin.h 重新编译插件");
         return false;
     }
-    if (info.name == nullptr || info.name[0] == L'\0') {
-        error = L"插件没有名字";
+    if (who.empty()) {
+        error = Problem(L"PLG2002", where, L"插件没有名字",
+                        L"WmPluginInfo::name 要指向一个非空的窄字符串");
         return false;
     }
     if (info.entries == nullptr || info.entryCount <= 0) {
-        error = L"插件 “" + std::wstring(info.name) + L"” 没有提供任何扩展点";
+        error = Problem(L"PLG2003", where, L"插件 “" + who + L"” 没有提供任何扩展点",
+                        L"entryCount 至少为 1，否则这个插件没有任何用处");
         return false;
     }
-    if (FindKnown(info.name) != nullptr) {
-        error = L"插件 “" + std::wstring(info.name) + L"” 重复注册";
+    if (FindKnown(who) != nullptr) {
+        error = Problem(L"PLG2004", where, L"插件 “" + who + L"” 重复注册",
+                        L"同一个名字只能注册一次；换名字，或删掉多余的 DLL");
         return false;
     }
 
     Plugin plugin;
-    plugin.name = info.name;
+    plugin.name = who;
     plugin.versionText = info.version != nullptr ? info.version : L"";
     if (!ParsePluginVersion(plugin.versionText, plugin.version)) {
-        error = L"插件 “" + plugin.name + L"” 的版本 “" + plugin.versionText + L"” 看不懂";
+        error = Problem(L"PLG2005", where,
+                        L"插件 “" + plugin.name + L"” 的版本 “" + plugin.versionText + L"” 看不懂",
+                        L"版本写成 1.2 或 1.2+（+ 表示不低于）");
         return false;
     }
     plugin.abi = info.abi;
-    plugin.origin = origin.empty() ? std::wstring(L"built in") : origin;
+    plugin.origin = where;
 
     for (int i = 0; i < info.entryCount; ++i) {
         const WmEntry& raw = info.entries[i];
         if (raw.name == nullptr || raw.name[0] == L'\0') {
-            error = L"插件 “" + plugin.name + L"” 有一个扩展点没写名字";
+            error = Problem(L"PLG3001", where, L"插件 “" + plugin.name + L"” 有一个扩展点没写名字",
+                            L"WmEntry::name 不能为空");
             return false;
         }
         Entry entry;
@@ -140,21 +158,27 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
             // an `expand` here would ask the plugin to duplicate rows the kernel
             // is about to write anyway.
             if (raw.curve == nullptr) {
-                error = L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                        L"” 声称是 function，却没有给出曲线函数";
+                error = Problem(L"PLG3002", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 声称是 function，却没有给出曲线函数",
+                                L"function 要填 WmEntry::curve，把进度映射成缓动值");
                 return false;
             }
         } else {
             if (raw.expand == nullptr) {
                 // The whole bargain rests on this: a plugin that cannot bake
                 // cannot be carried into a .wmb, so it is not accepted at all.
-                error = L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                        L"” 没有提供 expand（编译期烘焙），插件必须自己完成这件事";
+                error = Problem(L"PLG3003", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 没有提供 expand（编译期烘焙），插件必须自己完成这件事",
+                                L"填 WmEntry::expand；只有 function 可以只给曲线");
                 return false;
             }
             if (raw.curve != nullptr) {
-                error = L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                        L"” 不是 function，却给了曲线函数";
+                error = Problem(L"PLG3004", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 不是 function，却给了曲线函数",
+                                L"曲线只属于 function 扩展点，其余种类删掉 curve 字段");
                 return false;
             }
         }
@@ -162,14 +186,18 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
             entry.kind != Kind::Template && entry.kind != Kind::Statement &&
             entry.kind != Kind::Render && entry.kind != Kind::Function &&
             entry.kind != Kind::Track) {
-            error = L"插件 “" + plugin.name + L"” 的 “" + raw.name + L"” 类型编号 " +
-                    std::to_wstring(raw.kind) + L" 不认识";
+            error = Problem(L"PLG3005", where,
+                            L"插件 “" + plugin.name + L"” 的 “" + raw.name + L"” 类型编号 " +
+                            std::to_wstring(raw.kind) + L" 不认识",
+                            L"用 WmKind 里列出的编号");
             return false;
         }
         if (const wchar_t* why = Refusal(entry.kind); why != nullptr) {
-            error = L"插件 “" + plugin.name + L"” 提供了 " +
-                    std::wstring(KindName(entry.kind)) + L"." + raw.name + L"，可是 " + why +
-                    L"：这一版不收这个扩展点，免得它被接受之后永远不被调用";
+            error = Problem(L"PLG3006", where,
+                            L"插件 “" + plugin.name + L"” 提供了 " +
+                            std::wstring(KindName(entry.kind)) + L"." + raw.name + L"，可是 " + why +
+                            L"：这一版不收这个扩展点，免得它被接受之后永远不被调用",
+                            L"删掉这个扩展点，或者等内核接上它再接插件");
             return false;
         }
         entry.user = raw.user;
@@ -178,8 +206,10 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
         entry.curve = raw.curve;
         for (const Entry& seen : plugin.entries) {
             if (seen.kind == entry.kind && SameName(seen.name, entry.name)) {
-                error = L"插件 “" + plugin.name + L"” 重复提供 " +
-                        std::wstring(KindName(entry.kind)) + L"." + entry.name;
+                error = Problem(L"PLG3007", where,
+                                L"插件 “" + plugin.name + L"” 重复提供 " +
+                                std::wstring(KindName(entry.kind)) + L"." + entry.name,
+                                L"同一种扩展点里名字不能重复（大小写不敏感）");
                 return false;
             }
         }
@@ -225,26 +255,32 @@ void InstallLine(const std::wstring& directory, const std::wstring& declared,
                  const std::wstring& file) {
     const std::wstring path = platform::JoinPath(directory, file);
     if (!platform::FileExists(path)) {
-        Problems().push_back(L"安装单里写了 “" + file + L"”，可是 " + directory +
-                             L" 里没有这个文件");
+        Problems().push_back(Problem(L"PLG1001", file,
+                                     L"安装单里写了 “" + file + L"”，可是 " + directory +
+                                     L" 里没有这个文件",
+                                     L"把 DLL 复制过去，或者删掉 plugins.txt 里的这一行"));
         return;
     }
     WmRegisterFn registration = nullptr;
     std::wstring error;
     if (!platform::LoadPluginModule(path, registration, error)) {
-        Problems().push_back(L"载入 “" + file + L"” 失败：" + error);
+        Problems().push_back(Problem(L"PLG1002", file, L"载入失败：" + error,
+                                     L"检查位数（x64 程序只认 x64 DLL）和依赖的 DLL"));
         return;
     }
     const WmPluginInfo* info = nullptr;
     if (registration == nullptr || registration(&info) == 0 || info == nullptr) {
-        Problems().push_back(L"“" + file +
-                             L"” 的注册函数拒绝握手（wmove_plugin_register 返回 0）");
+        Problems().push_back(Problem(L"PLG1003", file,
+                                     L"的注册函数拒绝握手（wmove_plugin_register 返回 0）",
+                                     L"插件要导出一个 wmove_plugin_register，成功时返回非 0"));
         return;
     }
     if (!declared.empty() && (info->name == nullptr || declared != info->name)) {
-        Problems().push_back(L"安装单写的是 “" + declared + L"”，但 “" + file + L"” 自称 “" +
-                             (info->name != nullptr ? std::wstring(info->name) : std::wstring()) +
-                             L"”，没有注册（可能拿错了文件）");
+        Problems().push_back(Problem(L"PLG1004", file,
+                                     L"安装单写的是 “" + declared + L"”，但 “" + file + L"” 自称 “" +
+                                     (info->name != nullptr ? std::wstring(info->name) : std::wstring()) +
+                                     L"”，没有注册（可能拿错了文件）",
+                                     L"把 plugins.txt 里的名字改成插件自称的那个"));
         return;
     }
     if (!AddPlugin(*info, file, error)) {
@@ -277,7 +313,8 @@ void LoadInstalled() {
     std::vector<char> bytes;
     std::wstring error;
     if (!platform::ReadAllBytes(index, bytes, error)) {
-        Problems().push_back(L"读不了安装单 " + index + L"：" + error);
+        Problems().push_back(Problem(L"PLG1005", L"plugins.txt", L"读不了安装单 " + index + L"：" + error,
+                                     L"检查文件权限，或者删掉它（不装插件也能跑）"));
         return;
     }
     const std::wstring text = platform::DecodeText(bytes);
@@ -308,7 +345,9 @@ void LoadInstalled() {
             file = file.substr(1, file.size() - 2);
         }
         if (file.empty()) {
-            Problems().push_back(L"安装单里有一行没写文件名：" + line);
+            Problems().push_back(Problem(L"PLG1006", L"plugins.txt",
+                                         L"安装单里有一行没写文件名：" + line,
+                                         L"写成 名字.dll 或 插件名=名字.dll"));
             continue;
         }
         InstallLine(directory, declared, file);
@@ -726,19 +765,25 @@ bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error) {
     for (const CompiledPlugin& file : manifest) {
         Plugin* plugin = FindKnown(file.name);
         if (plugin == nullptr) {
-            error = L"这份 .wmb 用了插件 “" + file.name + L"”，但程序里没有安装";
+            error = Problem(L"PLG5001", file.name,
+                            L"这份 .wmb 用了插件 “" + file.name + L"”，但程序里没有安装",
+                            L"把那个插件放进 plugins\\ 并登记，或者用不带它的版本重新编译");
             return false;
         }
         PluginVersion want;
         if (!file.version.empty()) {
             if (!ParsePluginVersion(file.version, want)) {
-                error = L"编译文件里插件 “" + file.name + L"” 的版本 “" + file.version +
-                        L"” 看不懂";
+                error = Problem(L"PLG5002", file.name,
+                                L"编译文件里插件 “" + file.name + L"” 的版本 “" + file.version +
+                                L"” 看不懂",
+                                L"这份 .wmb 的版本字段坏了，重新 --compile 一次");
                 return false;
             }
             if (!PluginVersionSatisfied(want, plugin->version)) {
-                error = L"这份 .wmb 要插件 “" + file.name + L"” 的 " +
-                        DescribePluginVersion(want) + L"，装的是 " + plugin->versionText;
+                error = Problem(L"PLG5003", file.name,
+                                L"这份 .wmb 要插件 “" + file.name + L"” 的 " +
+                                DescribePluginVersion(want) + L"，装的是 " + plugin->versionText,
+                                L"换上满足要求的 DLL，或者用当前版本重新编译谱面");
                 return false;
             }
         }
@@ -746,8 +791,10 @@ bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error) {
             continue;
         }
         if (plugin->read_chunk == nullptr) {
-            error = L"这份 .wmb 带着插件 “" + file.name +
-                    L"” 的数据，但这个插件没有提供读取入口";
+            error = Problem(L"PLG5004", file.name,
+                            L"这份 .wmb 带着插件 “" + file.name +
+                            L"” 的数据，但这个插件没有提供读取入口",
+                            L"插件要填 WmPluginInfo::read_chunk");
             return false;
         }
         for (const PluginChunk& chunk : file.chunks) {
@@ -755,8 +802,10 @@ bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error) {
             WmError raw{ message, static_cast<int>(std::size(message)) };
             if (plugin->read_chunk(chunk.name.c_str(), chunk.bytes.data(), chunk.bytes.size(),
                                    &raw) == 0) {
-                error = L"插件 “" + file.name + L"” 读不懂这份 .wmb 里的数据 “" + chunk.name +
-                        L"”" + (message[0] != L'\0' ? std::wstring(L"：") + message : L"");
+                error = Problem(L"PLG5005", file.name,
+                                L"插件 “" + file.name + L"” 读不懂这份 .wmb 里的数据 “" + chunk.name +
+                                L"”" + (message[0] != L'\0' ? std::wstring(L"：") + message : L""),
+                                L"插件的数据格式变了：用同一个版本的插件重新编译");
                 return false;
             }
         }
