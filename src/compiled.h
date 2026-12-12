@@ -251,12 +251,35 @@ enum KernelOpcode : int {
 // One binding of the file's handler table: the plugin opcode the file uses, and
 // who answers it. Resolved to a function pointer at load time, so playback never
 // looks a name up.
+//
+// The number belongs to the file, not to the plugin: `AssignHandlers` hands out
+// 0x0100 upward while the chart is being compiled, and that decision is written
+// down. Two charts may give one verb different numbers; neither cares, because
+// each carries its own table.
 struct CompiledHandler {
     std::uint16_t opcode = 0;
     std::wstring  plugin;
     std::wstring  verb;
     int           version = 0;   // plugin version the compile used
 };
+
+// One handler a chart reaches, in the order the statements reach it. The compile
+// pass fills this while walking the preprocessed text; nothing else may reorder it.
+struct HandlerUse {
+    std::wstring plugin;
+    std::wstring verb;
+    int          version = 0;
+};
+
+// Hands out plugin opcodes for one file: 0x0100, 0x0101, ... in first-use order,
+// which is what makes one chart compile to the same bytes twice. Asking again for
+// the same (plugin, verb) returns the number already given -- a verb on ten lines
+// costs one row.
+//
+// Fails when the space runs out (65279 verbs in one chart, which means the chart
+// is generated and something has gone wrong upstream) and reports `WM6012`.
+bool AssignHandlers(const std::vector<HandlerUse>& uses,
+                    std::vector<CompiledHandler>& table, std::wstring& error);
 
 struct CompiledChart {
     double durationMs = 0.0;

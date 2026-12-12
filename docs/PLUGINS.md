@@ -66,7 +66,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 9
+#define WMOVE_PLUGIN_ABI 10
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -100,7 +100,7 @@ typedef struct WmEntry {
     WmExpandFn     render;  // 目前只能是 NULL
     WmCurveFn      curve;   // 仅 function，其它必须 NULL
     WmHandlerFn    handler; // 仅 handler，其它必须 NULL
-    const WmEventDecl* events;   // 仅 handler：你答的事件，每项 = 号 + flags + 动词
+    const WmEventDecl* events;   // 仅 handler：你答的事件，每项 = flags + 动词
     int            eventCount;
 } WmEntry;
 ```
@@ -109,9 +109,8 @@ typedef struct WmEntry {
 
 ```c
 typedef struct WmEventDecl {
-    unsigned short opcode;   // 0x0100..0xFFFF，你自己挑，选了就别改
     unsigned char  flags;    // 1 = pure，2 = stateful，4 = external
-    const wchar_t* verb;     // 谱面里写的动词
+    const wchar_t* verb;     // 谱面里写的动词（号由编译器发，见 3.5）
 } WmEventDecl;
 ```
 
@@ -133,8 +132,8 @@ typedef struct WmEventDecl {
 - `name` 不能空；同一个插件内 `(kind, name)` 不能重复（比较不区分大小写）。
 - `kind == FUNCTION` → `curve` 必须非空；`expand` 可空。
 - `kind == HANDLER` → `handler` 必须非空，`events` 至少一项；`expand` 必须为空（参数由编译器原样写进事件，没有可烘焙的文本）。
-- 事件的号必须在 `0x0100..0xFFFF`（`PLG3014`）；动词不能空（`PLG3011`）。
-- 号撞号、动词撞动词 → `PLG3013`，**同一插件内、和别的已装插件之间都查**。号是全局命名空间，不是各插件自己数。
+- 动词不能空（`PLG3011`）。
+- 动词撞名字 → `PLG3013`，**同一插件内、和别的已装插件之间都查**。号不查：它是编译器按文件发的。
 - 其它 `kind` → `expand` 必须非空；`curve` / `handler` / `events` 必须为空（`PLG3012`）。
 - 未知的 `kind` 值、以及 2 / 3 / 5 三种拒收种类，都直接报错。
 
@@ -368,10 +367,10 @@ int Ping(void* user, const WmEvent* ev, const WmClock* clock, WmOut* out, WmErro
     return 1;
 }
 
-// 号是你自己挑的，挑一次就定下来：文件会记住它。
+// 你只声明语义：动词叫什么、seek 时怎么办。号是编译器的事。
 const WmEventDecl kEvents[] = {
-    { 0x0100, 2, L"ping" },    // 2 = stateful：seek 时按顺序重放
-    { 0x0101, 1, L"blink" },   // 1 = pure：只跟参数有关，可以随时重算
+    { 2, L"ping" },    // 2 = stateful：seek 时按顺序重放
+    { 1, L"blink" },   // 1 = pure：只跟参数有关，可以随时重算
 };
 const WmEntry kEntries[] = {
     { L"pinger", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr, nullptr, &Ping, kEvents, 2 },
@@ -380,18 +379,18 @@ const WmEntry kEntries[] = {
 
 规则：
 
-- **必须声明 `events`**，每一项三个字段：**号**、`flags`、**动词**。谱面里写 `ping(...)` 就是"在这一刻产生一个事件"；号决定播放时找谁，动词决定谱面怎么写。
-- **号从 `0x0100`（256）起自己挑**。`0x0001..0x00FF` 是内核自己的（set / tween / sample / spawn …），往下写就是 `PLG3014`。号是**全局命名空间**：两个装着的插件用同一个号，第二个注册就被拒（`PLG3013`），不是各算各的。
-- **号一旦发出去就别动**。`.wmb` 把 (号, 插件, 动词, 版本) 记在 handler 表里，播放层照表找——不数插件、不看装载顺序。插件把某个动词换到新号之后，旧文件会报 `PLG5008` 而不是把事件交给"现在占这个号的别的东西"。
+- **必须声明 `events`**，每一项两个字段：`flags`、**动词**。谱面里写 `ping(...)` 就是"在这一刻产生一个事件"，动词决定谱面怎么写。
+- **号不归你管**。编译器在预处理这份谱面时按事件首次出现的顺序发号（`0x0100`、`0x0101`…），并写进这份 `.wmb` 的 handler 表。所以同一个动词在两份谱面里可以是不同的号——每份文件自己带表，播放层照表找，不数插件、不看装载顺序。你的插件里没有、也不能有"我的号是多少"。
+- **动词必须唯一**：一个插件内两项重名、或两个装着的插件都答 `ping` → 注册时 `PLG3013`。号不用你操心，名字要。
 - **`flags` 说 seek 怎么办**：`1` = pure（只由参数决定，可以随时重算）、`2` = stateful（按文件顺序重放才能补回状态）、`4` = external（seek 时跳过落地动作）。你说，因为只有你知道自己做的事能不能做两遍。
 - **没有 `expand`**。事件的参数不经过你烘焙：编译器按谱面原文写进 payload（TLV：`f64` / `i32` / 索引 / 字符串 / 点 / 你自己解释的字节块），你 `ev->payload` 拿到的就是这些字节，自己解析。解析不了就返回 0 并写 `error`。
-- **只在播放期跑**。装载 `.wmb` 时内核把 handler 表的每一行解析成函数指针（插件没装 `PLG5001`、动词没有 `PLG5006`、号对不上 `PLG5008`、版本更低 `PLG5003`），之后每帧按时间取事件、直接调用——运行期不做字符串查找，也不依赖插件装载顺序。
+- **只在播放期跑**。装载 `.wmb` 时内核把 handler 表的每一行解析成函数指针（插件没装 `PLG5001`、动词没有 `PLG5006`、版本更低 `PLG5003`），之后每帧按时间取事件、直接调用——运行期不做字符串查找，也不依赖插件装载顺序。
 - **要能重放**。播放器可以 seek 到中间，为了把状态补回来会把之前的事件**按文件顺序再放一遍**；标了 `external` 的会跳过"落地动作"但仍然重建状态。所以：别依赖"我只被调用一次"，别把结果写到文件或全局状态里，也别假设上一次调用一定发生过。
 - **随机用 `clock->seed`**：`splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n)`。别用 `rand()`——那是进程状态，seek 会让动画变样。
 - **输出面只有 `emit_number`**：往事件指向的对象写一个标量。`emit_chunk` 这一版是 NULL（`.wmb` 打开后只读，播放期产出的字节无处可放），留着位置不改结构体。
 - **失败报告在播放层**（`RUN3xxx`），不在解析层：同一份 `.wmb` 在别人机器上照样编得出来，只是播的时候会报"这个插件没答上来"。
 
-**为什么号由插件挑、而不是编译器按出现顺序发**：号一旦由编译器发，同一份谱面在两台机器上装插件的次序不同，就会得到两套号，`.wmb` 也就不再自解释。插件自报 + 文件记账，等于把"这一行是谁的"写死在文件里；代价是作者要像对待 API 一样对待自己的号。
+**为什么号归编译器**：号要是插件自报，号就成了跨插件共享的命名空间——装了什么会反过来影响一份无关谱面能不能编，两个插件撞号还得等人撞上才发现。交给编译器之后号只是"这份文件内部的索引"，冲突不存在，插件的可安装性只取决于动词名字，而那是作者本来就该管的事。
 
 **它是能力和代价一起长的一级台阶**：前四类插件编完就可以从机器上删掉，`handler` 不行——`.wmb` 声明了它、事件表指向它，缺了就不播。
 
@@ -553,7 +552,7 @@ easings      = easings.dll
 
 | 情形 | 原话（节选） |
 | --- | --- |
-| ABI 不符 | 插件 ABI 版本不对（插件是 8，程序是 9） |
+| ABI 不符 | 插件 ABI 版本不对（插件是 9，程序是 10） |
 | 没名字 | 插件没有名字 |
 | 没有 entry | 插件 "x" 没有提供任何扩展点 |
 | 重名插件 | 插件 "x" 重复注册 |
@@ -592,7 +591,8 @@ easings      = easings.dll
 | 6 | `WmRequest::units`（`WmUnits` 字面量读法）、`WmError::code` | 插件动词可以吃带单位的谱面数字，并把失败报回内核已有的码；`motion` 借此接管 `movePosition`。事件表的 handler 通道也用这个版本号（见 [`WMB-EVENTS.md`](WMB-EVENTS.md)） |
 | 7 | `emit_move` → `emit_motion(user, channel, numbers, count)`，新增 `WM_MOTION_POSITION` / `WM_MOTION_SIZE` | 一条 track 语句可以写不止一种动作（`motion` 借此接管 `controlSize` / `controlState`）；尺寸与位置共用一条通道，靠通道号区分 |
 | 8 | `WM_ENTRY_HANDLER` 开通：`WmEntry` 加 `handler` / `verbs` / `verbCount`，新增 `WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn` | 插件第一次能在**播放期**被调用；`.wmb` 的 handler 表真正可装订（`PLG5006` / `PLG5007`），旧 DLL 因结构体变长而必须重编 |
-| 9 | `verbs` 换成 `events` / `eventCount`（`WmEventDecl`：号 + flags + 动词） | 号由插件自己挑、由 `.wmb` 记住，播放层照表找而不看装载顺序；插件换号后旧文件报 `PLG5008`；按 ABI 8 编的插件要重编（布局不同） |
+| 9 | `verbs` 换成 `events` / `eventCount`（`WmEventDecl`，带 flags），号一度写进声明 | 同一上午回退：号给插件等于把号变成全局命名空间，装什么会影响一份无关谱面 | 
+| 10 | `WmEventDecl` 去掉 `opcode`，只剩 `flags` + `verb` | 号回到编译器：预处理时按首次出现顺序发 `0x0100` 起，写进该文件的 handler 表，播放层照表找；插件的可安装性只取决于动词名。按 9 编的插件要重编 |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 

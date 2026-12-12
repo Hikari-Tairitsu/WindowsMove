@@ -32,10 +32,10 @@ enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
 // Prefix used when a kind is spelled in a message or a registry key.
 const wchar_t* KindName(Kind kind);
 
-// One event a Kind::Handler entry answers: the number the plugin picked, the
-// chart verb that produces it, and how it survives a seek (kEventFlags).
+// One event a Kind::Handler entry answers: the chart verb that produces it and
+// how it survives a seek (kEventFlags). The number is the compiler's to hand out
+// per file, so it is deliberately absent here.
 struct EventDecl {
-    std::uint16_t opcode = 0;
     std::uint8_t  flags = 0;
     std::wstring  verb;
 };
@@ -222,7 +222,9 @@ bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error);
 
 // One row of a compiled file's handler table after it has been resolved: the
 // opcode the events carry, the function that answers it, and who that is (for
-// messages when the handler fails at playback).
+// messages when the handler fails at playback). The opcode came from the
+// compiler, so the binding never compares numbers against the plugin -- only the
+// verb, which is the part a plugin actually declares.
 struct HandlerBinding {
     std::uint16_t opcode = 0;
     std::uint8_t  flags = 0;      // as the plugin declared it: pure / stateful / external
@@ -237,11 +239,10 @@ struct HandlerBinding {
 // The file says "opcode 0x0102 is plugin.verb of plugin X at version V"; the
 // kernel is what turns that into a callable pointer, once, before playback, so a
 // frame never looks a name up -- and never depends on the order the plugins
-// happened to load, because the number came from the plugin and the file kept it.
-// Four things can be wrong and each is fatal to the load rather than to the moment
+// happened to load, because the table carries the number the compiler gave.
+// Three things can be wrong and each is fatal to the load rather than to the moment
 // the event would have fired: the plugin is not installed (PLG5001), it does not
-// offer that verb (PLG5006), it offers the verb on a different number than the one
-// the file recorded (PLG5008), or it is older than the compile used (PLG5003).
+// offer that verb (PLG5006), or it is older than the compile used (PLG5003).
 //
 // The bindings stay valid until Deactivate(), so the player holds no pointer into
 // a plugin table. A plugin that is unloaded or replaced invalidates them all:

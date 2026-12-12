@@ -1059,6 +1059,50 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
     return out;
 }
 
+bool AssignHandlers(const std::vector<HandlerUse>& uses,
+                    std::vector<CompiledHandler>& table, std::wstring& error) {
+    table.clear();
+    const auto same = [](const std::wstring& a, const std::wstring& b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const wchar_t x = (a[i] >= L'A' && a[i] <= L'Z') ? a[i] + 32 : a[i];
+            const wchar_t y = (b[i] >= L'A' && b[i] <= L'Z') ? b[i] + 32 : b[i];
+            if (x != y) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (const HandlerUse& use : uses) {
+        bool known = false;
+        for (const CompiledHandler& row : table) {
+            if (same(row.plugin, use.plugin) && same(row.verb, use.verb)) {
+                known = true;
+                break;
+            }
+        }
+        if (known) {
+            continue;
+        }
+        const std::size_t room = 0xFFFF - static_cast<std::size_t>(kOpPluginBase) + 1;
+        if (table.size() >= room) {
+            error = L"错误 WM6012: 这份谱面用到的插件事件超过 " + std::to_wstring(room) +
+                    L" 种，编译给的号段放不下";
+            table.clear();
+            return false;
+        }
+        CompiledHandler row;
+        row.opcode = static_cast<std::uint16_t>(kOpPluginBase + table.size());
+        row.plugin = use.plugin;
+        row.verb = use.verb;
+        row.version = use.version;
+        table.push_back(std::move(row));
+    }
+    return true;
+}
+
 bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wstring& error) {
     std::vector<uint8_t> out;
     out.reserve(64 + chart.windows.size() * 64);

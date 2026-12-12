@@ -11,7 +11,7 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v15（事件表）；插件 ABI 9（事件号由插件自报、`.wmb` 记账，handler 通道已装订，播放器游标还没做）；
+当前状态：`.wmb` v15（事件表）；插件 ABI 10（插件只声明动词与 flags，事件号由编译器预处理时按文件发，handler 通道已装订，播放器游标还没做）；
 谱面侧新增尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval`，这版只实现 `sample`，其余报 `WM6011`）；
 随构建产出的插件三个（`basic-shapes` 1.1、
 `path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1；
@@ -4899,3 +4899,74 @@ movePosition 已在 ABI 6 那轮搬完，本轮搬剩下两个，顺手把"一�
    机器上还装着插件 B(0x0100) 但谱面没用 B —— 现在装载期会因 B 占号而让 A 的
    注册失败。这是有意的（共用命名空间），但作者要意识到"装了什么"也影响局面；
    真要解决得引入号段分配，本轮不做。
+
+========================================================
+2026-12-12 · 事件号改由编译器发：ABI 10
+========================================================
+
+【为什么推翻 ABI 9】
+ABI 9 让插件自报事件号（`0x0100` 起共用命名空间）。用户否掉，理由一句话：
+"opcode 由编译器编译预处理时分配。"
+
+推演下来是这个区别：号要是插件定义的，它就成了一份跨插件的共享命名空间——
+"装了什么插件"会反过来决定一份与插件无关的谱面能不能编译通过；两个插件撞号，
+得等两边都装上、都注册时才炸；作者还得把号当 API 一样终身维护。
+号要是编译器发的，它只是**这份文件内部的索引**：按事件在本文件里首次出现的顺序
+发 `0x0100`、`0x0101`…，冲突在结构上就不存在，播放层照 handler 表找，
+插件的可安装性只取决于动词名。
+
+【代码】
+- `include/wmove_plugin.h`：`WMOVE_PLUGIN_ABI` = 10。`WmEventDecl` 只剩
+  `{ unsigned char flags; const wchar_t* verb; }`（`opcode` 删掉）。`WmEvent::opcode`
+  注释改成"编译器预处理时发、只对这份文件有意义"。
+- `src/plugins.h`：`EventDecl{flags, verb}`；`HandlerBinding` 保留 `flags`；
+  `Entry.events` 只用来查动词名。
+- `src/plugins.cpp`：删 `PLG3014`（号占内核段）与所有撞号检查，只留动词重名检查
+  （同 entry 内 + 跨插件遍历 `Table()`）；`BindHandlers` 删 `PLG5008` 段，
+  改成按 `(插件, 动词)` 找 decl。
+- `src/compiled.h` / `compiled.cpp`：新增 `struct HandlerUse{plugin, verb, version}` 与
+  `AssignHandlers(const std::vector<HandlerUse>&, std::vector<CompiledHandler>&, std::wstring&)`。
+  实现在 `CompileChart` 之后：按首次出现顺序从 `kOpPluginBase`（`0x0100`）发号，
+  同 `(plugin, verb)`（大小写不敏感）复用已发的号，号段用尽报 `WM6012` 并清表。
+- `src/diagnostics.cpp`：`PLG3013` 话术改成"两个 handler 抢一个动词"，
+  删 `PLG3014` / `PLG5008`，新增 `WM6012 插件事件种类过多`。
+- `src/selftest.cpp`：handler channel 块改写成按动词装订
+  （`pingEvents` / `freeNumber` / `duplicateVerb` / `clashEntries` / `taken`），
+  新增独立块 "opcode assignment"：正序 → `0x0100 ping` / `0x0101 blink`，
+  反序 → 两个号互换，证明号属于文件、不属于插件。
+
+【踩坑】
+- build48：旧的 `const wchar_t* clash[]` 没用上（C4189，`/WX` 直接当错误）。
+- build49：`taken` 用例失败——跨插件动词撞车当时只查了同插件内，补了遍历 `Table()` 的全局检查。
+- build52：`duplicateVerb` 用例里第二条 entry 的动词写成了 `Tock` 而不是 `TICK`，
+  大小写不敏感比较自然不触发 `PLG3013`，自测报 FAIL；改成 `TICK` 后全绿。
+- 教训：自测里"应该报错"的用例，动词必须**真**重复（大小写不同即可），不要顺手换个词。
+
+【验证】
+- build52 `[OK]`（`build.bat` + 三个 DLL 全过）。
+- `--selftest`：`[PASS] (0 failure(s))`，
+  "handler channel: a plugin declares verbs only, the file carries the numbers, and missing/old/absent/double are refused at load"、
+  "opcode assignment: first use gets 0x0100, a repeat keeps its number, and the number means nothing outside its file"。
+- 14 张谱面 `--check` 全 OK；`--diff` 与上一版逐项一致
+  （`shape-blend` outline 0.0006、`shape-morph` 0.0002 为既有轮廓舍入，非回归；其余全 0）。
+
+【文档】
+- `docs/PLUGINS.md`：ABI 10、`WmEventDecl` 结构、3.5 整节重写（号归编译器）、2.3 规则、
+  §10 ABI 表加 9/10 两行。
+- `docs/WMB-EVENTS.md`：§1 头表 ABI 10、§9 标题与结构体、§12 码表（`PLG3008`–`PLG3013`）、
+  §15 落地顺序。
+- `docs/ERRORS.md`：删 `PLG3014` / `PLG5008` 的表行与正文，`PLG3013` 改写，
+  `WM6012` 表行 + 正文补齐。
+- `CHANGELOG.md`：新增 ABI 10 条目，ABI 9 条目降级为"同日被推翻"的历史记录。
+
+【留下的口子（下一步）】
+1. **插件事件的谱面语法还没定**：`AssignHandlers` 目前只有自测在调用，
+   编译器没有输入来源——谱面里"写出一个插件事件"该长什么样，等用户拍板
+   （"动词即事件"还是显式内核动词）。
+2. 播放器游标没写，`RUN3001..3005` 还没进 `kCodes`。
+3. `tween` / `eval` 仍只在语句层报 `WM6011`，`MoveSegment` / `SizeSegment` /
+   `WindowParamSegment` / `ObjectParamSegment` 尚无 `compile` 字段。
+4. 随机 / 增量动画在事件表口径下的语义（`seedMode` / `seedValue` / `splitmix64`）待讨论。
+5. `WmOut::emit_number` 写进对象"哪个属性"、属性名如何编码，未实现。
+6. 插件体检命令 `--plugin-check`（号表那一半已被"号归编译器"取代）仍无人认领。
+7. 错误模拟（故障注入自测）仍按"以后再说"搁置。

@@ -3884,7 +3884,7 @@ int RunSelfTest() {
     // number, and the load is where "somebody answers this number" is decided --
     // never the moment the playhead arrives, and never by counting plugins.
     {
-        const WmEventDecl pingEvents[] = { { 0x0100, 2, L"ping" }, { 0x0101, 1, L"blink" } };
+        const WmEventDecl pingEvents[] = { { 2, L"ping" }, { 1, L"blink" } };
         double probeValue = 0.0;
         const WmEntry pingEntry{ L"pinger", WM_ENTRY_HANDLER, &probeValue, nullptr, nullptr,
                                  nullptr, &PingHandler, pingEvents, 2 };
@@ -3948,10 +3948,11 @@ int RunSelfTest() {
             bindFails({ row(0x0100, L"selftest-handler", L"ping", 200) }, L"PLG5003");
         const bool notInstalled =
             bindFails({ row(0x0100, L"selftest-ghost", L"ping", 102) }, L"PLG5001");
-        // The plugin answers the verb, but on a number the file does not know:
-        // playing it would fire whatever that number means now.
-        const bool renumberd =
-            bindFails({ row(0x0177, L"selftest-handler", L"ping", 102) }, L"PLG5008");
+        // The number is the compiler's, so a file may carry any number it likes:
+        // 0x0177 still binds, because the table is what says whose it is.
+        const bool freeNumber =
+            wmove::plugins::BindHandlers({ row(0x0177, L"selftest-handler", L"ping", 102) }, why) &&
+            wmove::plugins::HandlerAt(0x0177) != nullptr;
 
         // And the entry itself is checked before any file mentions it.
         const auto refuseEntry = [](const WmEntry& entry, const wchar_t* name,
@@ -3977,20 +3978,16 @@ int RunSelfTest() {
             WmEntry{ .name = L"stray", .kind = WM_ENTRY_SHAPE, .expand = &DummyExpand,
                      .handler = &PingHandler, .events = pingEvents, .eventCount = 2 },
             L"selftest-handler-stray", L"PLG3012");
-        // A number has to be the plugin's own range, and two events may not share
-        // one -- the number is what the player dispatches on.
-        const WmEventDecl kernelNum[] = { { 0x0042, 1, L"tick" } };
-        const bool kernelRange = refuseEntry(
-            WmEntry{ .name = L"thief", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
-                     .events = kernelNum, .eventCount = 1 },
-            L"selftest-handler-range", L"PLG3014");
-        const WmEventDecl twice[] = { { 0x0120, 1, L"tick" }, { 0x0120, 1, L"tock" } };
-        const bool sameNumber = refuseEntry(
+        // Two events in one entry may not share a verb: the compiler would not know
+        // which one a statement means. Numbers are not the plugin's business any
+        // more, so there is nothing to collide there.
+        const WmEventDecl twice[] = { { 1, L"tick" }, { 1, L"TICK" } };
+        const bool duplicateVerb = refuseEntry(
             WmEntry{ .name = L"echo", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
                      .events = twice, .eventCount = 2 },
-            L"selftest-handler-samenum", L"PLG3013");
-        const WmEventDecl tickA[] = { { 0x0130, 1, L"tick" } };
-        const WmEventDecl tickB[] = { { 0x0131, 1, L"tick" } };
+            L"selftest-handler-sameverb", L"PLG3013");
+        const WmEventDecl tickA[] = { { 1, L"tick" } };
+        const WmEventDecl tickB[] = { { 1, L"TICK" } };
         const WmEntry clashEntries[2] = {
             WmEntry{ .name = L"ticker", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
                      .events = tickA, .eventCount = 1 },
@@ -4002,9 +3999,9 @@ int RunSelfTest() {
         const bool clashRefused = !wmove::plugins::AddPlugin(clashInfo, L"selftest", clashWhy) &&
                                   clashWhy.find(L"PLG3013") != std::wstring::npos;
 
-        // And the numbers are one namespace across plugins: a second plugin
-        // picking 0x0100 is refused no matter which order the two were installed.
-        const WmEventDecl taken[] = { { 0x0100, 1, L"boop" } };
+        // And a verb is a name shared by every installed plugin: a second plugin
+        // answering `ping` is refused no matter which order the two were installed.
+        const WmEventDecl taken[] = { { 1, L"ping" } };
         const WmEntry takenEntry{ L"booper", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr,
                                   nullptr, &PingHandler, taken, 1 };
         const WmPluginInfo takenInfo{ WMOVE_PLUGIN_ABI, L"selftest-handler-taken", L"1.0",
@@ -4015,24 +4012,50 @@ int RunSelfTest() {
             takenWhy.find(L"PLG3013") != std::wstring::npos;
 
         if (!bound || !called || !missingVerb || !doubleBound || !tooOld || !notInstalled ||
-            !renumberd || !noCallback || !bakedAnyway || !noVerbs || !strayHandler ||
-            !kernelRange || !sameNumber || !clashRefused || !numberTaken) {
+            !freeNumber || !noCallback || !bakedAnyway || !noVerbs || !strayHandler ||
+            !duplicateVerb || !clashRefused || !numberTaken) {
             printf("[FAIL] handler channel: bound %d, called %d, missing %d, double %d, old %d, "
-                   "absent %d, renumbered %d, no-fn %d, bake %d, no-events %d, stray %d, "
-                   "range %d, samenum %d, clash %d, taken %d\n",
+                   "absent %d, freenum %d, no-fn %d, bake %d, no-events %d, stray %d, "
+                   "dupverb %d, clash %d, taken %d\n",
                    bound ? 1 : 0, called ? 1 : 0, missingVerb ? 1 : 0, doubleBound ? 1 : 0,
-                   tooOld ? 1 : 0, notInstalled ? 1 : 0, renumberd ? 1 : 0, noCallback ? 1 : 0,
+                   tooOld ? 1 : 0, notInstalled ? 1 : 0, freeNumber ? 1 : 0, noCallback ? 1 : 0,
                    bakedAnyway ? 1 : 0, noVerbs ? 1 : 0, strayHandler ? 1 : 0,
-                   kernelRange ? 1 : 0, sameNumber ? 1 : 0, clashRefused ? 1 : 0,
-                   numberTaken ? 1 : 0);
+                   duplicateVerb ? 1 : 0, clashRefused ? 1 : 0, numberTaken ? 1 : 0);
             WriteStdout(L"  bind:  " + why + L"\n  clash: " + clashWhy + L"\n  taken: " +
                         takenWhy + L"\n");
             ++failures;
         } else {
-            printf("[OK] handler channel: a plugin picks its numbers, the file keeps them, and "
-                   "missing/renumbered/old/absent/double are refused at load\n");
+            printf("[OK] handler channel: a plugin declares verbs only, the file carries the "
+                   "numbers, and missing/old/absent/double are refused at load\n");
         }
         wmove::plugins::ClearHandlers();
+    }
+    // The compiler hands out the numbers, so two files may number one verb
+    // differently -- and that is fine, because each carries the table.
+    {
+        std::vector<wmove::HandlerUse> uses{ { L"motion", L"ping", 102 },
+                                             { L"easier", L"blink", 100 },
+                                             { L"MOTION", L"PING", 102 } };
+        std::vector<wmove::CompiledHandler> table;
+        std::wstring why;
+        const bool assigned = wmove::AssignHandlers(uses, table, why) && table.size() == 2 &&
+                              table[0].opcode == 0x0100 && table[0].verb == L"ping" &&
+                              table[1].opcode == 0x0101 && table[1].verb == L"blink";
+        std::vector<wmove::HandlerUse> flipped{ { L"easier", L"blink", 100 },
+                                                { L"motion", L"ping", 102 } };
+        std::vector<wmove::CompiledHandler> second;
+        const bool perFile = wmove::AssignHandlers(flipped, second, why) &&
+                             second.size() == 2 && second[0].opcode == 0x0100 &&
+                             second[0].verb == L"blink" && second[1].opcode == 0x0101 &&
+                             second[1].verb == L"ping";
+        if (!assigned || !perFile) {
+            printf("[FAIL] opcode assignment: assigned %d, per-file %d (%zu rows)\n",
+                   assigned ? 1 : 0, perFile ? 1 : 0, table.size());
+            ++failures;
+        } else {
+            printf("[OK] opcode assignment: first use gets 0x0100, a repeat keeps its number, "
+                   "and the number means nothing outside its file\n");
+        }
     }
     {
         const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };

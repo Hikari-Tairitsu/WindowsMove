@@ -189,11 +189,10 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
         } else if (entry.kind == Kind::Handler) {
             // A handler is the other kind that bakes nothing -- but for the
             // opposite reason: what it does is decided while playing, so there is
-            // no text to write at compile time. What it must declare instead is
-            // the set of events the chart may write to reach it -- verb, number
-            // and seek behaviour -- because the compiler needs the pair to turn a
-            // statement into a row, and the player needs the number to find this
-            // callback again in a file compiled on some other machine.
+            // no text to write at compile time. What it must declare is the set of
+            // verbs the chart may write to reach it, plus how each event behaves on
+            // a seek. The numbers are not its business: the compiler hands those
+            // out per file and records them in that file's handler table.
             if (raw.handler == nullptr) {
                 error = Problem(L"PLG3008", where,
                                 L"插件 “" + plugin.name + L"” 的 “" + raw.name +
@@ -213,7 +212,7 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                 error = Problem(L"PLG3010", where,
                                 L"插件 “" + plugin.name + L"” 的 “" + raw.name +
                                 L"” 没有声明它答哪些事件",
-                                L"填 WmEntry::events（WmEventDecl 数组：号、flags、动词），"
+                                L"填 WmEntry::events（WmEventDecl 数组：flags、动词），"
                                 L"否则谱面没法写出这个事件");
                 return false;
             }
@@ -226,40 +225,16 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                     L"events 里每一项都要是非空的动词名");
                     return false;
                 }
-                if (decl.opcode < kOpPluginBase) {
-                    // The kernel owns 0x0001..0x00FF and dispatches those itself.
-                    // A plugin number down there would be either dead or a
-                    // hijack, and both are worth refusing at the door.
-                    error = Problem(L"PLG3014", where,
-                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                    L"” 把事件号 " + std::to_wstring(decl.opcode) +
-                                    L" 给了动词 “" + decl.verb + L"”",
-                                    L"0x0001..0x00FF（即 1..255）是内核自己的号；"
-                                    L"插件从 256（0x0100）起挑一个号");
-                    return false;
-                }
                 for (const EventDecl& seen : entry.events) {
-                    if (seen.opcode == decl.opcode) {
-                        error = Problem(L"PLG3013", where,
-                                        L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                        L"” 把号 " + std::to_wstring(decl.opcode) +
-                                        L" 给了两个事件（“" + seen.verb + L"” 和 “" +
-                                        decl.verb + L"”）",
-                                        L"一个号只能有一个事件：号是播放层找回调的键，"
-                                        L"撞了就没法说这条事件该由谁来办");
-                        return false;
-                    }
                     if (SameName(seen.verb, decl.verb)) {
                         error = Problem(L"PLG3013", where,
                                         L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                        L"” 把动词 “" + decl.verb + L"” 给了两个号",
-                                        L"一个动词只能产生一种事件：给其中一个换名字，"
-                                        L"或者把两个号合成一个");
+                                        L"” 把动词 “" + decl.verb + L"” 写了两遍",
+                                        L"一个动词只能产生一种事件：删掉重复的那一项");
                         return false;
                     }
                 }
                 EventDecl added;
-                added.opcode = decl.opcode;
                 added.flags = decl.flags;
                 added.verb = decl.verb;
                 entry.events.push_back(std::move(added));
@@ -323,26 +298,14 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 L"同一种扩展点里名字不能重复（大小写不敏感）");
                 return false;
             }
-            // A number has to name exactly one handler, and so does a verb, or
-            // the compiler could not say which entry an event belongs to and the
-            // player could not say who answers a number. The numbers are a
-            // namespace shared by every installed plugin -- not a per-plugin
-            // index -- so this check is the only thing standing between two
-            // plugins that both picked 256. The planner refuses such a file too
-            // (PLG5006/PLG5007); catching it here names the plugin author's
-            // mistake instead of the chart's.
+            // A verb has to name exactly one handler, or the compiler could not say
+            // which entry a statement belongs to. The planner refuses such a file
+            // too (PLG5006/PLG5007); catching it here names the plugin author's
+            // mistake instead of the chart's. Numbers need no such check: they are
+            // handed out by the compiler, one per file, so they cannot collide.
             if (entry.kind == Kind::Handler && seen.kind == Kind::Handler) {
                 for (const EventDecl& decl : entry.events) {
                     for (const EventDecl& other : seen.events) {
-                        if (decl.opcode == other.opcode) {
-                            error = Problem(L"PLG3013", where,
-                                            L"插件 “" + plugin.name + L"” 的 “" + seen.name +
-                                            L"” 和 “" + entry.name + L"” 都用了事件号 " +
-                                            std::to_wstring(decl.opcode),
-                                            L"号是全局的：换一个，或者把两个扩展点合并。"
-                                            L"0x0100 起，装着的每个插件都看得见这个空间");
-                            return false;
-                        }
                         if (SameName(decl.verb, other.verb)) {
                             error = Problem(L"PLG3013", where,
                                             L"插件 “" + plugin.name + L"” 的 “" + seen.name +
@@ -355,9 +318,9 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                 }
             }
         }
-        // And the numbers are one namespace across *every* installed plugin, not
-        // only within the one being registered: two plugins picking 256 would
-        // leave the file's handler table ambiguous about who answers it.
+        // And a verb is a name shared by *every* installed plugin, not only within
+        // the one being registered: two plugins answering `blink` would leave the
+        // compiler guessing which handler a statement means.
         if (entry.kind == Kind::Handler) {
             for (const Plugin& other : Table()) {
                 for (const Entry& otherEntry : other.entries) {
@@ -366,17 +329,6 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                     }
                     for (const EventDecl& mine : entry.events) {
                         for (const EventDecl& theirs : otherEntry.events) {
-                            if (mine.opcode == theirs.opcode) {
-                                error = Problem(L"PLG3013", where,
-                                                L"插件 “" + other.name + L"” 已经用掉了事件号 " +
-                                                std::to_wstring(mine.opcode) + L"（“" +
-                                                otherEntry.name + L"”." + theirs.verb + L"），"
-                                                L"插件 “" + plugin.name + L"” 又把它给了 “" +
-                                                entry.name + L"”." + mine.verb,
-                                                L"号是全局的：换一个。0x0100 起，装着的每个插件"
-                                                L"都看得见这个空间");
-                                return false;
-                            }
                             if (SameName(mine.verb, theirs.verb)) {
                                 error = Problem(L"PLG3013", where,
                                                 L"插件 “" + other.name + L"” 的 “" +
@@ -1124,18 +1076,6 @@ bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error
                             L"这份 .wmb 要插件 “" + row.plugin + L"” 执行动词 “" + row.verb +
                             L"”，但装着的这个插件没有提供它",
                             L"换上编译时用的那个插件，或者用当前插件重新 --compile");
-            return false;
-        }
-        if (decl->opcode != row.opcode) {
-            // The plugin answers this verb, but on a different number than the one
-            // this file recorded. Playing it anyway would send the event to
-            // whatever that number means now -- a wrong event is worse than none.
-            error = Problem(L"PLG5008", row.plugin,
-                            L"这份 .wmb 里 “" + row.plugin + L"." + row.verb + L"” 的号是 " +
-                            std::to_wstring(row.opcode) + L"，插件现在用的是 " +
-                            std::to_wstring(decl->opcode),
-                            L"插件换过事件号。换上编译时用的那个插件，或者重新 --compile 一次；"
-                            L"号一旦发出去就不该再动");
             return false;
         }
         if (VersionCode(plugin->version) < row.version) {

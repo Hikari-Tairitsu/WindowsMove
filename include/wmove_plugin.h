@@ -102,11 +102,14 @@ extern "C" {
  *      `WmOut`) appear. A plugin built for 7 still has the same layout up to
  *      `curve`, but the entry table itself is read by index, so the number moves
  *      anyway.
- * 9 -- `verbs` becomes `events` / `eventCount` of `WmEventDecl`: a handler now
- *      states the *number* it answers as well as the verb, because the number is
- *      the plugin's to choose and the file's to remember. A plugin built for 8
- *      is refused (its array would be read as numbers, not names). */
-#define WMOVE_PLUGIN_ABI 9
+ * 9 -- `verbs` becomes `events` / `eventCount` of `WmEventDecl`, so a handler can
+ *      state how each event behaves on a seek as well as its verb. (Same day:
+ *      the number briefly lived in the declaration and was taken back -- see 10.)
+ * 10 -- `WmEventDecl` loses `opcode`. Numbers are the compiler's to hand out
+ *      while it preprocesses a chart, and the file's to remember; a plugin that
+ *      picked its own numbers was a dead end (two plugins could pick one number,
+ *      and installing a plugin changed what an unrelated one could claim). */
+#define WMOVE_PLUGIN_ABI 10
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -303,8 +306,11 @@ typedef double (*WmCurveFn)(void* user, double u);
  * every random draw (`R(seed, id, n)`), so two events of the same kind at the
  * same moment still roll different numbers.
  *
- * `opcode` is the number the file's handler table bound to this plugin: it is
- * how the kernel picked this handler, and it never changes between runs.
+ * `opcode` is the number the file's handler table bound to this plugin. The
+ * compiler handed it out while preprocessing the chart, so it is stable for the
+ * life of that file and means nothing outside it -- the same verb in another chart
+ * may carry a different number. It is how the kernel picked this handler, nothing
+ * more.
  *
  * `targetKind` / `targetIndex` say what the event is addressed to (a window, an
  * object, a shape, a stage, a clock...); `targetIndex` is a row in that table,
@@ -389,29 +395,24 @@ typedef int (*WmHandlerFn)(void* user, const WmEvent* event, const WmClock* cloc
 
 /* WM_ENTRY_HANDLER only: one event a handler answers.
  *
- * `opcode` is the number, and **the plugin picks it**. The kernel keeps
- * 0x0001..0x00FF for itself, so pick 0x0100..0xFFFF. Choose once and never move
- * it: the number is copied into every .wmb that mentions this event, and the
- * player dispatches by looking the number up in that table -- not by counting
- * plugins, not by load order. Two plugins claiming one number is refused when the
- * second one registers (PLG3013), so the number space is a namespace shared by
- * everyone installed, not a per-plugin index.
- *
  * `verb` is the spelling the chart writes (`blink`, `ping`), the whole name and
- * not a pattern. The compiler turns `<verb>(…)` into an event carrying `opcode`,
- * and writes the pair (opcode, verb) into the file's handler table so a reader
- * can say which plugin a number belongs to without guessing.
+ * not a pattern. This is the only thing that has to be unique for a plugin to be
+ * installed: two entries answering one verb is refused at registration (PLG3013),
+ * because the compiler could not say which one a statement means.
  *
  * `flags` is how the event behaves when the player has to seek: 1 = pure (recompute
  * from arguments), 2 = stateful (replay in order), 4 = external (skip on seek).
  * The plugin states it because only the plugin knows whether its work can be done
  * twice with the same result.
  *
- * A plugin that moves a verb to another number breaks files compiled against the
- * old one: they record the old number, and the load is refused (PLG5008) rather
- * than playing the wrong event. Treat the number as part of the verb's meaning. */
+ * The **number** is not here on purpose. It is handed out by the compiler while it
+ * preprocesses a chart -- 0x0100, 0x0101, ... in the order the events first appear
+ * -- and written into that file's handler table next to the plugin and verb. So a
+ * number means something only together with the file it came from: two charts may
+ * give the same verb different numbers, and the player never cares, because it
+ * reads the table instead of assuming. Nothing about playback depends on which
+ * plugins are installed or in what order they loaded. */
 typedef struct WmEventDecl {
-    unsigned short opcode;
     unsigned char  flags;
     const wchar_t* verb;
 } WmEventDecl;
@@ -426,12 +427,12 @@ typedef struct WmEntry {
      * `expand`: the plugin has nothing to bake, because the kernel is the one
      * holding the sampling clock and the rows it writes. */
     WmCurveFn      curve;
-    /* WM_ENTRY_HANDLER only; NULL elsewhere. `events` lists the events this
-     * entry answers, `eventCount` of them, in any order. Every one carries its
-     * own number and its chart verb; the kernel refuses an entry with no events,
-     * with a number in its own range, or with two events sharing a number or a
-     * verb -- within the plugin or against any other installed plugin -- so
-     * "opcode -> handler" and "verb -> handler" are both functions. */
+    /* WM_ENTRY_HANDLER only; NULL elsewhere. `events` lists the events this entry
+     * answers, `eventCount` of them, in any order. Each one carries its chart verb
+     * and its seek behaviour; the numbers are the compiler's business. The kernel
+     * refuses an entry with no events, with an empty verb, or with two events
+     * sharing a verb -- within the plugin or against any other installed plugin --
+     * so "verb -> handler" is a function. */
     WmHandlerFn    handler;
     const WmEventDecl* events;
     int            eventCount;
