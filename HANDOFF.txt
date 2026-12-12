@@ -4330,3 +4330,37 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
 - 插件能力台阶：清单段加 capabilities 位掩码（translate/compile/play/api），是能力不是种类。
 
 还没进 kCodes，也没动代码。落地顺序写在文档第 15 节（compiled.h → chart.cpp → 播放器 → ABI 6 → 对拍 → 文档）。
+## 2026-12-12 v15 落地第一步：格式与读写
+
+按 docs/WMB-EVENTS.md 第 15 节的顺序，第一、二步里的「写读」做完了（编译期还不产出事件）。
+
+改动：
+- src/compiled.h：新增 CompiledEvent（32 字节语义见文档第 3 节）、EventFlags（pure/stateful/external）、
+  EventTargetKind（无/窗口/对象/形状/颜色/舞台/时钟/事件）、KernelOpcode（0x0001–0x000C + kOpPluginBase 0x0100）、
+  CompiledHandler（opcode/plugin/verb/version）。CompiledChart 加 mode/seedMode/seedValue 与
+  events/payloadPool/stringPool/handlers 四个容器。
+- src/compiled.cpp：kVersion 14 → 15；文件头在 shows 之后写 mode(u8)/eventCount(u32)/seedMode(u8)/seedValue(u64)；
+  插件清单之后追加 事件表（定长 32 字节）、payload 池、字符串池、handler 表。
+  写入时拒绝 handler 码 < 0x0100 或两个 handler 抢同一个码（BIN2013）。
+  读取时：mode>1 / seedMode>1 / mode==1 分别报 BIN2001 / BIN2001 / BIN2012；
+  事件条数 > 100 万、记录截断、池越界、handler 码越段、条数与文件头不符 → BIN2010；
+  读完后统一校验：时刻非负且不倒序、targetKind ≤ 7、payload 偏移不越池、插件码必须在 handler 表里、id 唯一 → BIN2010。
+- src/diagnostics.cpp：加 BIN2010 事件表损坏 / BIN2011 事件依赖成环 / BIN2012 编译模式不认识 /
+  BIN2013 事件码空间用尽（BIN2011 目前只有码，编译期拓扑排序还没写）。
+- src/selftest.cpp：新增一条 events 用例——手造 3 条事件（sample/tween/0x0100 插件码）+ 两个池 + 一条 handler，
+  save/load 对拍；再把文件末尾 4 字节（handler 计数）切掉，要求被拒且报 BIN2010。
+- docs/ERRORS.md：总表加 4 行、第 7 节加 BIN2010–2013 一小节、第 9 节加 4 条反查；BIN1005 文案里的 v14 改 v15。
+- docs/WMB-EVENTS.md：开头加「实现状态」。
+- CHANGELOG.md：版本表 .wmb 改 v15；新增「编译文件 v15：事件表的位置先占住」一节。
+- README.md：文档列表加 docs\WMB-EVENTS.md。
+
+验证：
+- build.bat → [OK] built（/W4 /WX 无警告）。
+- --selftest → [PASS] 0 failure(s)，含新用例「events: v15 carries ids, flags, pools and bindings; a cut table is BIN2010」。
+- 旧文件兼容：--check E:\DoubaoScratch\tmp\paneltest\v1.wmb（v14）→ [OK]，三窗口 1002 行读得出来。
+- 新文件：--compile charts\window\object-grouped.wmc → version=15，文件尾 16 字节全 0（四段空表），--check 通过。
+- charts 下 12 个 .wmc 全部 --check 通过；--diff charts\window\object-grouped.wmc 偏差 0.00。
+
+下一步（文档第 15 节 2–6）：chart.cpp 产出 sample/tween 事件与 after 拓扑排序 → 播放器游标与分派 →
+ABI 6（WmEntry 加 handler/verbs）与 handler 表装订 → --diff 扩成「走事件 vs 直读」对拍 →
+PLUGINS.md/SYNTAX.md 补事件与 after:。

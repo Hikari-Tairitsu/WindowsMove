@@ -162,6 +162,13 @@ const std::vector<CodeInfo> kCodes = {
     { L"BIN2008", Level::Error, L"插件清单损坏" },
     { L"BIN2009", Level::Error, L"插件数据损坏" },
 
+    // BIN2xxx, v15 -- the instruction layer. Same meaning as the rows above, and
+    // the same reason for being separate: which part of the writer went wrong.
+    { L"BIN2010", Level::Error, L"事件表损坏" },
+    { L"BIN2011", Level::Error, L"事件依赖成环" },
+    { L"BIN2012", Level::Error, L"编译模式不认识" },
+    { L"BIN2013", Level::Error, L"事件码空间用尽" },
+
     // RUN1xxx -- starting playback: nothing to drive, or nothing left to drive.
     { L"RUN1001", Level::Error, L"没有可播窗口" },
     { L"RUN1002", Level::Error, L"播放启动失败" },

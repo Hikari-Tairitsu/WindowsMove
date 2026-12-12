@@ -3751,6 +3751,115 @@ int RunSelfTest() {
         wmove::plugins::Deactivate();
     }
 
+    // v15: the event table is the instruction layer, so what has to survive a
+    // file is not numbers but instructions -- ids, capability bits, the three
+    // pools and who answers each plugin opcode. A section cut short has to be
+    // refused, because half an instruction table plays the wrong animation and
+    // says nothing while doing it.
+    {
+        wmove::CompiledChart c;
+        c.durationMs = 1000.0;
+        c.stepMs = 4.0;
+        wmove::CompiledWindow win;
+        win.index = 0;
+        c.windows.push_back(win);
+        c.samples.emplace_back();
+
+        const std::uint8_t blob[] = { 1, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                      2, 0, 4, 0, 7, 0, 0, 0 };
+        c.payloadPool.assign(blob, blob + sizeof(blob));
+
+        wmove::CompiledEvent e1;
+        e1.id = 1;
+        e1.opcode = wmove::kOpSample;
+        e1.flags = wmove::kEventPure;
+        e1.targetKind = wmove::kTargetWindow;
+        e1.timeMs = 0.0;
+        e1.payload = 0;
+        e1.payloadLen = 12;
+        wmove::CompiledEvent e2;
+        e2.id = 2;
+        e2.opcode = wmove::kOpTween;
+        e2.flags = static_cast<std::uint8_t>(wmove::kEventStateful | wmove::kEventExternal);
+        e2.targetKind = wmove::kTargetObject;
+        e2.timeMs = 250.0;
+        e2.payload = 12;
+        e2.payloadLen = 8;
+        wmove::CompiledEvent e3;
+        e3.id = 3;
+        e3.opcode = 0x0100;
+        e3.flags = wmove::kEventPure;
+        e3.targetKind = wmove::kTargetObject;
+        e3.timeMs = 900.0;
+        c.events = { e1, e2, e3 };
+        c.stringPool.push_back(L"x*2");
+        wmove::CompiledHandler h;
+        h.opcode = 0x0100;
+        h.plugin = L"star-pack";
+        h.verb = L"twinkle";
+        h.version = 11;
+        c.handlers.push_back(h);
+        c.seedMode = 1;
+        c.seedValue = 0x5DEECE66Dull;
+
+        const std::wstring dir = wmove::platform::TempDirectory();
+        bool roundOk = false;
+        bool cutRefused = false;
+        if (!dir.empty()) {
+            const std::wstring path = dir + L"wmove-events-selftest.wmb";
+            std::wstring why;
+            if (wmove::SaveCompiled(c, path, why)) {
+                wmove::CompiledChart back;
+                if (wmove::LoadCompiled(path, back, why)) {
+                    roundOk = back.events.size() == 3 && back.events[1].id == 2 &&
+                              back.events[1].opcode == wmove::kOpTween &&
+                              (back.events[1].flags & wmove::kEventExternal) != 0 &&
+                              std::fabs(back.events[2].timeMs - 900.0) < 0.001 &&
+                              back.events[2].opcode == 0x0100 &&
+                              back.payloadPool.size() == sizeof(blob) &&
+                              back.stringPool.size() == 1 && back.stringPool[0] == L"x*2" &&
+                              back.handlers.size() == 1 && back.handlers[0].verb == L"twinkle" &&
+                              back.handlers[0].version == 11 &&
+                              back.seedMode == 1 && back.seedValue == 0x5DEECE66Dull;
+                }
+                std::vector<std::uint8_t> bytes;
+                FILE* src = nullptr;
+                if (_wfopen_s(&src, path.c_str(), L"rb") == 0 && src) {
+                    std::uint8_t buf[4096];
+                    size_t got = 0;
+                    while ((got = std::fread(buf, 1, sizeof(buf), src)) > 0) {
+                        bytes.insert(bytes.end(), buf, buf + got);
+                    }
+                    std::fclose(src);
+                }
+                if (bytes.size() > 4) {
+                    bytes.resize(bytes.size() - 4);   // drop the handler count
+                    const std::wstring cut = dir + L"wmove-events-cut-selftest.wmb";
+                    FILE* dst = nullptr;
+                    if (_wfopen_s(&dst, cut.c_str(), L"wb") == 0 && dst) {
+                        std::fwrite(bytes.data(), 1, bytes.size(), dst);
+                        std::fclose(dst);
+                        wmove::CompiledChart broken;
+                        std::wstring cutErr;
+                        cutRefused = !wmove::LoadCompiled(cut, broken, cutErr) &&
+                                     cutErr.find(L"BIN2010") != std::wstring::npos;
+                        wmove::platform::RemoveFile(cut);
+                    }
+                }
+            }
+            wmove::platform::RemoveFile(path);
+        }
+        if (!roundOk) {
+            printf("[FAIL] events: v15 save/load lost the instruction table\n");
+            ++failures;
+        } else if (!cutRefused) {
+            printf("[FAIL] events: a truncated handler table was accepted\n");
+            ++failures;
+        } else {
+            printf("[OK] events: v15 carries ids, flags, pools and bindings; a cut table is BIN2010\n");
+        }
+    }
+
     printf("\n%s (%d failure(s))\n", failures == 0 ? "[PASS]" : "[FAIL]", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -25,6 +25,19 @@ std::wstring BinFail(const wchar_t* code, const std::wstring& path, std::wstring
                        BaseName(path));
 }
 
+// A plugin opcode the file uses has to have an entry in its own handler table;
+// the table is what turns the number into a callable at load time. A number with
+// no entry is a file fault, not a plugin fault -- the file is what failed to
+// record who answers it.
+bool Bound(const std::vector<CompiledHandler>& handlers, uint16_t opcode) {
+    for (const CompiledHandler& h : handlers) {
+        if (h.opcode == opcode) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // v12: baking an animated generator into a track
 //
@@ -357,7 +370,7 @@ void SimplifyTrack(std::vector<ShapeKey>& track, double tol) {
 }
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 14;
+constexpr uint32_t kVersion = 15;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -372,6 +385,10 @@ void PutU32(std::vector<uint8_t>& out, uint32_t v) {
 
 void PutI32(std::vector<uint8_t>& out, int32_t v) {
     PutU32(out, static_cast<uint32_t>(v));
+}
+
+void PutU8(std::vector<uint8_t>& out, uint8_t v) {
+    out.push_back(v);
 }
 
 void PutF64(std::vector<uint8_t>& out, double v) {
@@ -409,6 +426,15 @@ bool ReaderI32(const std::vector<uint8_t>& in, size_t& pos, int32_t& v) {
         return false;
     }
     v = static_cast<int32_t>(raw);
+    return true;
+}
+
+bool ReaderU8(const std::vector<uint8_t>& in, size_t& pos, uint8_t& v) {
+    if (pos + 1 > in.size()) {
+        return false;
+    }
+    v = in[pos];
+    ++pos;
     return true;
 }
 
@@ -829,6 +855,13 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
     PutI32(out, chart.params);
     PutI32(out, chart.objects);
     PutI32(out, chart.shows);
+    // v15: playback mode and the random seed's origin. Both sit in the header so
+    // a reader knows, before parsing a single table, whether the tables it is
+    // about to read are the authority at all.
+    PutU8(out, static_cast<uint8_t>(chart.mode));
+    PutU32(out, static_cast<uint32_t>(chart.events.size()));
+    PutU8(out, static_cast<uint8_t>(chart.seedMode));
+    PutU64(out, chart.seedValue);
     PutWString(out, chart.targetTitle);
     PutU32(out, static_cast<uint32_t>(chart.windows.size()));
     for (size_t i = 0; i < chart.windows.size(); ++i) {
@@ -1003,12 +1036,58 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         }
     }
 
+    // v15: the instruction layer, in four sections. The event records are fixed
+    // width so a reader can walk them without parsing payloads; the pools after
+    // them are addressed by offset and never walked, so their contents stay
+    // opaque to anything that only schedules.
+    PutU32(out, static_cast<uint32_t>(chart.events.size()));
+    for (const CompiledEvent& ev : chart.events) {
+        PutU32(out, ev.id);
+        out.push_back(static_cast<uint8_t>(ev.opcode & 0xFF));
+        out.push_back(static_cast<uint8_t>((ev.opcode >> 8) & 0xFF));
+        PutU8(out, ev.flags);
+        PutU8(out, ev.targetKind);
+        PutF64(out, ev.timeMs);
+        PutU32(out, ev.targetIndex);
+        PutU32(out, ev.payload);
+        PutU32(out, ev.payloadLen);
+        PutU32(out, 0);   // reserved: the live-mode expression slot
+    }
+    PutU32(out, static_cast<uint32_t>(chart.payloadPool.size()));
+    out.insert(out.end(), chart.payloadPool.begin(), chart.payloadPool.end());
+    PutU32(out, static_cast<uint32_t>(chart.stringPool.size()));
+    for (const std::wstring& s : chart.stringPool) {
+        PutWString(out, s);
+    }
+    PutU32(out, static_cast<uint32_t>(chart.handlers.size()));
+    for (size_t i = 0; i < chart.handlers.size(); ++i) {
+        const CompiledHandler& h = chart.handlers[i];
+        // A binding below the plugin range, or two bindings for one code, would
+        // make the file ambiguous about who answers an event -- and an ambiguous
+        // file is worse than no file, because the ambiguity would show up only
+        // when that event happens to be reached.
+        if (h.opcode < kOpPluginBase) {
+            error = BinFail(L"BIN2013", path, L"handler 表里的码落在内核段：" + std::to_wstring(h.opcode), L"这是编译器的问题，不是谱面的问题");
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (chart.handlers[k].opcode == h.opcode) {
+                error = BinFail(L"BIN2013", path, L"两个 handler 用同一个码：" + std::to_wstring(h.opcode), L"这是编译器的问题，不是谱面的问题");
+                return false;
+            }
+        }
+        PutU32(out, h.opcode);
+        PutWString(out, h.plugin);
+        PutWString(out, h.verb);
+        PutI32(out, h.version);
+    }
+
     FILE* fp = nullptr;
     if (_wfopen_s(&fp, path.c_str(), L"wb") != 0 || !fp) {
         error = BinFail(L"BIN1001", path, L"无法写入 " + path, L"检查目标目录是否存在、是否只读");
         return false;
     }
-    const bool ok = out.empty() ||
+                    const bool ok = out.empty() ||
                     std::fwrite(out.data(), 1, out.size(), fp) == out.size();
     std::fclose(fp);
     if (!ok) {
@@ -1069,6 +1148,33 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     c.loop = loop != 0;
     c.objects = objects;
     c.shows = shows;
+    uint32_t declaredEvents = 0;
+    if (version >= 15) {
+        // v15 header: the mode first, because it decides whether the tables that
+        // follow are the authority or just carry-over. A file that says "live"
+        // is refused here rather than half-played, since this build has no
+        // evaluator: the field exists so the format need not change again when
+        // one arrives.
+        uint8_t mode = 0;
+        uint8_t seedMode = 0;
+        uint64_t seedValue = 0;
+        if (!ReaderU8(in, pos, mode) || !Reader(in, pos, declaredEvents) ||
+            !ReaderU8(in, pos, seedMode) || !ReaderU64(in, pos, seedValue)) {
+            error = BinFail(L"BIN2001", path, L"编译文件头损坏", L"文件被截断或改坏了，重新 --compile");
+            return false;
+        }
+        if (mode > 1 || seedMode > 1) {
+            error = BinFail(L"BIN2001", path, L"编译文件头的模式字段不认识", L"文件被截断或改坏了，重新 --compile");
+            return false;
+        }
+        if (mode == 1) {
+            error = BinFail(L"BIN2012", path, L"这是 live 模式的编译文件，这版还不认", L"用这版重新 --compile，或者等支持 live 的版本");
+            return false;
+        }
+        c.mode = mode;
+        c.seedMode = seedMode;
+        c.seedValue = seedValue;
+    }
     if (!ReaderWString(in, pos, c.targetTitle)) {
         error = BinFail(L"BIN2001", path, L"编译文件头损坏", L"文件被截断或改坏了，重新 --compile");
         return false;
@@ -1502,6 +1608,130 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 }
             }
             c.plugins.push_back(std::move(p));
+        }
+    }
+
+    if (version >= 15) {
+        // The instruction layer. Records are fixed width, so the walk needs no
+        // payload parsing; the pools are addressed by offset and never walked.
+        uint32_t events = 0;
+        if (!Reader(in, pos, events) || events > 1000000u) {
+            error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（条数不正常）", L"文件被截断或改坏了，重新 --compile");
+            return false;
+        }
+        c.events.reserve(events);
+        for (uint32_t i = 0; i < events; ++i) {
+            CompiledEvent ev;
+            uint32_t id = 0;
+            uint32_t targetIndex = 0;
+            uint32_t payload = 0;
+            uint32_t payloadLen = 0;
+            uint32_t reserved = 0;
+            uint8_t opLo = 0;
+            uint8_t opHi = 0;
+            uint8_t flags = 0;
+            uint8_t kind = 0;
+            if (!Reader(in, pos, id) || !ReaderU8(in, pos, opLo) ||
+                !ReaderU8(in, pos, opHi) || !ReaderU8(in, pos, flags) ||
+                !ReaderU8(in, pos, kind) || !ReaderF64(in, pos, ev.timeMs) ||
+                !Reader(in, pos, targetIndex) || !Reader(in, pos, payload) ||
+                !Reader(in, pos, payloadLen) || !Reader(in, pos, reserved)) {
+                error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（记录被截断）", L"文件被截断或改坏了，重新 --compile");
+                return false;
+            }
+            ev.id = id;
+            ev.opcode = static_cast<uint16_t>(opLo | (opHi << 8));
+            ev.flags = flags;
+            ev.targetKind = kind;
+            ev.targetIndex = targetIndex;
+            ev.payload = payload;
+            ev.payloadLen = payloadLen;
+            c.events.push_back(ev);
+        }
+        uint32_t poolSize = 0;
+        if (!Reader(in, pos, poolSize) || in.size() - pos < poolSize) {
+            error = BinFail(L"BIN2010", path, L"编译文件的事件参数池损坏", L"文件被截断或改坏了，重新 --compile");
+            return false;
+        }
+        c.payloadPool.assign(in.begin() + static_cast<std::ptrdiff_t>(pos),
+                             in.begin() + static_cast<std::ptrdiff_t>(pos + poolSize));
+        pos += poolSize;
+        uint32_t strings = 0;
+        if (!Reader(in, pos, strings) || strings > 100000u) {
+            error = BinFail(L"BIN2010", path, L"编译文件的事件字符串池损坏", L"文件被截断或改坏了，重新 --compile");
+            return false;
+        }
+        c.stringPool.reserve(strings);
+        for (uint32_t i = 0; i < strings; ++i) {
+            std::wstring s;
+            if (!ReaderWString(in, pos, s)) {
+                error = BinFail(L"BIN2010", path, L"编译文件的事件字符串池损坏", L"文件被截断或改坏了，重新 --compile");
+                return false;
+            }
+            c.stringPool.push_back(std::move(s));
+        }
+        uint32_t handlers = 0;
+        if (!Reader(in, pos, handlers) || handlers > 4096u) {
+            error = BinFail(L"BIN2010", path, L"编译文件的 handler 表损坏", L"文件被截断或改坏了，重新 --compile");
+            return false;
+        }
+        c.handlers.reserve(handlers);
+        for (uint32_t i = 0; i < handlers; ++i) {
+            uint32_t code = 0;
+            CompiledHandler h;
+            if (!Reader(in, pos, code) || !ReaderWString(in, pos, h.plugin) ||
+                !ReaderWString(in, pos, h.verb) || !ReaderI32(in, pos, h.version)) {
+                error = BinFail(L"BIN2010", path, L"编译文件的 handler 表损坏", L"文件被截断或改坏了，重新 --compile");
+                return false;
+            }
+            if (code < kOpPluginBase || code > 0xFFFFu) {
+                error = BinFail(L"BIN2010", path, L"handler 表的码不在插件段：" + std::to_wstring(code), L"文件被改坏了，重新 --compile");
+                return false;
+            }
+            h.opcode = static_cast<uint16_t>(code);
+            c.handlers.push_back(std::move(h));
+        }
+        if (declaredEvents != c.events.size()) {
+            error = BinFail(L"BIN2010", path, L"事件条数与文件头对不上（头说 " +
+                                std::to_wstring(declaredEvents) + L"，表里 " +
+                                std::to_wstring(c.events.size()) + L"）",
+                            L"文件被截断或改坏了，重新 --compile");
+            return false;
+        }
+    }
+
+    // What can only be checked once both the events and the pools are in hand:
+    // every offset has to land inside its pool, every plugin opcode has to be
+    // bound, and the timeline has to be monotone -- the player trusts that order
+    // and never sorts at run time.
+    if (!c.events.empty()) {
+        double previous = -1.0;
+        std::vector<uint32_t> ids;
+        ids.reserve(c.events.size());
+        for (const CompiledEvent& ev : c.events) {
+            const bool badTime = !(ev.timeMs >= 0.0) || ev.timeMs < previous;
+            const bool badTarget = ev.id == 0 || ev.targetKind > kTargetEvent;
+            const bool badPayload = ev.payload > c.payloadPool.size() ||
+                                    c.payloadPool.size() - ev.payload < ev.payloadLen;
+            if (badTime || badTarget || badPayload) {
+                error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（第 " +
+                                    std::to_wstring(ev.id) + L" 条：时刻、目标或参数越界）",
+                                L"文件被截断或改坏了，重新 --compile");
+                return false;
+            }
+            if (ev.opcode >= kOpPluginBase && !Bound(c.handlers, ev.opcode)) {
+                error = BinFail(L"BIN2010", path, L"事件用了没登记的插件码 " +
+                                    std::to_wstring(ev.opcode),
+                                L"文件被改坏了，重新 --compile");
+                return false;
+            }
+            previous = ev.timeMs;
+            ids.push_back(ev.id);
+        }
+        std::sort(ids.begin(), ids.end());
+        if (std::adjacent_find(ids.begin(), ids.end()) != ids.end()) {
+            error = BinFail(L"BIN2010", path, L"编译文件里有两个事件用同一个编号", L"文件被改坏了，重新 --compile");
+            return false;
         }
     }
 

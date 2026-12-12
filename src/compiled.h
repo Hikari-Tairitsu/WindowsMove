@@ -191,6 +191,73 @@ struct CompiledPlugin {
     std::vector<PluginChunk> chunks;
 };
 
+// v15: one row of the event table. An event is an instruction, not a note: it
+// says what happens at a moment, and its opcode says how that is carried out --
+// read the sample table, evaluate now, or hand it to a plugin. `id` is stable
+// across compiles because it doubles as the salt of every random draw the event
+// makes (`R(seed, id, n)`); renumbering it would change a chart's animation.
+struct CompiledEvent {
+    std::uint32_t id = 0;          // 1-based, unique in the file, 0 = none
+    std::uint16_t opcode = 0;      // KernelOpcode below, or 0x0100+ for a plugin
+    std::uint8_t  flags = 0;       // EventFlags below
+    std::uint8_t  targetKind = 0;  // EventTargetKind below
+    double        timeMs = 0.0;    // master timeline, absolute
+    std::uint32_t targetIndex = 0;  // row of the table targetKind names
+    std::uint32_t payload = 0;      // offset into CompiledChart::payloadPool
+    std::uint32_t payloadLen = 0;   // 0 = no arguments
+};
+
+// What an event does to the timeline. pure and stateful are exclusive: the first
+// can be recomputed at any t, the second has to be replayed to get there.
+// external may ride on either -- it means the event touches the world outside
+// the kernel, so a seek rebuilds the state but does not live through the action.
+enum EventFlags : int {
+    kEventPure = 1,
+    kEventStateful = 2,
+    kEventExternal = 4,
+};
+
+enum EventTargetKind : int {
+    kTargetNone = 0,
+    kTargetWindow = 1,
+    kTargetObject = 2,
+    kTargetShape = 3,
+    kTargetColor = 4,
+    kTargetStage = 5,
+    kTargetClock = 6,
+    kTargetEvent = 7,   // targetIndex is another event's id (`call`)
+};
+
+// The kernel's own opcodes. The numbering is fixed and the gaps are deliberate:
+// a plugin's opcodes start at kOpPluginBase, so a new kernel verb never moves an
+// installed plugin's number.
+enum KernelOpcode : int {
+    kOpNone = 0x0000,
+    kOpSet = 0x0001,
+    kOpTween = 0x0002,
+    kOpSample = 0x0003,
+    kOpEval = 0x0004,
+    kOpSpawn = 0x0005,
+    kOpRemove = 0x0006,
+    kOpShow = 0x0007,
+    kOpHide = 0x0008,
+    kOpStage = 0x0009,
+    kOpClock = 0x000A,
+    kOpCall = 0x000B,
+    kOpNop = 0x000C,
+    kOpPluginBase = 0x0100,
+};
+
+// One binding of the file's handler table: the plugin opcode the file uses, and
+// who answers it. Resolved to a function pointer at load time, so playback never
+// looks a name up.
+struct CompiledHandler {
+    std::uint16_t opcode = 0;
+    std::wstring  plugin;
+    std::wstring  verb;
+    int           version = 0;   // plugin version the compile used
+};
+
 struct CompiledChart {
     double durationMs = 0.0;
     // Table resolution, and the kernel's decision alone. 4 ms is the convention
@@ -203,6 +270,17 @@ struct CompiledChart {
     // kind of quiet inconsistency playback must not have.
     double stepMs = 4.0;       // table resolution
     bool subpixelSamples = false;   // v7 rows carry fractional centre/size
+    // v15: how the timeline is played back. 0 = bake: the sample tables below are
+    // the authority and events only add what samples cannot say. 1 = live: the
+    // tables may be missing and `eval`/`tween` events carry everything, to be
+    // evaluated while playing. v15 only ever writes 0; the field is here so a
+    // later version can add the evaluator without touching the layout again.
+    int  mode = 0;
+    // v15: where the per-session random seed comes from. 0 = generated once when
+    // playback starts, 1 = fixed by the chart (seedValue), which is what makes a
+    // bake reproducible.
+    int  seedMode = 0;
+    std::uint64_t seedValue = 0;
     bool loop = false;
     int units = 0;             // ChartUnits as stored by the parser, display only
     int coords = 0;            // CoordUnits, display only
@@ -219,6 +297,14 @@ struct CompiledChart {
     std::vector<CompiledObject> objectTable;            // ascending index
     std::vector<std::vector<CompiledSample>> samples;   // one row per window
     std::vector<CompiledPlugin> plugins;                // v13 manifest, in chart order
+
+    // v15: the instruction layer. Ascending by timeMs, ties already broken at
+    // compile time -- a compiled file carries no dependency edges, because the
+    // sort that resolved them happened before it was written.
+    std::vector<CompiledEvent>   events;
+    std::vector<std::uint8_t>    payloadPool;   // the events' arguments, TLV
+    std::vector<std::wstring>    stringPool;    // expressions and names, by offset
+    std::vector<CompiledHandler> handlers;      // plugin opcodes this file uses
 
     bool Empty() const { return windows.empty() || durationMs <= 0.0; }
     int SlotOf(int windowIndex) const;
