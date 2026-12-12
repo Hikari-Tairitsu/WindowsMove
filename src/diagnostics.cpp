@@ -81,6 +81,7 @@ const std::vector<CodeInfo> kCodes = {
     { L"WM6007", Level::Error, L"切线语句不对" },
     { L"WM6008", Level::Error, L"变换参考不对" },
     { L"WM6009", Level::Error, L"参考窗口不对" },
+    { L"WM6010", Level::Error, L"步骤号越界" },
 
     // WM7xxx -- animateParameter, showObject, controlState.
     { L"WM7001", Level::Error, L"参数名不认识" },
@@ -165,7 +166,6 @@ const std::vector<CodeInfo> kCodes = {
     // BIN2xxx, v15 -- the instruction layer. Same meaning as the rows above, and
     // the same reason for being separate: which part of the writer went wrong.
     { L"BIN2010", Level::Error, L"事件表损坏" },
-    { L"BIN2011", Level::Error, L"事件依赖成环" },
     { L"BIN2012", Level::Error, L"编译模式不认识" },
     { L"BIN2013", Level::Error, L"事件码空间用尽" },
 

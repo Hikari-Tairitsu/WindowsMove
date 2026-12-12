@@ -1,0 +1,13 @@
+// 步骤：=[operation:N] 只定顺序，不定时间
+// 同一个 N 的语句是「同一步」，同刻按书写顺序排；步整体落在第一条语句所在的位置。
+Target:WindowsMove
+Units:ms
+CoordUnits:percent
+Duration:3200
+
+// 第一步：同一刻开始，先位置、后尺寸——按这里写的顺序
+movePosition(0, 1800, 0.2, 0.2, 0.8, 0.8)=[operation:1]
+controlSize(0, 3200, 0.5, 0.5, 0.4, 0.4)=[operation:1]
+
+// 第二步：位置接着往右上收，和第一步不共享顺序
+movePosition(1800, 3200, 0.8, 0.8, 0.8, 0.3)=[operation:2]

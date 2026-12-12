@@ -573,7 +573,11 @@ uint32_t RowOf(double ms, double step, uint32_t lastRow) {
 void BuildEventTable(const Chart& chart, CompiledChart& out) {
     struct Draft {
         double   timeMs = 0.0;
-        size_t   order = 0;          // source order, the tie-break
+        size_t   order = 0;          // emission order, the last tie-break
+        size_t   line = 0;           // the line that wrote it
+        int      operation = 0;      // =[operation:N], 0 = none
+        size_t   blockKey = 0;       // where the whole operation sits
+        int      rank = 0;           // derived kind order, off inside an operation
         uint16_t opcode = 0;
         uint8_t  flags = 0;
         uint8_t  targetKind = 0;
@@ -586,7 +590,8 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
     const uint32_t lastRow = static_cast<uint32_t>(fullRows);   // the exact end row
 
     std::vector<Draft> drafts;
-    const auto addSpan = [&](double begin, double end, int window, SampleProperty prop) {
+    const auto addSpan = [&](double begin, double end, int window, SampleProperty prop,
+                             size_t line, int operation) {
         // A window that the file does not carry cannot be driven by a row range
         // of it; the span was compiled for a chart that has no such window.
         if (out.SlotOf(window) < 0 || end <= begin) {
@@ -595,6 +600,8 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         Draft d;
         d.timeMs = begin;
         d.order = drafts.size();
+        d.line = line;
+        d.operation = operation;
         d.opcode = static_cast<uint16_t>(kOpSample);
         d.flags = static_cast<uint8_t>(kEventPure);
         d.targetKind = static_cast<uint8_t>(kTargetWindow);
@@ -608,28 +615,77 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
     for (const Clock& c : chart.clocks) {
         for (const MoveSegment& m : c.moves) {
             if (m.windows.empty()) {
-                addSpan(m.masterStartMs, m.masterEndMs, 0, kSamplePropPosition);
+                addSpan(m.masterStartMs, m.masterEndMs, 0, kSamplePropPosition, m.line, m.operation);
             } else {
                 for (int w : m.windows) {
-                    addSpan(m.masterStartMs, m.masterEndMs, w, kSamplePropPosition);
+                    addSpan(m.masterStartMs, m.masterEndMs, w, kSamplePropPosition, m.line, m.operation);
                 }
             }
         }
         for (const SizeSegment& s : c.sizes) {
             if (s.windows.empty()) {
-                addSpan(s.masterStartMs, s.masterEndMs, 0, kSamplePropSize);
+                addSpan(s.masterStartMs, s.masterEndMs, 0, kSamplePropSize, s.line, s.operation);
             } else {
                 for (int w : s.windows) {
-                    addSpan(s.masterStartMs, s.masterEndMs, w, kSamplePropSize);
+                    addSpan(s.masterStartMs, s.masterEndMs, w, kSamplePropSize, s.line, s.operation);
                 }
             }
         }
     }
 
-    // Same moment, source order: the one rule the player is allowed to rely on.
+    // The order is derived, not declared -- =[operation:N] is the only handle the
+    // author gets, and it exists for the case derivation cannot guess: several
+    // statements at the same instant that must not be reordered. Everything else
+    // falls out of four keys, in this order:
+    //
+    //   1. the instant;
+    //   2. the position of the operation block (its first statement's line), so a
+    //      block sits where it was written rather than being pulled to the front;
+    //   3. what the event does -- create, set, reveal, animate, hide, destroy --
+    //      because "this window exists" has to precede "and now move it";
+    //   4. the line, then emission order, which is how dependants end up behind
+    //      what they depend on.
+    //
+    // Inside an operation the kind rank is switched off: "these lines are one
+    // step, in this order" is the whole point of the parameter, so reordering
+    // them by kind would defeat it. A cycle is therefore impossible -- the sort
+    // is a total order on four scalars -- which is why BIN2011 is gone.
+    const auto kindRank = [](uint16_t opcode) -> int {
+        switch (opcode) {
+        case kOpSpawn:  return 0;
+        case kOpSet:    return 1;
+        case kOpShow:   return 2;
+        case kOpHide:   return 4;
+        case kOpRemove: return 5;
+        default:        return 3;   // sample, tween, eval, stage
+        }
+    };
+    for (Draft& d : drafts) {
+        d.blockKey = d.line;
+        if (d.operation != 0) {
+            d.rank = 0;
+            for (const Draft& other : drafts) {
+                if (other.operation == d.operation && other.line < d.blockKey) {
+                    d.blockKey = other.line;
+                }
+            }
+        } else {
+            d.rank = kindRank(d.opcode);
+        }
+    }
+
     std::stable_sort(drafts.begin(), drafts.end(), [](const Draft& a, const Draft& b) {
         if (a.timeMs != b.timeMs) {
             return a.timeMs < b.timeMs;
+        }
+        if (a.blockKey != b.blockKey) {
+            return a.blockKey < b.blockKey;
+        }
+        if (a.rank != b.rank) {
+            return a.rank < b.rank;
+        }
+        if (a.line != b.line) {
+            return a.line < b.line;
         }
         return a.order < b.order;
     });

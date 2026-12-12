@@ -936,7 +936,7 @@ int RunSelfTest() {
                 L"createWindow(index: 0, x: 100, y: 100, width: 200, height: 100, layer: 0)\n"
                 L"createWindow(index: 1, x: 900, y: 400, width: 200, height: 100, layer: 1)\n"
                 L"tangent(group: 2, mod: crossfade)\n"
-                L"<window=(0), transform=(screen, window(1)), overlay=0.4, offset=0.5, group=2>{\n"
+                L"<window=(0), transform=(screen, window(1)), overlay=0.4, offset=0.5>{ =[group:2]\n"
                 L"    movePosition(0, 4000, 300, 300, 900, 300)\n"
                 L"}~>{\n"
                 L"    movePosition(0, 4000, -100, 0, 0, 0)\n"
@@ -1366,9 +1366,8 @@ int RunSelfTest() {
             { L"Units:ms\nDuration:1000\ncreateClock(number: 1)=[group:1]\n"
               L"movePosition(0, 1000, 100, 500, 500, 500)\n",
               L"只能加在", "tag on createClock" },
-            { L"Units:ms\nDuration:1000\n<clock=1>{=[group:1]\n}\n"
-              L"createClock(number: 1)\n",
-              L"组标记要写在块的", "tag on the opening brace" },
+            { L"Units:ms\nDuration:1000\nmovePosition(0, 1000, 100, 500, 500, 500)=[operation:0]\n",
+              L"1 到 64", "operation number 0" },
         };
         for (const Bad& b : bad) {
             wmove::Chart bc;
@@ -3926,6 +3925,62 @@ int RunSelfTest() {
                 ++failures;
             } else {
                 printf("[OK] events: one per span, rows 0..125 carried, time order kept\n");
+            }
+        }
+    }
+
+    // =[operation:N] is the one handle the author has on order: statements that
+    // share a number are one step and are emitted in the order they were
+    // written, and the step sits where its first statement was written. So a
+    // statement written between two members of a step does not split it -- it
+    // comes after the whole step. Without the parameter the same chart lays out
+    // by line alone, and the middle statement lands in the middle.
+    {
+        const wchar_t* body =
+            L"Units:ms\nDuration:2000\nCoordUnits:px\n"
+            L"createWindow(index: 0, x: 0, y: 0, width: 400, height: 300, layer: 0)\n"
+            L"createWindow(index: 1, x: 500, y: 0, width: 400, height: 300, layer: 0)\n"
+            L"controlSize(0, 500, 400, 300, 200, 100)=[operation:1]\n"
+            L"<window=(0)>\n"
+            L"movePosition(0, 1000, 0, 0, 100, 100)\n"
+            L"<window=(1)>\n"
+            L"controlSize(0, 1000, 400, 300, 300, 200)=[operation:1]\n";
+        wmove::Chart chart;
+        std::wstring err;
+        if (!ParseCase(body, chart, err)) {
+            printf("[FAIL] operations: could not build the ordering chart (%ls)\n", err.c_str());
+            ++failures;
+        } else {
+            const bool parsed = !chart.clocks.empty() && !chart.clocks[0].sizes.empty() &&
+                                chart.clocks[0].sizes.at(0).operation == 1 &&
+                                !chart.clocks[0].moves.empty() &&
+                                chart.clocks[0].moves.at(0).operation == 0 &&
+                                chart.clocks[0].sizes.at(1).operation == 1;
+            const wmove::CompiledChart c = wmove::CompileChart(chart);
+            const auto firstArg = [&](const wmove::CompiledEvent& e) {
+                const std::uint8_t* p = c.payloadPool.data() + e.payload;
+                std::uint32_t raw = 0;
+                for (int i = 0; i < 4; ++i) {
+                    raw |= static_cast<std::uint32_t>(p[4 + static_cast<size_t>(i)]) << (i * 8);
+                }
+                return static_cast<std::int32_t>(raw);
+            };
+            // size(win0) 0..125, then size(win1) 0..250, then pos(win0) 0..250.
+            const bool stepped = c.events.size() == 3 &&
+                                 c.events[0].timeMs == 0.0 && c.events[1].timeMs == 0.0 &&
+                                 c.events[2].timeMs == 0.0 &&
+                                 c.events[0].targetIndex == 0 && firstArg(c.events[0]) == 2 &&
+                                 c.events[1].targetIndex == 1 && firstArg(c.events[1]) == 2 &&
+                                 c.events[2].targetIndex == 0 && firstArg(c.events[2]) == 1;
+            if (!parsed) {
+                printf("[FAIL] operations: =[operation:1] did not reach the segments\n");
+                ++failures;
+            } else if (!stepped) {
+                printf("[FAIL] operations: %zu event(s); a step should stay together in written order\n",
+                       c.events.size());
+                ++failures;
+            } else {
+                printf("[OK] operations: one step keeps its members together and ahead of later lines\n");
             }
         }
     }

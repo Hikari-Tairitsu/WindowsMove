@@ -4388,3 +4388,39 @@ PLUGINS.md/SYNTAX.md 补事件与 after:。
 
 待定：after 的引用物。文件里 id 是编译期分配的，谱面作者写不出来，所以 `after: [事件 id]` 实际用不了；
 下一轮要先和用户定语法（标签 `tag: name` + `after: name`？还是别的），再动 chart.cpp 的解析。
+## 2026-12-12 operation：作者唯一能说的「先后」
+
+语法定稿（用户拍定）：group 与 operation 都是**方括号参数**，行尾 `=[…]`；尖括号里的 group 写法**放弃**。
+其余顺序全部自动推导，作者不写依赖（事件 id 是编译期分配的，谱面里写不出来）。
+- `=[operation:N]`：同一个 N 的语句是一步，同刻按书写顺序排；步整体落在第一条语句的行号上；N 取 1~64。
+- `=[group:N]` / `=[group:N, t1, t2]`：只此一处；块标记写在块开头那一行或收尾 `}` 之后。
+- 语义细节：operation 不随块继承（块上的 group 会下发给没打标记的成员，operation 不会）；
+  `}~>{` 上写标记现在报 WM6005，以前是静默丢弃。
+
+代码：
+- src/chart.h：MoveSegment / SizeSegment / WindowParamSegment / ObjectParamSegment 各加 operation；
+  GroupTag 加 operation。
+- src/chart.cpp：TakeGroupSuffix 只认方括号（去掉 <> 分支），解析 group / operation / 两个裸数字；
+  MakeItem 的 hasGroup/group 改从方括号 tag 取；删 ClockMark.hasGroup/group；
+  `<…>{ =[group:N]` 现在合法（开块时就带组）；close-brace 下发 group 时保留各语句自己的 operation；
+  7 处 seg.group = call.group 之后补 seg.operation = call.tag.operation；三处文案改成「组号写在块开头那一行的 =[group:N] 里」。
+- src/compiled.cpp：BuildEventTable 的排序键改成 (timeMs, blockKey, rank, line, order)。
+  blockKey = operation 成员里最小的行号，否则自己的行号；rank 是种类序 spawn<set<show<动<hide<remove，
+  步内部 rank 一律 0（让书写顺序说了算）。
+- src/diagnostics.cpp：加 WM6010（步骤号越界），删 BIN2011（自动排序不可能成环）。码表仍是 118 条。
+
+验证：
+- build.bat → [OK] built（/W4 /WX 无警告）；--selftest → [PASS] 0 failure(s)。
+  新用例「operations: one step keeps its members together and ahead of later lines」：
+  两个窗口，win0 的 controlSize 与 win1 的 controlSize 同属 op1，中间夹一条无标签的 movePosition；
+  要求事件顺序是 size(win0) → size(win1) → pos(win0)，即整步不被拆开、且排到后写的那条之前。
+- 修了两个旧用例：transform 块改用 `=` 方括号写法；「开块尖括号上加组标记」原本要求报错，现在合法，
+  换成「=[operation:0] 报 WM6010」。
+- charts 下 13 个 .wmc（新增 demo\operation-step.wmc）全部 --check、--compile、回读通过；
+  --diff charts\demo\operation-step.wmc 偏差 0.00。
+
+文档：SYNTAX.md（骨架、块、7.3 过渡、10.1、新增 10.4、13 章烘平表）、ERRORS.md（总表 + WM6010 逐条 + 反查，
+删 BIN2011 并注明理由）、WMB-EVENTS.md（第 8 节重写为四级推导键、12 节码位表、15 节落地状态）、CHANGELOG 新增一节。
+
+下一步候选：播放器游标与分派（sample 事件走 SampleCompiled，与 v14 对拍）→ ABI 6 handler 装订 →
+live 求值器上线时再发 tween 事件。

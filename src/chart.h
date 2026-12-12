@@ -107,6 +107,10 @@ struct MoveSegment {
     double            masterStartMs = 0.0;  // same span on the master clock
     double            masterEndMs = 0.0;
     int               group = 0;     // =[group:N] it belongs to, 0 = none
+    // =[operation:N]: statements sharing a number are one step -- at one moment
+    // their events stay in the order they were written instead of being ordered
+    // by the compiler's rules. 0 = none, i.e. the compiler decides.
+    int               operation = 0;
     std::vector<int>  windows;  // <window=(A,B,…)> targets; empty = not specified
     int               reference = -1;  // <reference=N>: local frame, -1 = absolute
     // <transform:(A,B)>: at t1 the values are read in system A, at t2 in B.
@@ -126,6 +130,7 @@ struct SizeSegment {
     double masterStartMs = 0.0;  // same span on the master clock
     double masterEndMs = 0.0;
     int    group = 0;       // =[group:N] it belongs to, 0 = none
+    int    operation = 0;   // =[operation:N], see MoveSegment
     std::vector<int> windows;   // <window=(A,B,…)> targets; empty = not specified
     int    reference = -1;      // <reference=N>: sizes scale with window N, -1 = absolute
     platform::Size   from{};
@@ -143,6 +148,7 @@ struct WindowParamSegment {
     double           masterStartMs = 0.0;
     double           masterEndMs = 0.0;
     int              group = 0;
+    int              operation = 0;   // =[operation:N]: a step, ordered as written
     int              window = 0;
     WindowParamProp  prop = WindowParamProp::X;
     int              reference = -1;  // <reference=N>: coordinates in window N's frame
@@ -206,6 +212,7 @@ struct ObjectParamSegment {
     double           masterStartMs = 0.0;
     double           masterEndMs = 0.0;
     int              group = 0;
+    int              operation = 0;   // =[operation:N]: a step, ordered as written
     int              object = 0;
     ObjectParamProp  prop = ObjectParamProp::X;
     // ShapeGen only: which generator parameter (`inner`, `points`, ...).

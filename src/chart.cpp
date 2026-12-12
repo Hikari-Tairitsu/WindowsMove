@@ -720,8 +720,6 @@ struct ClockMark {
     double           overlay = 0.25;
     bool             hasOffset = false;    // transform-pair blend position
     double           offset = 0.5;
-    bool             hasGroup = false;     // transform-pair operation group
-    int              group = 0;
 };
 
 // "(window, 2)" / "(object, 5)" / "window(1)" / "object(3)" / "screen"
@@ -928,18 +926,10 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             }
             mark.offset = number;
             mark.hasOffset = true;
-        } else if (name == L"group" || name == L"g") {
-            int number = 0;
-            if (!ParseInteger(value, number) || number < 1 || number > 64) {
-                error = AtCode(L"WM6001", line, L"group 要是 1 到 64 的整数");
-                return false;
-            }
-            mark.group = number;
-            mark.hasGroup = true;
         } else {
             error = AtCode(L"WM1005", line, L"尖括号里不认识 “" + name +
                                                   L"”，目前只有 clock / window / reference / transform / "
-                                                  L"overlay / offset / group");
+                                                  L"overlay / offset；group 和 operation 写在行尾的 =[…] 里");
 
             return false;
         }
@@ -951,7 +941,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     }
     if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform) {
         error = AtCode(L"WM1006", line, L"尖括号里要写 <clock=N> / <window=(A,B,…)> / <reference=N> / "
-                            L"<transform:(…)> / overlay / offset / group");
+                            L"<transform:(…)> / overlay / offset");
         return false;
     }
     return true;
@@ -959,6 +949,12 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
 
 // Trailing "=[group:2]" tags a statement (or the "}" that closes a block), and
 // "=[group:2, 1000, 2000]" additionally declares the group's own timeline.
+//
+// "=[operation:3]" is the second bracket parameter, and deliberately shaped like
+// the first: a number, written at the end of the line, meaning "this statement is
+// part of step 3". Statements that share an operation are ordered by the order
+// they were written rather than by the compiler's derived rules -- which is the
+// one thing a chart author can say about ordering. Everything else is derived.
 struct GroupTag {
     int    number = 0;
     bool   hasRange = false;
@@ -966,18 +962,18 @@ struct GroupTag {
     double end = 0.0;
     InlineUnit startUnit = InlineUnit::Chart;
     InlineUnit endUnit = InlineUnit::Chart;
+    int    operation = 0;
 };
 
 // Returns true when a tag was present (and strips it from `text`).
-// The old "=<group:…>" form is still accepted for compatibility.
+// group and operation are bracket parameters and nothing else: a line ends with
+// "=[group:N]" or "=[operation:N]" (or both), never with something in <…>.
 bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstring& error) {
     Trim(text);
-    const bool square = text.size() >= 3 && text.back() == L']';
-    const bool angle = text.size() >= 3 && text.back() == L'>';
-    if (!square && !angle) {
+    if (text.size() < 3 || text.back() != L']') {
         return false;
     }
-    const size_t open = square ? text.rfind(L"=[") : text.rfind(L"=<");
+    const size_t open = text.rfind(L"=[");
     if (open == std::wstring::npos) {
         return false;
     }
@@ -986,32 +982,49 @@ bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstrin
 
     std::vector<std::wstring> parts = SplitArgs(inner);
     if (parts.empty()) {
-        error = AtCode(L"WM1006", line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
+        error = AtCode(L"WM1006", line, L"方括号里要写 group: N 或 operation: N");
         return true;
     }
 
-    std::wstring name;
-    std::wstring value;
-    if (!SplitNamed(parts[0], name, value)) {
-        error = AtCode(L"WM1006", line, L"组标记要写成 =[group:N] 或 =[group:N, t1, t2]");
-        return true;
+    bool sawGroup = false;
+    std::vector<std::wstring> bare;
+    for (const std::wstring& part : parts) {
+        std::wstring name;
+        std::wstring value;
+        if (!SplitNamed(part, name, value)) {
+            bare.push_back(part);
+            continue;
+        }
+        if (name == L"group" || name == L"g") {
+            if (!ParseInteger(value, tag.number) || tag.number < 1 || tag.number > 64) {
+                error = AtCode(L"WM3004", line, L"=[group:N] 的 N 要在 1 到 64 之间");
+                return true;
+            }
+            sawGroup = true;
+        } else if (name == L"operation" || name == L"op") {
+            if (!ParseInteger(value, tag.operation) || tag.operation < 1 || tag.operation > 64) {
+                error = AtCode(L"WM6010", line, L"=[operation:N] 的 N 要在 1 到 64 之间");
+                return true;
+            }
+        } else {
+            error = AtCode(L"WM1011", line, L"方括号里只认 group: N 和 operation: N，不认 “" + name + L"”");
+            return true;
+        }
     }
-    if (name != L"group" && name != L"g") {
-        error = AtCode(L"WM1011", line, L"组标记只能写 =[group:N]");
-        return true;
-    }
-    if (!ParseInteger(value, tag.number) || tag.number < 1 || tag.number > 64) {
-        error = AtCode(L"WM3004", line, L"=[group:N] 的 N 要在 1 到 64 之间");
-        return true;
-    }
-    if (parts.size() > 1) {
-        if (parts.size() != 3) {
+    if (!bare.empty()) {
+        // The two bare numbers are the group's own timeline; they belong to the
+        // group, so writing them without one is a mistake rather than silence.
+        if (!sawGroup) {
+            error = AtCode(L"WM6002", line, L"方括号里的时间区间是 group 的：=[group:N, t1, t2]");
+            return true;
+        }
+        if (bare.size() != 2) {
             error = AtCode(L"WM6002", line, L"组的时间区间要么不写，要么写两个时间：=[group:N, t1, t2]");
             return true;
         }
         NumberLiteral a;
         NumberLiteral b;
-        if (!ParseLiteral(parts[1], a) || !ParseLiteral(parts[2], b)) {
+        if (!ParseLiteral(bare[0], a) || !ParseLiteral(bare[1], b)) {
             error = AtCode(L"WM6002", line, L"=[group:N, t1, t2] 里的 t1、t2 要是数字，可带 ms / s / m / bt 单位");
             return true;
         }
@@ -3692,12 +3705,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             it.overlay = mark.overlay;
             it.hasOffset = mark.hasOffset;
             it.offset = mark.offset;
-            it.hasGroup = mark.hasGroup;
-            it.group = mark.group;
+            it.hasGroup = tg.number != 0;   // =[group:N] in the brackets, never in <…>
+            it.group = tg.number;
             return it;
         };
 
         if (t == L"}~>{") {
+            // The pair's group is written on the opening line, once; a tag here
+            // would silently do nothing, which is worse than saying so.
+            if (hasTag) {
+                error = AtCode(L"WM6005", line.number, L"组标记写在变换块开头那一行，不写在“}~>{”上");
+                return false;
+            }
             items.push_back(MakeItem(ItemKind::TransformMid, line.number, ClockMark{},
                                      GroupTag{}, L""));
             continue;
@@ -3744,11 +3763,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (rest.empty()) {
                 items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
             } else if (rest == L"{") {
-                if (hasTag) {
-                    error = AtCode(L"WM1011", line.number, L"组标记要写在块的“}”后面，例如 { ... }=[group:2]");
-                    return false;
-                }
-                items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark, GroupTag{}, L""));
+                // "=[group:N]" belongs to the line and therefore to the block it
+                // opens: every statement inside joins that group.
+                items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark,
+                                         hasTag ? tag : GroupTag{}, L""));
             } else if (IsCloseBrace(rest)) {
                 error = AtCode(L"WM1010", line.number, L"<clock=N> 后面不要直接写“}”");
                 return false;
@@ -4146,7 +4164,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             Call& first = calls[closed.firstCall];
             if (first.group != 0) {
                 error = AtCode(L"WM6005", first.line,
-                               L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
+                               L"transform 块里的语句不要再写组标记，组号写在块开头那一行的 =[group:N] 里");
                 return false;
             }
 
@@ -4197,7 +4215,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 if (calls[blocks.back().firstCall].group != 0) {
                     error = AtCode(L"WM6005", calls[blocks.back().firstCall].line,
-                                   L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
+                                   L"transform 块里的语句不要再写组标记，组号写在块开头那一行的 =[group:N] 里");
                     return false;
                 }
                 if (pairBlocks >= 2) {
@@ -4206,10 +4224,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (item.tag.number != 0) {
                 // Tag the whole block: every statement inside joins that group
-                // unless it was tagged on its own line.
+                // unless it was tagged on its own line. The operation is *not*
+                // inherited -- a step is a thing a statement belongs to, and a
+                // block-level tag says nothing about the order inside it.
                 for (size_t k = blocks.back().firstCall; k < calls.size(); ++k) {
                     if (calls[k].tag.number == 0) {
+                        const int keepOperation = calls[k].tag.operation;
                         calls[k].tag = item.tag;
+                        calls[k].tag.operation = keepOperation;
                         calls[k].group = item.tag.number;
                     }
                 }
@@ -4424,7 +4446,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
             if (nc.group != 0) {
                 error = AtCode(L"WM6005", firstLine,
-                               L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
+                               L"transform 块里的语句不要再写组标记，组号写在块开头那一行的 =[group:N] 里");
                 return false;
             }
         }
@@ -6185,6 +6207,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 seg.startMs = startMs;
                 seg.endMs = endMs;
                 seg.group = call.group;
+                seg.operation = call.tag.operation;
                 seg.object = objectShape;
                 seg.prop = prop;
                 seg.genParam = genParam;
@@ -6503,6 +6526,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.startMs = startMs;
                     seg.endMs = endMs;
                     seg.group = call.group;
+                    seg.operation = call.tag.operation;
                     seg.object = objectShape;
                     seg.prop = prop;
                     seg.from = from;
@@ -6620,6 +6644,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     seg.startMs = startMs;
                     seg.endMs = endMs;
                     seg.group = call.group;
+                    seg.operation = call.tag.operation;
                     seg.window = index;
                     seg.reference = call.reference;
                     seg.hasTransform = call.hasTransform;
@@ -6867,6 +6892,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 MoveSegment seg{};
                 seg.line = call.line;
                 seg.group = call.group;
+                seg.operation = call.tag.operation;
             seg.windows = call.windows;
             seg.reference = call.reference;
             if (seg.windows.empty()) {
@@ -6890,6 +6916,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 SizeSegment seg{};
                 seg.line = call.line;
                 seg.group = call.group;
+                seg.operation = call.tag.operation;
             seg.windows = call.windows;
             seg.reference = call.reference;
             if (seg.windows.empty()) {
@@ -6943,6 +6970,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             MoveSegment seg{};
             seg.line = call.line;
             seg.group = call.group;
+            seg.operation = call.tag.operation;
             seg.windows = call.windows;
             seg.reference = call.reference;
             seg.hasTransform = call.hasTransform;
@@ -7038,6 +7066,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             SizeSegment seg{};
             seg.line = call.line;
             seg.group = call.group;
+            seg.operation = call.tag.operation;
             seg.windows = call.windows;
             seg.reference = call.reference;
             if (seg.windows.empty()) {
