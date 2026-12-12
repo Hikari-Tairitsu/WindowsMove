@@ -1,10 +1,10 @@
 // path-move -- motion the kernel's own verbs cannot spell.
 //
 // `animateParameter` moves through its two end values in a straight line: it
-// passes through points, it does not curve. `movePosition` does curve, but it is
-// the kernel's compile-layer verb, not something a plugin adds. So a path with
-// its own shape -- a cubic Bezier through two control points -- gets its own
-// verb here, and lands in the .wmb as a trajectory:
+// passes through points, it does not curve. `movePosition` does curve, and it is
+// itself a plugin verb now (`motion`, a core one), so this file is the same
+// channel used for a path with its own shape -- a cubic Bezier -- with its own
+// verb, landing in the .wmb as a trajectory:
 //
 //   bezierMove(t1, t2, x0, y0, c1x, c1y, c2x, c2y, x1, y1)
 //      two times, then 2 to 4 points in the chart's own units
