@@ -977,6 +977,17 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
             }
         }
 
+        // A pair drives an object's x/y just as an animateParameter row does, and it
+        // lives on the chart rather than in a clock, so ask the pairs too -- a
+        // "static" declaration that a pair moves still needs one row per step.
+        for (const TransformSegment& tr : chart.transforms) {
+            for (const BlendTrack& track : tr.tracks) {
+                if (track.kind == BlendKind::ObjectParam && track.index == o->index) {
+                    animated = true;
+                }
+            }
+        }
+
         // An object in an explicit coordinate system can be pinned to a moving
         // window or object, so even a "static" declaration needs one row per
         // step. Rows are screen pixels; playback then never needs the score.

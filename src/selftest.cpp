@@ -949,9 +949,11 @@ int RunSelfTest() {
                 printf("\n");
                 ++failures;
             } else if (pc.transforms.size() != 1 || pc.transforms[0].group != 2 ||
-                       pc.transforms[0].coordA.kind != wmove::CoordKind::Screen ||
-                       pc.transforms[0].coordB.kind != wmove::CoordKind::Window ||
-                       pc.transforms[0].coordB.index != 1) {
+                       pc.transforms[0].tracks.size() != 1 ||
+                       pc.transforms[0].tracks[0].index != 0 ||
+                       pc.transforms[0].tracks[0].coordA.kind != wmove::CoordKind::Screen ||
+                       pc.transforms[0].tracks[0].coordB.kind != wmove::CoordKind::Window ||
+                       pc.transforms[0].tracks[0].coordB.index != 1) {
                 printf("[FAIL] transform blocks (new syntax): %zu pair(s)\n",
                        pc.transforms.size());
                 ++failures;
@@ -972,6 +974,63 @@ int RunSelfTest() {
                 } else {
                     printf("[OK] transform blocks (new syntax): }~>{ switches screen -> window(1)\n");
                 }
+            }
+        }
+
+        // 13f1) A pair drives every position animation, not just a window's path:
+        // an object's x is a position too, and both axes of one object in one
+        // block are two tracks, not two blocks.
+        {
+            const wchar_t* pairBody =
+                L"Units:ms\nDuration:2000\nCoordUnits:px\n"
+                L"createWindow(index: 0, x: 0, y: 0, width: 800, height: 600, layer: 0)\n"
+                L"createColor(index: 1, type: pure, rgb: \"#4CC9F0\", transparent: 0)\n"
+                L"createObject(index: 0, window: 0, space: view,\n"
+                L"             shape: (type: rect),\n"
+                L"             size: (width: 0.10, height: 0.10),\n"
+                L"             position: (x: 0.10, y: 0.10, layer: 0),\n"
+                L"             fill: (type: color, color: 1))\n";
+            const wchar_t* objPair =
+                L"<transform=(screen, screen)>{\n"
+                L"    animateParameter(0, 2000, object: obj(0), parameter: (object.x, object.y),\n"
+                L"                     value: ((0.10, 0.10), (0.30, 0.30)))\n"
+                L"}~>{\n"
+                L"    animateParameter(0, 2000, object: obj(0), parameter: (object.x, object.y),\n"
+                L"                     value: ((0.60, 0.60), (0.80, 0.80)))\n"
+                L"}\n";
+            wmove::Chart oc;
+            std::wstring objErr;
+            const bool built = ParseCase(std::wstring(pairBody) + objPair, oc, objErr) &&
+                               oc.transforms.size() == 1 && oc.transforms[0].tracks.size() == 2;
+            const wmove::ObjectGeometry g0 = wmove::SampleObject(oc, 0.0, 0);
+            const wmove::ObjectGeometry gm = wmove::SampleObject(oc, 1000.0, 0);
+            const wmove::ObjectGeometry g1 = wmove::SampleObject(oc, 2000.0, 0);
+            // Laid over the same span, the blend leaves A and enters B: 0.10 -> 0.45 -> 0.80.
+            const bool blended = built && std::fabs(g0.x - 0.10) < 0.01 &&
+                                 std::fabs(gm.x - 0.45) < 0.02 &&
+                                 std::fabs(g1.x - 0.80) < 0.01 && g0.xPercent == g1.xPercent;
+            // A statement with no position has no side, so it is not quietly played
+            // as an ordinary animation inside a pair.
+            wmove::Chart bc;
+            std::wstring sizeErr;
+            const bool refused =
+                !ParseCase(std::wstring(pairBody) +
+                               L"<transform=(screen, screen)>{\n"
+                               L"    controlSize(0, 2000, 100, 100, 200, 200)\n"
+                               L"}~>{\n"
+                               L"    controlSize(0, 2000, 0, 0, 10, 10)\n"
+                               L"}\n",
+                           bc, sizeErr) &&
+                sizeErr.find(L"WM6005") != std::wstring::npos;
+            if (!blended || !refused) {
+                printf("[FAIL] transform covers object position: built %d tracks %zu, x %.3f "
+                       "%.3f %.3f, size refused %d (%ls)\n",
+                       built ? 1 : 0, oc.transforms.empty() ? 0 : oc.transforms[0].tracks.size(),
+                       g0.x, gm.x, g1.x, refused ? 1 : 0, objErr.c_str());
+                ++failures;
+            } else {
+                printf("[OK] transform covers object position: x leaves A and enters B, "
+                       "a size has no side\n");
             }
         }
 

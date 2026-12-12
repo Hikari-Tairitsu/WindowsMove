@@ -264,33 +264,54 @@ struct Clock {
 };
 
 // transform(overlay: o, offset: f [, group: N])
-//   { movePosition(…) <transform:(S,S)> }
+//   { movePosition(…) }
 // <window=(1), transform=(screen, window(0)), overlay=0.4, offset=0.5, group=2>{
 //     movePosition(…)          // first trajectory, written in the first system
 // }~>{
 //     movePosition(…)          // second trajectory, written in the second system
 // }
-// Two trajectories of the same window written in two coordinate systems. The
-// left block is read in `coordA`, the right block in `coordB`; no per-statement
-// <transform:(S,S)> is needed. Over the group's span the result leaves trajectory
-// A and enters trajectory B: the blend zone has width `overlay` (0 = hard switch
-// at `offset`, 1 = the whole span) and is centred at `offset` (0 = early, 1 =
-// late). The blend curve is whatever curve the group asked for (a plugin's,
-// usually a member of the transform/crossfade family); no curve means a linear
-// blend.
+//
+// A position animation written twice, in two coordinate systems, joined by a
+// blend: the second is what the chart enters as the first leaves. Over the
+// group's span the result leaves trajectory A and enters trajectory B; the blend
+// zone has width `overlay` (0 = hard switch at `offset`, 1 = the whole span) and
+// is centred at `offset` (0 = early, 1 = late). The blend curve is whatever curve
+// the group asked for; no curve means a linear blend.
+//
+// A block holds as many position statements as it likes, and "position" means
+// every position animation the chart has: anything that writes a window path
+// (movePosition, a plugin's track, controlState's position) and an object's x/y.
+// Two statements are one track when they drive the same thing -- the same
+// window's position, or the same object's same axis -- so the pairing never
+// depends on the order the two blocks were written in. One axis may appear on its
+// own: only what the pair names is blended, and the other axis keeps its value.
+
+enum class BlendKind { WindowPosition, ObjectParam };
+
+// One side of a track: the segment as written, and the system it is read in.
+struct BlendSide {
+    bool               filled = false;
+    MoveSegment        move;    // BlendKind::WindowPosition
+    ObjectParamSegment param;   // BlendKind::ObjectParam
+};
+
+struct BlendTrack {
+    BlendKind       kind = BlendKind::WindowPosition;
+    int             index = 0;                    // window index, or object index
+    ObjectParamProp prop = ObjectParamProp::X;    // ObjectParam only
+    CoordSystem     coordA{};                     // system the left side lives in
+    CoordSystem     coordB{};                     // system the right side lives in
+    BlendSide       a;                            // written in the left block
+    BlendSide       b;                            // written in the right block
+};
+
 struct TransformSegment {
-    size_t           line = 0;
-    int              clock = 0;
-    int              group = 0;
-    double           overlay = 0.25;   // 0..1, width of the blend zone
-    double           offset = 0.5;     // 0..1, where the zone sits
-    CoordSystem      coordA{};         // system of the left block
-    CoordSystem      coordB{};         // system of the right block
-    bool             hasA = false;
-    bool             hasB = false;
-    MoveSegment      a;
-    MoveSegment      b;
-    std::vector<int> windows;   // both members must target the same windows
+    size_t                  line = 0;
+    int                     clock = 0;
+    int                     group = 0;
+    double                  overlay = 0.25;   // 0..1, width of the blend zone
+    double                  offset = 0.5;     // 0..1, where the zone sits
+    std::vector<BlendTrack> tracks;
 };
 
 // createWindow(index: N, x: …, y: …, width: …, height: …, layer: …)

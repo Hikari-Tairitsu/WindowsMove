@@ -1,0 +1,43 @@
+// 过渡对：一个块里可以写多条位置语句，两块按"目标"配对，不看书写顺序。
+//
+// 窗口 0、窗口 1 各一条 movePosition，对象 0 的 x、y 各一条——一共四条轨道，
+// 而两块的书写顺序故意不一样：配对不靠顺序，靠"谁的位置"。
+// 对象的两条轨迹在对象自己的坐标系里按数字插值，窗口的两条在各自声明的
+// 坐标系里求值后插值，最后由组 2 的 crossfade 决定怎么混。
+
+#plugin easings(1.0)
+
+Units:ms
+Duration:4000
+CoordUnits:px
+
+createWindow(index: 0, x: 300, y: 300, width: 280, height: 160, layer: 0)
+createWindow(index: 1, x: 700, y: 380, width: 280, height: 160, layer: 1)
+createWindow(index: 2, x: 1100, y: 500, width: 400, height: 240, layer: 2)
+
+createColor(index: 0, type: pure, rgb: "#4CC9F0", transparent: 0)
+
+createObject(index: 0, window: 0, space: view,
+             shape: (type: round, radius: 0.20),
+             size: (width: 0.22, height: 0.22),
+             position: (x: 0.10, y: 0.20, layer: 0),
+             fill: (type: color, color: 0))
+
+tangent(group: 2, mod: crossfade)
+
+<window=(0), transform=(screen, window(2)), overlay: 0.4, offset: 0.5>{ =[group:2]
+    movePosition(0, 4000, 300, 300, 520, 300)
+    animateParameter(0, 4000, object: obj(0),
+                     parameter: (object.x, object.y),
+                     value: ((0.10, 0.20), (0.30, 0.45)))
+    <window=(1)>
+    movePosition(0, 4000, 700, 380, 900, 380)
+}~>{
+    animateParameter(0, 4000, object: obj(0),
+                     parameter: (object.x, object.y),
+                     value: ((0.60, 0.62), (0.82, 0.80)))
+    <window=(1)>
+    movePosition(0, 4000, 0, 0, 220, 0)
+    <window=(0)>
+    movePosition(0, 4000, 0, 0, 120, 0)
+}
