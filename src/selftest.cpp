@@ -4356,6 +4356,11 @@ int RunSelfTest() {
         e1.flags = wmove::kEventPure;
         e1.targetKind = wmove::kTargetWindow;
         e1.timeMs = 0.0;
+        // v17: the content of a row-driven event lives in the record, so the file
+        // has to carry which parameter and which rows -- not a payload to decode.
+        e1.property = wmove::kSamplePropPosition;
+        e1.rowFrom = 0;
+        e1.rowTo = 250;
         e1.payload = 0;
         e1.payloadLen = 12;
         wmove::CompiledEvent e2;
@@ -4398,6 +4403,8 @@ int RunSelfTest() {
                               back.events[1].action == wmove::kActSet &&
                               back.events[1].opcode == wmove::kOpkTween &&
                               (back.events[1].flags & wmove::kEventExternal) != 0 &&
+                              back.events[0].property == wmove::kSamplePropPosition &&
+                              back.events[0].rowFrom == 0 && back.events[0].rowTo == 250 &&
                               std::fabs(back.events[2].timeMs - 900.0) < 0.001 &&
                               back.events[2].action == 0x0100 &&
                               back.events[2].opcode == wmove::kOpkOnce &&
@@ -4468,50 +4475,40 @@ int RunSelfTest() {
                                std::fabs(c.events[2].timeMs - 1500.0) < 0.001 &&
                                c.events[0].id == 1 && c.events[1].id == 2 && c.events[2].id == 3 &&
                                c.events[0].action == wmove::kActSet &&
-                    c.events[0].opcode == wmove::kOpkSample &&
+                               c.events[0].opcode == wmove::kOpkSample &&
                                c.events[0].flags == wmove::kEventPure &&
                                c.events[0].targetKind == wmove::kTargetWindow &&
-                               c.events[0].payloadLen == 24 && c.payloadPool.size() == 72;
-            bool decoded = false;
-            if (shape) {
-                const std::uint8_t* p = c.payloadPool.data() + c.events[0].payload;
-                const auto valueAt = [&](size_t at) {
-                    std::uint32_t raw = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        raw |= static_cast<std::uint32_t>(p[at + 4 + static_cast<size_t>(i)])
-                               << (i * 8);
-                    }
-                    return static_cast<std::int32_t>(raw);
-                };
-                // position, row 0, row 125 -- 500 ms at the 4 ms step.
-                decoded = p[0] == 2 && p[2] == 4 && valueAt(0) == 1 && valueAt(8) == 0 &&
-                          valueAt(16) == 125;
-            }
+                               // v17: position, row 0, row 125 (500 ms at 4 ms) --
+                               // in the record, not in a payload to be decoded.
+                               c.events[0].property == wmove::kSamplePropPosition &&
+                               c.events[0].rowFrom == 0 && c.events[0].rowTo == 125 &&
+                               c.events[1].rowFrom == 125 && c.events[1].rowTo == 375 &&
+                               c.events[2].property == wmove::kSamplePropSize &&
+                               c.events[0].payloadLen == 0 && c.payloadPool.empty();
             bool kept = false;
             const std::wstring dir = wmove::platform::TempDirectory();
-            if (decoded && !dir.empty()) {
+            if (shape && !dir.empty()) {
                 const std::wstring path = dir + L"wmove-events-compile-selftest.wmb";
                 std::wstring why;
                 wmove::CompiledChart back;
                 if (wmove::SaveCompiled(c, path, why) && wmove::LoadCompiled(path, back, why)) {
                     kept = back.events.size() == 3 &&
                            std::fabs(back.events[2].timeMs - 1500.0) < 0.001 &&
-                           back.payloadPool.size() == 72;
+                           back.events[0].rowTo == 125 &&
+                           back.events[2].property == wmove::kSamplePropSize &&
+                           back.payloadPool.empty();
                 }
                 wmove::platform::RemoveFile(path);
             }
             if (!shape) {
-                printf("[FAIL] events: %zu sample events, expected 3 (0/500/1500 ms)\n",
+                printf("[FAIL] events: %zu sample events, expected 3 (0/500/1500 ms) with rows in the record\n",
                        c.events.size());
-                ++failures;
-            } else if (!decoded) {
-                printf("[FAIL] events: the first event's arguments do not decode to rows 0..125\n");
                 ++failures;
             } else if (!kept) {
                 printf("[FAIL] events: compiled sample events did not survive the file\n");
                 ++failures;
             } else {
-                printf("[OK] events: one per span, rows 0..125 carried, time order kept\n");
+                printf("[OK] events: one per span, property and rows 0..125 in the record itself\n");
             }
         }
     }
@@ -4544,21 +4541,16 @@ int RunSelfTest() {
                                 chart.clocks[0].moves.at(0).operation == 0 &&
                                 chart.clocks[0].sizes.at(1).operation == 1;
             const wmove::CompiledChart c = wmove::CompileChart(chart);
-            const auto firstArg = [&](const wmove::CompiledEvent& e) {
-                const std::uint8_t* p = c.payloadPool.data() + e.payload;
-                std::uint32_t raw = 0;
-                for (int i = 0; i < 4; ++i) {
-                    raw |= static_cast<std::uint32_t>(p[4 + static_cast<size_t>(i)]) << (i * 8);
-                }
-                return static_cast<std::int32_t>(raw);
+            const auto propOf = [](const wmove::CompiledEvent& e) {
+                return static_cast<int>(e.property);
             };
             // size(win0) 0..125, then size(win1) 0..250, then pos(win0) 0..250.
             const bool stepped = c.events.size() == 3 &&
                                  c.events[0].timeMs == 0.0 && c.events[1].timeMs == 0.0 &&
                                  c.events[2].timeMs == 0.0 &&
-                                 c.events[0].targetIndex == 0 && firstArg(c.events[0]) == 2 &&
-                                 c.events[1].targetIndex == 1 && firstArg(c.events[1]) == 2 &&
-                                 c.events[2].targetIndex == 0 && firstArg(c.events[2]) == 1;
+                                 c.events[0].targetIndex == 0 && propOf(c.events[0]) == 2 &&
+                                 c.events[1].targetIndex == 1 && propOf(c.events[1]) == 2 &&
+                                 c.events[2].targetIndex == 0 && propOf(c.events[2]) == 1;
             if (!parsed) {
                 printf("[FAIL] operations: =[operation:1] did not reach the segments\n");
                 ++failures;

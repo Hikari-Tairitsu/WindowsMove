@@ -11,7 +11,7 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v16（事件表：`action` 说做什么、`opcode` 说怎么做）；插件 ABI 11（`WmEvent` 拆 `action` + `opcode`；
+当前状态：`.wmb` v17（事件表：`action` 说做什么、`opcode` 说怎么做、`property`/`rowFrom`/`rowTo` 说清内容）；插件 ABI 11（`WmEvent` 拆 `action` + `opcode`；
 事件号由编译器预处理时按文件发，handler 通道已装订，播放器游标 `EventCursor` 已跑起来）；
 谱面侧新增尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval`，这版只实现 `sample`，其余报 `WM6011`）；
 随构建产出的插件三个（`basic-shapes` 1.1、
@@ -5073,3 +5073,48 @@ ABI 9 让插件自报事件号（`0x0100` 起共用命名空间）。用户否�
 
 牵出来的冲突：语句动词与事件动词同名（不同插件）。
 建议编译期直接报撞名，不做"语句优先"的猜——猜错的代价是一份谱面静默走错通道。
+
+========================================================
+2026-12-12 · 事件记录自述内容：v17
+========================================================
+
+【用户的原话】
+「事件记录的话取起点，必然的，需要告诉播放器事件具体内容是什么，
+有采样表的可能还有通知一下采样在哪」
+
+两件事：一是时刻取作用域起点（上一节已定，这里确认「必然」），
+二是记录本身要说清内容——改哪个参数、读哪一段行，别让播放器去解一段字节。
+
+【做了什么】
+- `CompiledEvent` 加三个字段：`property`（1 位置 / 2 尺寸 / 0x1000+ 对象参数）、
+  `rowFrom`、`rowTo`。`SampleProperty` 枚举从 compiled.cpp 的匿名命名空间
+  搬到 `compiled.h`，因为现在不止编译期用它。
+- `BuildEventTable` 直接填这三个字段，不再往 payload 里推三个 i32；
+  `PushI32` 随之删除（没有别的写入者，留着就是 /W4 下的 C4505）。
+- `kVersion` 16 → 17，记录 33 → 45 字节。Save 写新布局；
+  Load 三段分支：v17 直读、v16 解包那三个 i32 填进新字段、v15 照旧翻译 opcode。
+- 装载期新校验：`set` + `sample` 且 `property == 0` 或 `rowTo < rowFrom` → `BIN2010`
+  「事件表里的采样跨度不成立」。这是播放侧第一次真正用上这三个字段。
+- payload 池只剩插件参数。文档里把这条写清了：内核不写、也不读。
+
+【踩坑】
+- 自测崩了（0xC0000005，无任何 FAIL 输出）。根因是旧用例 `firstArg()` 直接从
+  `c.payloadPool.data() + e.payload` 取三个 i32 —— v17 之后池子是空的，
+  `data()` 是 nullptr，一加就 AV。改成读 `e.property`。
+- 定位手法：printf 到重定向文件是块缓冲，崩溃时最后一行常常被截断成半行
+  （这次停在 "[OK] plu"）。在 `RunSelfTest()` 开头临时加 `setvbuf(stdout, nullptr, _IONBF, 0)`
+  就能拿到最后一条完整输出；定位完记得删掉。
+- 教训：凡是「从池子里按下标取数据」的用例，池子变成空之后一律要改读字段，
+  否则是 nullptr 加法，不是越界读，看起来像随机崩溃。
+
+【验证】
+- build65 `[OK]`；`--selftest` `[PASS] (0 failure(s))`。
+- 14 张谱面 `--check` 全 OK；`--diff` 与上一版逐项一致（0.0006 / 0.0002 为既有轮廓舍入）。
+- `--compile` + `--info` 手工确认：`events: 2 in the instruction table, 0 B of arguments`。
+
+【文档】
+- `docs/WMB-EVENTS.md`：标题、开头状态段、§1（v17 + v16→v17 一段）、§2（45 字节）、
+  §3 整节重写（偏移表含 property/rowFrom/rowTo，加「为什么搬出来」一段）、
+  §7（payload 只装插件参数）、§11、§12、§15 第 8 条。
+- `docs/ERRORS.md`：`BIN1005` 改 v17，`BIN2010` 表行与正文加「采样跨度不成立」。
+- `CHANGELOG.md`：新条目 + 顶表改 v17。

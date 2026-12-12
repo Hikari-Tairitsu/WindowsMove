@@ -420,7 +420,7 @@ void SimplifyTrack(std::vector<ShapeKey>& track, double tol) {
 }
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 16;
+constexpr uint32_t kVersion = 17;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -569,25 +569,9 @@ const CompiledShape* CompiledChart::FindShape(int index) const {
 // ---------------------------------------------------------------------------
 
 // Payload encoding (see docs/WMB-EVENTS.md section 7): a run of TLV records.
-// Three i32s is what a `sample` event needs: which property, first row, last row.
-void PushI32(std::vector<uint8_t>& args, int32_t v) {
-    args.push_back(2);   // tag: i32
-    args.push_back(0);
-    args.push_back(4);
-    args.push_back(0);
-    const uint32_t raw = static_cast<uint32_t>(v);
-    for (int i = 0; i < 4; ++i) {
-        args.push_back(static_cast<uint8_t>((raw >> (i * 8)) & 0xFF));
-    }
-}
-
-// Which part of a window's sample row an event drives. Position and size are
-// separate spans in the score and separate flags in a row, so they stay separate
-// here too.
-enum SampleProperty : int32_t {
-    kSamplePropPosition = 1,
-    kSamplePropSize = 2,
-};
+// Since v17 a kernel event says what it writes in fixed fields (`property`,
+// `rowFrom`, `rowTo`), so this pool carries plugin arguments only -- bytes the
+// kernel neither writes nor reads, which is why no writer lives here yet.
 
 uint32_t RowOf(double ms, double step, uint32_t lastRow) {
     double index = (ms < 0.0 ? 0.0 : ms) / step;
@@ -614,6 +598,9 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         uint8_t  flags = 0;
         uint8_t  targetKind = 0;
         uint32_t targetIndex = 0;
+        uint32_t property = 0;
+        uint32_t rowFrom = 0;
+        uint32_t rowTo = 0;
         std::vector<uint8_t> args;
     };
 
@@ -622,7 +609,7 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
     const uint32_t lastRow = static_cast<uint32_t>(fullRows);   // the exact end row
 
     std::vector<Draft> drafts;
-    const auto addSpan = [&](double begin, double end, int window, SampleProperty prop,
+    const auto addSpan = [&](double begin, double end, int window, int prop,
                              size_t line, int operation) {
         // A window that the file does not carry cannot be driven by a row range
         // of it; the span was compiled for a chart that has no such window.
@@ -639,9 +626,11 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         d.flags = static_cast<uint8_t>(kEventPure);
         d.targetKind = static_cast<uint8_t>(kTargetWindow);
         d.targetIndex = static_cast<uint32_t>(window);
-        PushI32(d.args, prop);
-        PushI32(d.args, static_cast<int32_t>(RowOf(begin, step, lastRow)));
-        PushI32(d.args, static_cast<int32_t>(RowOf(end, step, lastRow)));
+        // What this event is about, said in the record: which half of the window
+        // and which rows. A reader that has the event needs no other source.
+        d.property = static_cast<uint32_t>(prop);
+        d.rowFrom = RowOf(begin, step, lastRow);
+        d.rowTo = RowOf(end, step, lastRow);
         drafts.push_back(std::move(d));
     };
 
@@ -735,6 +724,9 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         ev.targetKind = d.targetKind;
         ev.timeMs = d.timeMs;
         ev.targetIndex = d.targetIndex;
+        ev.property = d.property;
+        ev.rowFrom = d.rowFrom;
+        ev.rowTo = d.rowTo;
         ev.payload = static_cast<uint32_t>(out.payloadPool.size());
         ev.payloadLen = static_cast<uint32_t>(d.args.size());
         out.payloadPool.insert(out.payloadPool.end(), d.args.begin(), d.args.end());
@@ -1344,6 +1336,10 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
     // v16 splits the old opcode into action (what) and opcode (how). The record
     // grew by one byte, which is why the version moved: a v15 reader would take
     // the low byte of an action for a verb.
+    //
+    // v17 puts the content in the record: property (which parameter) and the row
+    // pair it owns. Twelve more bytes, and a kernel event can be read without
+    // touching the payload pool at all.
     PutU32(out, static_cast<uint32_t>(chart.events.size()));
     for (const CompiledEvent& ev : chart.events) {
         PutU32(out, ev.id);
@@ -1354,6 +1350,9 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutU8(out, ev.targetKind);
         PutF64(out, ev.timeMs);
         PutU32(out, ev.targetIndex);
+        PutU32(out, ev.property);
+        PutU32(out, ev.rowFrom);
+        PutU32(out, ev.rowTo);
         PutU32(out, ev.payload);
         PutU32(out, ev.payloadLen);
         PutU32(out, 0);   // reserved: the live-mode expression slot
@@ -1924,7 +1923,12 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         // action and the opcode separately. A v15 file is translated on the way
         // in -- the old verbs that only ever meant "carry this out differently"
         // become the set action with the matching opcode.
+        //
+        // v17 moved what an event writes out of the payload into the record. A
+        // v16 file is unpacked after the pools are in: its three i32s become
+        // property / rowFrom / rowTo, so everything above this line sees one shape.
         const bool split = version >= 16;
+        const bool content = version >= 17;
         uint32_t events = 0;
         if (!Reader(in, pos, events) || events > 1000000u) {
             error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（条数不正常）", L"文件被截断或改坏了，重新 --compile");
@@ -1943,18 +1947,29 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             uint8_t how = 0;
             uint8_t flags = 0;
             uint8_t kind = 0;
-            const bool ok = split
-                ? (Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
-                   ReaderU8(in, pos, opHi) && ReaderU8(in, pos, how) &&
-                   ReaderU8(in, pos, flags) && ReaderU8(in, pos, kind) &&
-                   ReaderF64(in, pos, ev.timeMs) && Reader(in, pos, targetIndex) &&
-                   Reader(in, pos, payload) && Reader(in, pos, payloadLen) &&
-                   Reader(in, pos, reserved))
-                : (Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
-                   ReaderU8(in, pos, opHi) && ReaderU8(in, pos, flags) &&
-                   ReaderU8(in, pos, kind) && ReaderF64(in, pos, ev.timeMs) &&
-                   Reader(in, pos, targetIndex) && Reader(in, pos, payload) &&
-                   Reader(in, pos, payloadLen) && Reader(in, pos, reserved));
+            bool ok = false;
+            if (content) {
+                ok = Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
+                     ReaderU8(in, pos, opHi) && ReaderU8(in, pos, how) &&
+                     ReaderU8(in, pos, flags) && ReaderU8(in, pos, kind) &&
+                     ReaderF64(in, pos, ev.timeMs) && Reader(in, pos, targetIndex) &&
+                     Reader(in, pos, ev.property) && Reader(in, pos, ev.rowFrom) &&
+                     Reader(in, pos, ev.rowTo) && Reader(in, pos, payload) &&
+                     Reader(in, pos, payloadLen) && Reader(in, pos, reserved);
+            } else if (split) {
+                ok = Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
+                     ReaderU8(in, pos, opHi) && ReaderU8(in, pos, how) &&
+                     ReaderU8(in, pos, flags) && ReaderU8(in, pos, kind) &&
+                     ReaderF64(in, pos, ev.timeMs) && Reader(in, pos, targetIndex) &&
+                     Reader(in, pos, payload) && Reader(in, pos, payloadLen) &&
+                     Reader(in, pos, reserved);
+            } else {
+                ok = Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
+                     ReaderU8(in, pos, opHi) && ReaderU8(in, pos, flags) &&
+                     ReaderU8(in, pos, kind) && ReaderF64(in, pos, ev.timeMs) &&
+                     Reader(in, pos, targetIndex) && Reader(in, pos, payload) &&
+                     Reader(in, pos, payloadLen) && Reader(in, pos, reserved);
+            }
             if (!ok) {
                 error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（记录被截断）", L"文件被截断或改坏了，重新 --compile");
                 return false;
@@ -1982,6 +1997,37 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         c.payloadPool.assign(in.begin() + static_cast<std::ptrdiff_t>(pos),
                              in.begin() + static_cast<std::ptrdiff_t>(pos + poolSize));
         pos += poolSize;
+
+        // Up to v16 an event's content lived in its payload: three i32 TLVs saying
+        // which parameter, which first row, which last row. Unpack them here, now
+        // that the pool is in hand, so everything downstream sees one shape. Rows
+        // that are not three i32s say the file is damaged -- but the payload bounds
+        // check below has the final word, so a bad offset simply leaves zeros here.
+        if (!content) {
+            for (CompiledEvent& ev : c.events) {
+                if (ev.action != kActSet || ev.payloadLen < 12 ||
+                    ev.payload > c.payloadPool.size() ||
+                    c.payloadPool.size() - ev.payload < ev.payloadLen) {
+                    continue;
+                }
+                std::uint32_t values[3] = { 0, 0, 0 };
+                bool wellFormed = true;
+                for (int k = 0; k < 3 && wellFormed; ++k) {
+                    const std::uint8_t* q = c.payloadPool.data() + ev.payload + k * 8;
+                    wellFormed = q[0] == 2 && q[1] == 0 && q[2] == 4 && q[3] == 0;
+                    if (wellFormed) {
+                        for (int b = 0; b < 4; ++b) {
+                            values[k] |= static_cast<std::uint32_t>(q[4 + b]) << (b * 8);
+                        }
+                    }
+                }
+                if (wellFormed) {
+                    ev.property = values[0];
+                    ev.rowFrom = values[1];
+                    ev.rowTo = values[2];
+                }
+            }
+        }
         uint32_t strings = 0;
         if (!Reader(in, pos, strings) || strings > 100000u) {
             error = BinFail(L"BIN2010", path, L"编译文件的事件字符串池损坏", L"文件被截断或改坏了，重新 --compile");
@@ -2057,6 +2103,19 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                                     std::to_wstring(ev.targetIndex) + L"）",
                                 L"文件被改坏了，重新 --compile");
                 return false;
+            }
+            // A row-driven event has to say which parameter it writes and which
+            // rows it owns -- that is the whole reason v17 moved those numbers out
+            // of the opaque payload. An event that claims to read rows but names
+            // neither is damaged, however well its offsets land.
+            if (ev.action == kActSet && ev.opcode == kOpkSample) {
+                const bool badSpan = ev.property == 0 || ev.rowTo < ev.rowFrom;
+                if (badSpan) {
+                    error = BinFail(L"BIN2010", path, L"事件表里的采样跨度不成立（第 " +
+                                        std::to_wstring(ev.id) + L" 条）",
+                                    L"文件被改坏了，重新 --compile");
+                    return false;
+                }
             }
             previous = ev.timeMs;
             ids.push_back(ev.id);

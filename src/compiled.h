@@ -204,6 +204,14 @@ struct CompiledPlugin {
 // former. `id` is stable across compiles because it doubles as the salt of every
 // random draw the event makes (`R(seed, id, n)`); renumbering it would change a
 // chart's animation.
+//
+// v17 says the content out loud instead of burying it in the payload. A kernel
+// event now names the parameter it writes (`property`) and, when rows back it,
+// the two rows it means (`rowFrom`, `rowTo`). Before this, "which parameter, from
+// which row to which row" was three i32s inside an opaque TLV blob -- the player
+// had to parse a payload to learn what it was about to do, and every kernel verb
+// that grew an argument grew a parser. The payload is now what its name says:
+// the plugin's private bytes.
 struct CompiledEvent {
     std::uint32_t id = 0;          // 1-based, unique in the file, 0 = none
     std::uint16_t action = 0;      // KernelAction, or 0x0100+ for a plugin
@@ -212,6 +220,9 @@ struct CompiledEvent {
     std::uint8_t  targetKind = 0;  // EventTargetKind below
     double        timeMs = 0.0;    // master timeline, absolute
     std::uint32_t targetIndex = 0;  // row of the table targetKind names
+    std::uint32_t property = 0;     // which parameter this writes (see SampleProperty)
+    std::uint32_t rowFrom = 0;      // first sample row it owns, 0 when no rows
+    std::uint32_t rowTo = 0;        // last sample row it owns
     std::uint32_t payload = 0;      // offset into CompiledChart::payloadPool
     std::uint32_t payloadLen = 0;   // 0 = no arguments
 };
@@ -246,6 +257,19 @@ enum EventTargetKind : int {
     kTargetStage = 5,
     kTargetClock = 6,
     kTargetEvent = 7,   // targetIndex is another event's id (`call`)
+};
+
+// Which parameter a `set` event writes. Position and size are separate spans in
+// the score and separate flags in a sample row, so they stay separate here; a
+// reader that has the event does not need to parse anything to know which half
+// of a window it is about. Object parameters take their own numbers from the same
+// space (the object table's parameter index plus a base), which is why this is a
+// plain integer rather than an enum-only field.
+enum SampleProperty : int {
+    kSamplePropNone = 0,
+    kSamplePropPosition = 1,
+    kSamplePropSize = 2,
+    kSamplePropObjectBase = 0x1000,
 };
 
 // The kernel's own actions. The numbering is fixed and the gaps are deliberate:
