@@ -4000,3 +4000,58 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
   E:\DoubaoScratch\wmbuild\bin）。
 - 施号脚本仍在 E:\DoubaoScratch\tmp\：apply-all.ps1 + wm-map*.txt，
   照这个模式迁 PLG / BIN。
+
+================================================================================
+2026-12-12 报错码：PLG / BIN / RUN 三层，五层收口
+================================================================================
+
+【一、这轮做了什么】
+- PLG 23 条（plugins.cpp）：安装与加载 PLG1001–1006、插件自述 PLG2001–2005、
+  扩展点合规 PLG3001–3007、.wmb 里的插件清单 PLG5001–5005。
+  加了个 Problem(code, file, message, hint) 小工具，直接把 diag::Raise 的 file 位
+  填成 DLL 文件名，行号 0 —— 于是头部是「easings.dll: 错误 PLG1002: …」，
+  没有源码行也没有插入符，正好。
+- BIN 14 条（compiled.cpp）：文件读写与版本 BIN1001–1005；表损坏按节拆成
+  BIN2001–2009（文件头 / 窗口 / 轨迹 / 对象 / 颜色 / 形状 / 形状轨道 / 插件清单 / 
+  插件数据）。50 个 error = L"…" 站点一次替换完，BinFail(code, path, msg, hint) 里
+  用 BaseName(path) 作为 file 位。
+- RUN 3 条（ui_win32.cpp）：RUN1001 没有可播窗口、RUN1002 播放启动失败、
+  RUN2001 选择模式进不去。播放期是状态栏一行高，塞不下诊断块，所以 RunCode() 
+  直接把编号拼在文案前面。顺手把「谱面读取失败：」这类前缀去掉——error 本身
+  已经是渲染好的诊断，再套一层前缀会把编号挤到后面。
+- 码表 74 → 114 条：PRE 8、WM 66、PLG 23、BIN 14、RUN 3。
+- ERRORS.md 重排成 10 节：4 PRE+WM1 / 5 WM2–WM9 / 6 PLG / 7 BIN / 8 RUN / 
+  9 症状反查 / 10 命名规则；总表与症状表都补齐了。
+
+【二、踩的坑与裁定】
+- 前缀按「谁发现的」分层，不按「谁该修」——PLG5001–5005 虽然讲的是 .wmb 的内容，
+  但发现它的是插件宿主，所以留在 PLG；BIN 只管文件自身读不出来。
+- PLG4xxx 故意留空：插件的 expand / render 抛错现在是从谱面层报出来的
+  （WM1013 引用插件原话），等有独立报告路径再启用，不提前占号。
+- RunCode 不走 Render 是刻意的：状态栏一行高，四行诊断块塞不下。
+  RUN 的编号只求「能查」，不求排版一致。
+- AddPlugin 里原来的 `info.name` 反复解引用，改成先取 who/where 两个局部量，
+  免得空指针路径上再踩一次。
+- Problem() / BinFail() 的 file 位只放文件名，不放全路径：头部要短，
+  路径在 note 或上下文里能看出来。
+
+【三、验证】
+- build.bat 通过，无 error / warning（/W4 /WX）；--selftest [PASS] 0 failure。
+- PLG 实测（E:\DoubaoScratch\tmp\plgtest 里加了坏行）：
+    easings.dll: 错误 PLG1001: 安装单里写了 …，可是 …\plugins 里没有这个文件
+    basic-shapes.dll: 错误 PLG1004: 安装单写的是 “wrongname”，但 … 自称 “basic-shapes”
+- BIN / RUN 只能用 --play 走 GUI 才看得到，本轮只做了构建与自测，
+  没有在面板上逐条点过——这是已知的验证缺口。
+
+【四、下一步】
+1. BIN / RUN 在面板上人工过一遍（坏 .wmb、关掉目标窗口再点播放）。
+2. 列号：语句级列号仍未做，AtCode 只传行号。
+3. 一次列全部诊断：需要解析器错误恢复。
+4. PLG4xxx：给插件 expand / render 的失败单独开报告路径。
+
+【五、下一轮的接口】
+- 加码：src\diagnostics.cpp 的 kCodes 加一行 + docs\ERRORS.md 第 3 节加一行；
+  错误级再补对应层的小节与症状行。
+- 带文件名的报错：diag::Raise(code, 0, 0, {}, msg, hint, 文件名) 就是那一行的样子。
+- 状态栏文案：RunCode(L"RUNxxxx", 文案)。
+- 施号脚本仍在 E:\DoubaoScratch\tmp\；盘满时用 build-e.bat。

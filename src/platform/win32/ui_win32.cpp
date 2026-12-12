@@ -96,6 +96,13 @@ void SetStatus(const std::wstring& text) {
     }
 }
 
+// Playback faults land in the status line, which is one line high: no source row,
+// no caret, no note. The code still goes in front so it can be looked up, and so
+// the console and the panel speak the same vocabulary.
+std::wstring RunCode(const wchar_t* code, const std::wstring& message) {
+    return std::wstring(code) + L" " + message;
+}
+
 std::wstring FileNameOf(const std::wstring& path) {
     size_t sep = path.find_last_of(L"\\/");
     return (sep == std::wstring::npos) ? path : path.substr(sep + 1);
@@ -412,14 +419,14 @@ bool StartPlay() {
         }
     }
     if (bound == 0) {
-        SetStatus(L"没有任何窗口可播：在谱面里写 bindWindow，或者点「绑定选中」「自行生成」。");
+        SetStatus(RunCode(L"RUN1001", L"没有任何窗口可播：在谱面里写 bindWindow，或者点「绑定选中」「自行生成」。"));
         return false;
     }
     const bool started = g_compiledActive
                              ? g_player.Start(g_compiled, targets, g_speedScale, wmove::platform::FromNativeHandle(g_hwnd))
                              : g_player.Start(&g_chart, targets, g_speedScale, wmove::platform::FromNativeHandle(g_hwnd));
     if (!started) {
-        SetStatus(L"播放启动失败：绑定的窗口已经不在，或者谱面里没有可播的动作。");
+        SetStatus(RunCode(L"RUN1002", L"播放启动失败：绑定的窗口已经不在，或者谱面里没有可播的动作。"));
         return false;
     }
     ResetFrameStats();
@@ -459,14 +466,14 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
     if (isCompiled) {
         wmove::CompiledChart compiled;
         if (!wmove::LoadCompiled(path, compiled, error)) {
-            SetStatus(L"编译文件读取失败：" + error);
+            SetStatus(error);   // already a rendered diagnostic, with its BIN code
             return false;
         }
         // A compiled file names the plugins it was built with; every one of them
         // has to be here and has to accept its own bytes, or the file is not
         // played with a hole in it.
         if (!wmove::plugins::Accept(compiled.plugins, error)) {
-            SetStatus(L"这个 .wmb 需要的插件不齐：" + error);
+            SetStatus(error);   // already a rendered diagnostic, with its PLG code
             return false;
         }
         g_compiled = compiled;
@@ -503,7 +510,7 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
         parsed = synth;
     } else {
         if (!wmove::LoadChartFile(path, parsed, error)) {
-            SetStatus(L"谱面读取失败：" + error);
+            SetStatus(error);   // already a rendered diagnostic, with its PRE/WM code
             return false;
         }
         // Program mode: the text is parsed once and every frame evaluates the
@@ -580,7 +587,7 @@ void CompileCurrent() {
 
     std::wstring error;
     if (!wmove::SaveCompiled(compiled, out, error)) {
-        SetStatus(L"编译失败：" + error);
+        SetStatus(error);   // already a rendered diagnostic, with its PRE/WM code
         return;
     }
 
@@ -941,7 +948,7 @@ void StartPick() {
                              vs.left, vs.top, vs.right - vs.left, vs.bottom - vs.top,
                              nullptr, nullptr, inst, nullptr);
     if (!g_pick) {
-        SetStatus(L"无法进入选择模式。");
+        SetStatus(RunCode(L"RUN2001", L"无法进入选择模式（覆盖全屏的取点窗口建不出来）。"));
         return;
     }
     SetLayeredWindowAttributes(g_pick, 0, 120, LWA_ALPHA);

@@ -1,5 +1,6 @@
 #include "compiled.h"
 
+#include "diagnostics.h"
 #include "framesource.h"
 
 #include <algorithm>
@@ -10,6 +11,19 @@
 
 namespace wmove {
 namespace {
+
+// A .wmb fault has no chart line to point at: the file is the subject. The header
+// therefore names the file itself, and the renderer drops line, caret and source.
+std::wstring BaseName(const std::wstring& path) {
+    const std::size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+std::wstring BinFail(const wchar_t* code, const std::wstring& path, std::wstring message,
+                     std::wstring hint) {
+    return diag::Raise(code, 0, 0, std::wstring(), std::move(message), std::move(hint),
+                       BaseName(path));
+}
 
 // ---------------------------------------------------------------------------
 // v12: baking an animated generator into a track
@@ -991,14 +1005,14 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
 
     FILE* fp = nullptr;
     if (_wfopen_s(&fp, path.c_str(), L"wb") != 0 || !fp) {
-        error = L"无法写入 " + path;
+        error = BinFail(L"BIN1001", path, L"无法写入 " + path, L"检查目标目录是否存在、是否只读");
         return false;
     }
     const bool ok = out.empty() ||
                     std::fwrite(out.data(), 1, out.size(), fp) == out.size();
     std::fclose(fp);
     if (!ok) {
-        error = L"写入中间文件失败：" + path;
+        error = BinFail(L"BIN1002", path, L"写入中间文件失败：" + path, L"磁盘满了，或者文件被别的程序占着");
         return false;
     }
     return true;
@@ -1007,7 +1021,7 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
 bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& error) {
     FILE* fp = nullptr;
     if (_wfopen_s(&fp, path.c_str(), L"rb") != 0 || !fp) {
-        error = L"无法读取 " + path;
+        error = BinFail(L"BIN1003", path, L"无法读取 " + path, L"检查路径和权限");
         return false;
     }
     std::vector<uint8_t> in;
@@ -1022,18 +1036,18 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     uint32_t magic = 0;
     uint32_t version = 0;
     if (!Reader(in, pos, magic) || magic != kMagic) {
-        error = L"不是 WindowsMove 编译文件（magic 不对）";
+        error = BinFail(L"BIN1004", path, L"不是 WindowsMove 编译文件（magic 不对）", L"这个文件不是 .wmb，或者传错了文件");
         return false;
     }
     if (!Reader(in, pos, version) || version > kVersion) {
-        error = L"编译文件版本太新，请重新编译";
+        error = BinFail(L"BIN1005", path, L"编译文件版本太新（要 " + std::to_wstring(kVersion) + L"）", L"用当前版本重新 --compile");
         return false;
     }
 
     CompiledChart c;
     c.subpixelSamples = version >= 7;
     if (!ReaderF64(in, pos, c.durationMs) || !ReaderF64(in, pos, c.stepMs)) {
-        error = L"编译文件头损坏";
+        error = BinFail(L"BIN2001", path, L"编译文件头损坏", L"文件被截断或改坏了，重新 --compile");
         return false;
     }
     int32_t loop = 0;
@@ -1043,12 +1057,12 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         !ReaderI32(in, pos, c.coords) || !ReaderI32(in, pos, c.moves) ||
         !ReaderI32(in, pos, c.sizes) || !ReaderI32(in, pos, c.clocks) ||
         !ReaderI32(in, pos, c.params)) {
-        error = L"编译文件头损坏";
+        error = BinFail(L"BIN2001", path, L"编译文件头损坏", L"文件被截断或改坏了，重新 --compile");
         return false;
     }
     if (version >= 4) {
         if (!ReaderI32(in, pos, objects) || !ReaderI32(in, pos, shows)) {
-            error = L"编译文件头损坏";
+            error = BinFail(L"BIN2001", path, L"编译文件头损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
     }
@@ -1056,13 +1070,13 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     c.objects = objects;
     c.shows = shows;
     if (!ReaderWString(in, pos, c.targetTitle)) {
-        error = L"编译文件头损坏";
+        error = BinFail(L"BIN2001", path, L"编译文件头损坏", L"文件被截断或改坏了，重新 --compile");
         return false;
     }
 
     uint32_t count = 0;
     if (!Reader(in, pos, count) || count > 256) {
-        error = L"编译文件的窗口数不正常";
+        error = BinFail(L"BIN2002", path, L"编译文件的窗口数不正常", L"文件被截断或改坏了，重新 --compile");
         return false;
     }
     for (uint32_t i = 0; i < count; ++i) {
@@ -1078,11 +1092,11 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             !ReaderI32(in, pos, hasRect) || !ReaderI32(in, pos, left) ||
             !ReaderI32(in, pos, top) || !ReaderI32(in, pos, width) ||
             !ReaderI32(in, pos, height) || !ReaderI32(in, pos, exact)) {
-            error = L"编译文件的窗口表损坏";
+            error = BinFail(L"BIN2002", path, L"编译文件的窗口表损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         if (version >= 2 && !ReaderI32(in, pos, self)) {
-            error = L"编译文件的窗口表损坏";
+            error = BinFail(L"BIN2002", path, L"编译文件的窗口表损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         w.hasRect = hasRect != 0;
@@ -1093,12 +1107,12 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         w.bindingExact = exact != 0;
         w.bindingSelf = self != 0;
         if (!ReaderWString(in, pos, w.bindingTitle)) {
-            error = L"编译文件的窗口表损坏";
+            error = BinFail(L"BIN2002", path, L"编译文件的窗口表损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         uint32_t rows = 0;
         if (!Reader(in, pos, rows) || rows > 4000000) {
-            error = L"编译文件的轨迹表损坏";
+            error = BinFail(L"BIN2003", path, L"编译文件的轨迹表损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         std::vector<CompiledSample> row;
@@ -1106,13 +1120,13 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         for (uint32_t k = 0; k < rows; ++k) {
             CompiledSample& s = row[k];
             if (!ReaderI32(in, pos, s.flags)) {
-                error = L"编译文件的轨迹表损坏";
+                error = BinFail(L"BIN2003", path, L"编译文件的轨迹表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             if (version >= 7) {
                 if (!ReaderF64(in, pos, s.x) || !ReaderF64(in, pos, s.y) ||
                     !ReaderF64(in, pos, s.w) || !ReaderF64(in, pos, s.h)) {
-                    error = L"编译文件的轨迹表损坏";
+                    error = BinFail(L"BIN2003", path, L"编译文件的轨迹表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
             } else {
@@ -1122,7 +1136,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 int32_t sh = 0;
                 if (!ReaderI32(in, pos, sx) || !ReaderI32(in, pos, sy) ||
                     !ReaderI32(in, pos, sw) || !ReaderI32(in, pos, sh)) {
-                    error = L"编译文件的轨迹表损坏";
+                    error = BinFail(L"BIN2003", path, L"编译文件的轨迹表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 s.x = static_cast<double>(sx);
@@ -1136,7 +1150,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             // chart-wide table; the window becomes their default home.
             uint32_t objs = 0;
             if (!Reader(in, pos, objs) || objs > 4096) {
-                error = L"编译文件的对象表损坏";
+                error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             for (uint32_t k = 0; k < objs; ++k) {
@@ -1147,7 +1161,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     !ReaderF64(in, pos, o.x) || !ReaderF64(in, pos, o.y) ||
                     !ReaderF64(in, pos, o.width) || !ReaderF64(in, pos, o.height) ||
                     !ReaderWString(in, pos, o.text)) {
-                    error = L"编译文件的对象表损坏";
+                    error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 o.index = w.index * 4096 + index;   // keeps per-window order
@@ -1168,7 +1182,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     if (version >= 8) {
         uint32_t colorCount = 0;
         if (!Reader(in, pos, colorCount) || colorCount > 4096) {
-            error = L"编译文件的颜色表损坏";
+            error = BinFail(L"BIN2005", path, L"编译文件的颜色表损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         for (uint32_t i = 0; i < colorCount; ++i) {
@@ -1176,7 +1190,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             if (!ReaderI32(in, pos, color.index) || !ReaderI32(in, pos, color.r) ||
                 !ReaderI32(in, pos, color.g) || !ReaderI32(in, pos, color.b) ||
                 !ReaderI32(in, pos, color.a)) {
-                error = L"编译文件的颜色表损坏";
+                error = BinFail(L"BIN2005", path, L"编译文件的颜色表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             color.r = std::clamp(color.r, 0, 255);
@@ -1190,7 +1204,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     !ReaderF64(in, pos, color.controlX) ||
                     !ReaderF64(in, pos, color.controlY) ||
                     !Reader(in, pos, stops) || stops > 256) {
-                    error = L"编译文件的颜色表损坏";
+                    error = BinFail(L"BIN2005", path, L"编译文件的颜色表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 for (uint32_t k = 0; k < stops; ++k) {
@@ -1199,7 +1213,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     if (!ReaderF64(in, pos, s.ratio) || !ReaderI32(in, pos, rr) ||
                         !ReaderI32(in, pos, gg) || !ReaderI32(in, pos, bb) ||
                         !ReaderI32(in, pos, aa)) {
-                        error = L"编译文件的颜色表损坏";
+                        error = BinFail(L"BIN2005", path, L"编译文件的颜色表损坏", L"文件被截断或改坏了，重新 --compile");
                         return false;
                     }
                     s.r = static_cast<uint8_t>(std::clamp(rr, 0, 255));
@@ -1213,7 +1227,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         }
         uint32_t shapeCount = 0;
         if (!Reader(in, pos, shapeCount) || shapeCount > 4096) {
-            error = L"编译文件的形状表损坏";
+            error = BinFail(L"BIN2006", path, L"编译文件的形状表损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         for (uint32_t i = 0; i < shapeCount; ++i) {
@@ -1221,14 +1235,14 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             int32_t percent = 0;
             if (!ReaderI32(in, pos, shape.index) || !ReaderI32(in, pos, shape.kind) ||
                 !ReaderF64(in, pos, shape.radius) || !ReaderI32(in, pos, percent)) {
-                error = L"编译文件的形状表损坏";
+                error = BinFail(L"BIN2006", path, L"编译文件的形状表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             shape.radiusPercent = percent != 0;
             if (version >= 11) {
                 uint32_t ops = 0;
                 if (!Reader(in, pos, ops) || ops > 65536) {
-                    error = L"编译文件的形状表损坏";
+                    error = BinFail(L"BIN2006", path, L"编译文件的形状表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 shape.path.reserve(ops);
@@ -1236,13 +1250,13 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     int32_t cmd = 0;
                     platform::PathOp op;
                     if (!ReaderI32(in, pos, cmd)) {
-                        error = L"编译文件的形状表损坏";
+                        error = BinFail(L"BIN2006", path, L"编译文件的形状表损坏", L"文件被截断或改坏了，重新 --compile");
                         return false;
                     }
                     op.cmd = static_cast<platform::PathCmd>(cmd);
                     for (platform::PathPoint& p : op.p) {
                         if (!ReaderF64(in, pos, p.x) || !ReaderF64(in, pos, p.y)) {
-                            error = L"编译文件的形状表损坏";
+                            error = BinFail(L"BIN2006", path, L"编译文件的形状表损坏", L"文件被截断或改坏了，重新 --compile");
                             return false;
                         }
                     }
@@ -1252,7 +1266,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             if (version >= 12) {
                 uint32_t keys = 0;
                 if (!Reader(in, pos, keys) || keys > 65536) {
-                    error = L"编译文件的形状轨道损坏";
+                    error = BinFail(L"BIN2007", path, L"编译文件的形状轨道损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 shape.track.reserve(keys);
@@ -1262,7 +1276,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     int32_t hardCut = 0;
                     if (!ReaderF64(in, pos, key.timeMs) || !ReaderU64(in, pos, key.topology) ||
                         !ReaderI32(in, pos, hardCut) || !Reader(in, pos, ops) || ops > 65536) {
-                        error = L"编译文件的形状轨道损坏";
+                        error = BinFail(L"BIN2007", path, L"编译文件的形状轨道损坏", L"文件被截断或改坏了，重新 --compile");
                         return false;
                     }
                     key.hardCut = hardCut != 0;
@@ -1271,13 +1285,13 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                         int32_t cmd = 0;
                         platform::PathOp op;
                         if (!ReaderI32(in, pos, cmd)) {
-                            error = L"编译文件的形状轨道损坏";
+                            error = BinFail(L"BIN2007", path, L"编译文件的形状轨道损坏", L"文件被截断或改坏了，重新 --compile");
                             return false;
                         }
                         op.cmd = static_cast<platform::PathCmd>(cmd);
                         for (platform::PathPoint& p : op.p) {
                             if (!ReaderF64(in, pos, p.x) || !ReaderF64(in, pos, p.y)) {
-                                error = L"编译文件的形状轨道损坏";
+                                error = BinFail(L"BIN2007", path, L"编译文件的形状轨道损坏", L"文件被截断或改坏了，重新 --compile");
                                 return false;
                             }
                         }
@@ -1293,7 +1307,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     if (version >= 4) {
         uint32_t count2 = 0;
         if (!Reader(in, pos, count2) || count2 > 4096) {
-            error = L"编译文件的对象表损坏";
+            error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         c.objectTable.clear();
@@ -1303,11 +1317,11 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             int32_t space = 0;
             if (!ReaderI32(in, pos, o.index) || !ReaderI32(in, pos, o.window) ||
                 !ReaderI32(in, pos, mask)) {
-                error = L"编译文件的对象表损坏";
+                error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             if (version >= 5 && !ReaderI32(in, pos, space)) {
-                error = L"编译文件的对象表损坏";
+                error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             if (version >= 8) {
@@ -1317,7 +1331,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     !ReaderF64(in, pos, o.shapeRadius) ||
                     !ReaderI32(in, pos, radiusPercent) ||
                     !ReaderF64(in, pos, o.transparent) || !ReaderF64(in, pos, o.degree)) {
-                    error = L"编译文件的对象表损坏";
+                    error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 o.shapeRadiusPercent = radiusPercent != 0;
@@ -1327,7 +1341,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                         !ReaderF64(in, pos, o.shapeWidth) ||
                         !ReaderF64(in, pos, o.shapeHeight) ||
                         !ReaderI32(in, pos, styleMask)) {
-                        error = L"编译文件的对象表损坏";
+                        error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                         return false;
                     }
                     o.hasShapeWidth = (styleMask & 1) != 0;
@@ -1340,7 +1354,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             if (!ReaderF64(in, pos, o.x) || !ReaderF64(in, pos, o.y) ||
                 !ReaderF64(in, pos, o.width) || !ReaderF64(in, pos, o.height) ||
                 !ReaderWString(in, pos, o.text)) {
-                error = L"编译文件的对象表损坏";
+                error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             if (version >= 6) {
@@ -1358,7 +1372,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             o.space = space;
             uint32_t showCount = 0;
             if (!Reader(in, pos, showCount) || showCount > 4096) {
-                error = L"编译文件的对象表损坏";
+                error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             for (uint32_t k = 0; k < showCount; ++k) {
@@ -1366,13 +1380,13 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 uint32_t ws = 0;
                 if (!ReaderF64(in, pos, s.startMs) || !ReaderF64(in, pos, s.endMs) ||
                     !Reader(in, pos, ws) || ws > 256) {
-                    error = L"编译文件的对象表损坏";
+                    error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 for (uint32_t j = 0; j < ws; ++j) {
                     int32_t w = 0;
                     if (!ReaderI32(in, pos, w)) {
-                        error = L"编译文件的对象表损坏";
+                        error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                         return false;
                     }
                     s.windows.push_back(w);
@@ -1381,14 +1395,14 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             }
             uint32_t sampleRows = 0;
             if (!Reader(in, pos, sampleRows) || sampleRows > 4000000) {
-                error = L"编译文件的对象表损坏";
+                error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             for (uint32_t k = 0; k < sampleRows; ++k) {
                 CompiledObjectSample s;
                 if (!ReaderF64(in, pos, s.x) || !ReaderF64(in, pos, s.y) ||
                     !ReaderF64(in, pos, s.w) || !ReaderF64(in, pos, s.h)) {
-                    error = L"编译文件的对象表损坏";
+                    error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 if (version >= 9) {
@@ -1399,7 +1413,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                         !ReaderF64(in, pos, s.shapeWidth) ||
                         !ReaderF64(in, pos, s.shapeHeight) ||
                         !ReaderF64(in, pos, s.shapeRadius)) {
-                        error = L"编译文件的对象表损坏";
+                        error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                         return false;
                     }
                     s.hasStyle = hasStyle != 0;
@@ -1432,7 +1446,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     !ReaderF64(in, pos, o.marginBottom) ||
                     !ReaderF64(in, pos, o.marginLeft) ||
                     !ReaderI32(in, pos, marginPercent)) {
-                    error = L"编译文件的对象表损坏";
+                    error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 o.borderThickPercent = (borderMask & 1) != 0;
@@ -1444,7 +1458,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             }
             if (version >= 11) {
                 if (!ReaderI32(in, pos, o.shapeSlot)) {
-                    error = L"编译文件的对象表损坏";
+                    error = BinFail(L"BIN2004", path, L"编译文件的对象表损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
             }
@@ -1456,20 +1470,20 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
     if (version >= 13) {
         uint32_t plugins = 0;
         if (!Reader(in, pos, plugins) || plugins > 256) {
-            error = L"编译文件的插件清单损坏";
+            error = BinFail(L"BIN2008", path, L"编译文件的插件清单损坏", L"文件被截断或改坏了，重新 --compile");
             return false;
         }
         for (uint32_t k = 0; k < plugins; ++k) {
             CompiledPlugin p;
             if (!ReaderWString(in, pos, p.name) || !ReaderWString(in, pos, p.version) ||
                 !ReaderI32(in, pos, p.abi) || !ReaderWString(in, pos, p.fingerprint)) {
-                error = L"编译文件的插件清单损坏";
+                error = BinFail(L"BIN2008", path, L"编译文件的插件清单损坏", L"文件被截断或改坏了，重新 --compile");
                 return false;
             }
             if (version >= 14) {
                 uint32_t chunks = 0;
                 if (!Reader(in, pos, chunks) || chunks > 4096) {
-                    error = L"编译文件的插件数据损坏";
+                    error = BinFail(L"BIN2009", path, L"编译文件的插件数据损坏", L"文件被截断或改坏了，重新 --compile");
                     return false;
                 }
                 for (uint32_t j = 0; j < chunks; ++j) {
@@ -1477,7 +1491,7 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                     uint32_t size = 0;
                     if (!ReaderWString(in, pos, chunk.name) || !Reader(in, pos, size) ||
                         size > 1u << 26 || in.size() - pos < size) {
-                        error = L"编译文件的插件数据损坏";
+                        error = BinFail(L"BIN2009", path, L"编译文件的插件数据损坏", L"文件被截断或改坏了，重新 --compile");
                         return false;
                     }
                     chunk.plugin = p.name;

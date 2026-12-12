@@ -140,6 +140,34 @@ const std::vector<CodeInfo> kCodes = {
     { L"PLG5003", Level::Error, L"编译插件版本低" },
     { L"PLG5004", Level::Error, L"插件没有读取入口" },
     { L"PLG5005", Level::Error, L"插件读不懂数据" },
+
+    // BIN1xxx -- reading and writing the file itself.
+    { L"BIN1001", Level::Error, L"编译文件写不进" },
+    { L"BIN1002", Level::Error, L"写入中途失败" },
+    { L"BIN1003", Level::Error, L"编译文件读不了" },
+    { L"BIN1004", Level::Error, L"不是编译文件" },
+    { L"BIN1005", Level::Error, L"编译文件太新" },
+
+    // BIN2xxx -- one broken section after the header. All of them mean the same
+    // thing to the reader: the bytes ran out or the counts disagree, so the file
+    // is not what it claims to be. They stay split by section because that is
+    // what tells a bug report which writer went wrong.
+    { L"BIN2001", Level::Error, L"文件头损坏" },
+    { L"BIN2002", Level::Error, L"窗口表损坏" },
+    { L"BIN2003", Level::Error, L"轨迹表损坏" },
+    { L"BIN2004", Level::Error, L"对象表损坏" },
+    { L"BIN2005", Level::Error, L"颜色表损坏" },
+    { L"BIN2006", Level::Error, L"形状表损坏" },
+    { L"BIN2007", Level::Error, L"形状轨道损坏" },
+    { L"BIN2008", Level::Error, L"插件清单损坏" },
+    { L"BIN2009", Level::Error, L"插件数据损坏" },
+
+    // RUN1xxx -- starting playback: nothing to drive, or nothing left to drive.
+    { L"RUN1001", Level::Error, L"没有可播窗口" },
+    { L"RUN1002", Level::Error, L"播放启动失败" },
+
+    // RUN2xxx -- the panel itself.
+    { L"RUN2001", Level::Error, L"选择模式进不去" },
 };
 
 std::wstring& EntryReadable() {
