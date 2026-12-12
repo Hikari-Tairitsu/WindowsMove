@@ -795,7 +795,7 @@ bool ParseTransformPair(const std::wstring& value, CoordSystem& from, CoordSyste
     }
     const std::vector<std::wstring> parts = SplitArgs(t.substr(1, t.size() - 2));
     if (parts.size() != 2) {
-        error = AtLine(line, L"<transform:(…)> 里要正好写两个坐标系，例如 (screen, (window,1))");
+        error = AtCode(L"WM6008", line, L"<transform:(…)> 里要正好写两个坐标系，例如 (screen, (window,1))");
 
         return false;
     }
@@ -851,7 +851,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
         if (name == L"clock" || name == L"c" || name == L"timer" || name == L"t") {
             int number = 0;
             if (!ParseInteger(value, number) || number < 0 || number > 64) {
-                error = AtLine(line, L"<clock=N> 的 N 要在 0 到 64 之间");
+                error = AtCode(L"WM3004", line, L"<clock=N> 的 N 要在 0 到 64 之间");
                 return false;
             }
             mark.clock = number;
@@ -875,13 +875,13 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
                 }
                 int index = 0;
                 if (!ParseInteger(piece, index) || index < 0 || index > 255) {
-                    error = AtLine(line, L"window=(…) 里的每一项都要是 0 到 255 的整数（0 是默认窗口）");
+                    error = AtCode(L"WM3004", line, L"window=(…) 里的每一项都要是 0 到 255 的整数（0 是默认窗口）");
                     return false;
                 }
                 numbers.push_back(index);
             }
             if (numbers.empty()) {
-                error = AtLine(line, L"window=(…) 里至少要写一个窗口编号");
+                error = AtCode(L"WM7009", line, L"window=(…) 里至少要写一个窗口编号");
                 return false;
             }
             mark.windows = numbers;
@@ -893,7 +893,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             if (lv == L"screen" || lv == L"world" || lv == L"abs" || lv == L"absolute") {
                 number = kScreenRef;
             } else if (!ParseInteger(v, number) || number < -1 || number > 255) {
-                error = AtLine(line, L"<reference=N> 的 N 要是 0 到 255 的窗口编号，"
+                error = AtCode(L"WM3004", line, L"<reference=N> 的 N 要是 0 到 255 的窗口编号，"
                                      L"或者 screen / -1 表示屏幕");
                 return false;
             }
@@ -915,7 +915,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
         } else if (name == L"overlay" || name == L"blend") {
             double number = 0.0;
             if (!ParseNumber(value, number) || number < 0.0 || number > 1.0) {
-                error = AtLine(line, L"overlay 要是 0 到 1 之间的数字");
+                error = AtCode(L"WM3005", line, L"overlay 要是 0 到 1 之间的数字");
                 return false;
             }
             mark.overlay = number;
@@ -923,7 +923,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
         } else if (name == L"offset" || name == L"at" || name == L"pos") {
             double number = 0.0;
             if (!ParseNumber(value, number) || number < 0.0 || number > 1.0) {
-                error = AtLine(line, L"offset 要是 0 到 1 之间的数字");
+                error = AtCode(L"WM3005", line, L"offset 要是 0 到 1 之间的数字");
                 return false;
             }
             mark.offset = number;
@@ -931,7 +931,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
         } else if (name == L"group" || name == L"g") {
             int number = 0;
             if (!ParseInteger(value, number) || number < 1 || number > 64) {
-                error = AtLine(line, L"group 要是 1 到 64 的整数");
+                error = AtCode(L"WM6001", line, L"group 要是 1 到 64 的整数");
                 return false;
             }
             mark.group = number;
@@ -946,7 +946,7 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
     }
 
     if (mark.hasTransform && mark.hasReference) {
-        error = AtLine(line, L"<transform:(…)> 和 <reference=N> 只能二选一");
+        error = AtCode(L"WM6009", line, L"<transform:(…)> 和 <reference=N> 只能二选一");
         return false;
     }
     if (!mark.hasClock && mark.windows.empty() && !mark.hasReference && !mark.hasTransform) {
@@ -1001,18 +1001,18 @@ bool TakeGroupSuffix(std::wstring& text, GroupTag& tag, size_t line, std::wstrin
         return true;
     }
     if (!ParseInteger(value, tag.number) || tag.number < 1 || tag.number > 64) {
-        error = AtLine(line, L"=[group:N] 的 N 要在 1 到 64 之间");
+        error = AtCode(L"WM3004", line, L"=[group:N] 的 N 要在 1 到 64 之间");
         return true;
     }
     if (parts.size() > 1) {
         if (parts.size() != 3) {
-            error = AtLine(line, L"组的时间区间要么不写，要么写两个时间：=[group:N, t1, t2]");
+            error = AtCode(L"WM6002", line, L"组的时间区间要么不写，要么写两个时间：=[group:N, t1, t2]");
             return true;
         }
         NumberLiteral a;
         NumberLiteral b;
         if (!ParseLiteral(parts[1], a) || !ParseLiteral(parts[2], b)) {
-            error = AtLine(line, L"=[group:N, t1, t2] 里的 t1、t2 要是数字，可带 ms / s / m / bt 单位");
+            error = AtCode(L"WM6002", line, L"=[group:N, t1, t2] 里的 t1、t2 要是数字，可带 ms / s / m / bt 单位");
             return true;
         }
         tag.start = a.value;
@@ -1989,7 +1989,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             return MergeGroup(L"shape", raw);
         }
         if (hasShapeRef) {
-            error = AtLine(call.line, L"shape 只能引用一个形状对象");
+            error = AtCode(L"WM5004", call.line, L"shape 只能引用一个形状对象");
             return false;
         }
         shapeRef = UnquoteText(raw);
@@ -2016,13 +2016,13 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         const std::wstring key = Lower(name);
         if (key == L"index" || key == L"number" || key == L"id" || key == L"n") {
             if (!ParseInteger(value, obj.index) || obj.index < 0 || obj.index > 65535) {
-                error = AtLine(call.line, L"createObject 的 index 要是 0 到 65535 的整数");
+                error = AtCode(L"WM3004", call.line, L"createObject 的 index 要是 0 到 65535 的整数");
                 return false;
             }
             hasIndex = true;
         } else if (key == L"template" || key == L"preset") {
             if (hasTemplate) {
-                error = AtLine(call.line, L"createObject 的 template 只能写一个");
+                error = AtCode(L"WM5006", call.line, L"createObject 的 template 只能写一个");
                 return false;
             }
             templateName = Lower(UnquoteText(value));
@@ -2037,12 +2037,12 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             for (const std::wstring& part : SplitArgs(inner.substr(1, inner.size() - 2))) {
                 std::wstring n, v;
                 if (!SplitNamed(part, n, v)) {
-                    error = AtLine(call.line, L"override 只能包含六组参数");
+                    error = AtCode(L"WM5006", call.line, L"override 只能包含六组参数");
                     return false;
                 }
                 const std::wstring innerKey = Lower(n);
                 if (innerKey == L"shape" ? !ApplyShapeValue(v) : !MergeGroup(innerKey, v)) {
-                    error = AtLine(call.line, L"override 只能包含六组参数");
+                    error = AtCode(L"WM5006", call.line, L"override 只能包含六组参数");
                     return false;
                 }
                 // override wins over the template shorthand below.
@@ -2052,7 +2052,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                    key == L"fill" || key == L"border" || key == L"text" ||
                    key == L"label" || key == L"shape") {
             if (hasTemplate && key != L"shape") {
-                error = AtLine(call.line, L"template 对象只能写模板参数，覆盖请用 override");
+                error = AtCode(L"WM5006", call.line, L"template 对象只能写模板参数，覆盖请用 override");
                 return false;
             }
             if (!(key == L"shape" ? ApplyShapeValue(value) : MergeGroup(key, value))) {
@@ -2072,7 +2072,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
     }
 
     if (!hasIndex) {
-        error = AtLine(call.line, L"createObject 必须指定 index");
+        error = AtCode(L"WM5002", call.line, L"createObject 必须指定 index");
         return false;
     }
 
@@ -2100,7 +2100,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             obj.shapeKind = ObjectShapeKind::None;
             obj.fillKind = FillKind::None;
         } else {
-            error = AtLine(call.line, L"不认识的 template “" + templateName + L"”");
+            error = AtCode(L"WM5006", call.line, L"不认识的 template “" + templateName + L"”");
             return false;
         }
     }
@@ -2127,7 +2127,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
 
     auto NeedLit = [&](const std::wstring& v, NumberLiteral& lit, const wchar_t* why) -> bool {
         if (!ParseLiteral(v, lit)) {
-            error = AtLine(call.line, why);
+            error = AtCode(L"WM3002", call.line, why);
             return false;
         }
         return true;
@@ -2145,13 +2145,13 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 hasH = true;
             } else if (k == L"degree" || k == L"angle") {
                 if (!ParseNumber(kv.second, degree)) {
-                    error = AtLine(call.line, L"size.degree 要是数字");
+                    error = AtCode(L"WM3001", call.line, L"size.degree 要是数字");
                     return false;
                 }
                 hasDegree = true;
             } else if (k == L"scale") {
                 if (!ParseNumber(kv.second, scale) || scale < 0.0 || scale > 1000.0) {
-                    error = AtLine(call.line, L"size.scale 要是 0 到 1000 的数");
+                    error = AtCode(L"WM3005", call.line, L"size.scale 要是 0 到 1000 的数");
                     return false;
                 }
                 hasScale = true;
@@ -2179,7 +2179,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 hasY = true;
             } else if (k == L"layer" || k == L"z") {
                 if (!ParseNumber(kv.second, layer)) {
-                    error = AtLine(call.line, L"position.layer 要是数字");
+                    error = AtCode(L"WM3001", call.line, L"position.layer 要是数字");
                     return false;
                 }
                 hasLayer = true;
@@ -2217,7 +2217,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             }
         }
         if (!hasX || !hasY) {
-            error = AtLine(call.line, L"position 必须写 x 和 y");
+            error = AtCode(L"WM5002", call.line, L"position 必须写 x 和 y");
             return false;
         }
     }
@@ -2296,12 +2296,12 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             } else if (k == L"thick" || k == L"width") {
                 NumberLiteral lit;
                 if (!ParseLiteral(kv.second, lit)) {
-                    error = AtLine(call.line, L"border.thick 不是数字，或单位不对（可用 px / pt）");
+                    error = AtCode(L"WM3002", call.line, L"border.thick 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 borderThick = lit.value;
                 if (borderThick <= 0.0) {
-                    error = AtLine(call.line, L"border.thick 要大于 0");
+                    error = AtCode(L"WM3005", call.line, L"border.thick 要大于 0");
                     return false;
                 }
                 borderThickPercent =
@@ -2403,7 +2403,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                         } else if (fn == L"size") {
                             NumberLiteral lit;
                             if (!ParseLiteral(v, lit) || lit.value <= 0.0) {
-                                error = AtLine(call.line, L"font.size 要大于 0，可带 px / pt");
+                                error = AtCode(L"WM3005", call.line, L"font.size 要大于 0，可带 px / pt");
                                 return false;
                             }
                             obj.fontSize = lit.value;
@@ -2455,7 +2455,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             }
         }
         if (shapeNone && !shapeArgs.empty()) {
-            error = AtLine(call.line, L"shape.type: none 不能再带其它形状参数");
+            error = AtCode(L"WM5005", call.line, L"shape.type: none 不能再带其它形状参数");
             return false;
         }
         if (shapeNone) {
@@ -2467,7 +2467,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
             bool hasIndexInline = false;
             std::wstring shapeWhy;
             if (!ParseShapeArgs(shapeArgs, chartPercent, inlineShape, hasIndexInline, shapeWhy)) {
-                error = AtLine(call.line, L"shape 有问题：" + shapeWhy);
+                error = AtCode(L"WM5005", call.line, L"shape 有问题：" + shapeWhy);
                 return false;
             }
             if (inlineShape.kind == ObjectShapeKind::Path) {
@@ -2533,7 +2533,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
                 return true;
             }
             if (!ParseLiteral(*v, lit)) {
-                error = AtLine(call.line, why);
+                error = AtCode(L"WM3002", call.line, why);
                 return false;
             }
             flag = true;
@@ -2549,14 +2549,14 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         auto it = top.find(L"degree");
         if (const std::wstring* dv = FindTop(L"degree")) {
             if (!ParseNumber(*dv, degree)) {
-                error = AtLine(call.line, L"degree 要是数字");
+                error = AtCode(L"WM3001", call.line, L"degree 要是数字");
                 return false;
             }
             hasDegree = true;
         }
         if (const std::wstring* sv = FindTop(L"scale")) {
             if (!ParseNumber(*sv, scale) || scale < 0.0 || scale > 1000.0) {
-                error = AtLine(call.line, L"scale 要是 0 到 1000 的数");
+                error = AtCode(L"WM3005", call.line, L"scale 要是 0 到 1000 的数");
                 return false;
             }
             hasScale = true;
@@ -2617,7 +2617,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         const std::wstring& v = (top.find(L"window") != top.end()) ? top[L"window"]
                                                                   : top[L"win"];
         if (!ParseInteger(v, obj.window) || obj.window < 0 || obj.window > 255) {
-            error = AtLine(call.line, L"window 要是 0 到 255 的整数");
+            error = AtCode(L"WM3004", call.line, L"window 要是 0 到 255 的整数");
             return false;
         }
     }
@@ -2661,11 +2661,11 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
     obj.marginPercent = marginPercent;
 
     if (!hasX || !hasY) {
-        error = AtLine(call.line, L"createObject 必须指定位置（position:(x,y) 或 x / y）");
+        error = AtCode(L"WM5002", call.line, L"createObject 必须指定位置（position:(x,y) 或 x / y）");
         return false;
     }
     if (!hasW && !hasH) {
-        error = AtLine(call.line, L"createObject 必须指定尺寸（size:(width,height) 或 width / height）");
+        error = AtCode(L"WM5002", call.line, L"createObject 必须指定尺寸（size:(width,height) 或 width / height）");
         return false;
     }
     if (fixed && hasW && !hasH) {
@@ -2675,40 +2675,40 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         litW = litH;
         hasW = true;
     } else if (!hasW || !hasH) {
-        error = AtLine(call.line, L"createObject 必须同时指定宽和高（fixed 除外）");
+        error = AtCode(L"WM5002", call.line, L"createObject 必须同时指定宽和高（fixed 除外）");
         return false;
     }
     if (obj.shapeKind != ObjectShapeKind::None && !hasShapeRadius && hasRadiusTop) {
         // A template's `radius` shorthand fills the shape radius.
         if (!ParseShapeRadiusLiteral(litSW, obj.shapeRadiusPercent, obj.shapeRadius,
                                      obj.shapeRadiusPercent)) {
-            error = AtLine(call.line, L"radius 不是数字，或单位不对");
+            error = AtCode(L"WM3002", call.line, L"radius 不是数字，或单位不对");
             return false;
         }
         obj.hasShapeRadius = true;
     }
     if (obj.fillKind == FillKind::Image && !hasImagePath) {
-        error = AtLine(call.line, L"fill.type:img 必须指定 path");
+        error = AtCode(L"WM5007", call.line, L"fill.type:img 必须指定 path");
         return false;
     }
     if (obj.borderKind == BorderKind::Line && !hasBorderColor) {
-        error = AtLine(call.line, L"border.type:line 必须指定 color");
+        error = AtCode(L"WM5002", call.line, L"border.type:line 必须指定 color");
         return false;
     }
     if (obj.shapeKind == ObjectShapeKind::None && obj.text.empty()) {
-        error = AtLine(call.line, L"createObject 至少要有一个 text 或 shape");
+        error = AtCode(L"WM5002", call.line, L"createObject 至少要有一个 text 或 shape");
         return false;
     }
 
     if (obj.window >= 0 && !chart.WindowAt(obj.window)) {
-        error = AtLine(call.line, L"createObject 的 window " +
+        error = AtCode(L"WM5001", call.line, L"createObject 的 window " +
                                       std::to_wstring(obj.window) +
                                       L" 号窗口还没有用 createWindow 声明");
         return false;
     }
     obj.freeSpace = !(hasSpace && spaceView);
     if (!obj.freeSpace && obj.window < 0) {
-        error = AtLine(call.line, L"space:view 需要 window");
+        error = AtCode(L"WM5002", call.line, L"space:view 需要 window");
         return false;
     }
 
@@ -2754,16 +2754,16 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
              ViewValue(litH, obj.height, obj.hPercent);
     }
     if (!ok) {
-        error = AtLine(call.line, L"createObject 的坐标单位不对（可用 px / pt）");
+        error = AtCode(L"WM3002", call.line, L"createObject 的坐标单位不对（可用 px / pt）");
         return false;
     }
     if (obj.width <= 0.0 || obj.height <= 0.0 ||
         std::fabs(obj.width) > 20000.0 || std::fabs(obj.height) > 20000.0) {
-        error = AtLine(call.line, L"createObject 的宽高需要大于 0 且不超过 20000");
+        error = AtCode(L"WM3003", call.line, L"createObject 的宽高需要大于 0 且不超过 20000");
         return false;
     }
     if (std::fabs(obj.x) > 100000.0 || std::fabs(obj.y) > 100000.0) {
-        error = AtLine(call.line, L"createObject 的坐标超出允许范围");
+        error = AtCode(L"WM3003", call.line, L"createObject 的坐标超出允许范围");
         return false;
     }
     if (hasSW) {
@@ -2771,7 +2771,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         bool got = obj.freeSpace ? ScreenValue(litSW, true, obj.shapeWidth, pct)
                                  : ViewValue(litSW, obj.shapeWidth, pct);
         if (!got || obj.shapeWidth <= 0.0) {
-            error = AtLine(call.line, L"shape.width 单位不对或不是正数");
+            error = AtCode(L"WM3002", call.line, L"shape.width 单位不对或不是正数");
             return false;
         }
         obj.shapeWidthPercent = pct;
@@ -2782,7 +2782,7 @@ bool ParseGroupedObject(const Call& call, Chart& chart, bool chartPercent,
         bool got = obj.freeSpace ? ScreenValue(litSH, false, obj.shapeHeight, pct)
                                  : ViewValue(litSH, obj.shapeHeight, pct);
         if (!got || obj.shapeHeight <= 0.0) {
-            error = AtLine(call.line, L"shape.height 单位不对或不是正数");
+            error = AtCode(L"WM3002", call.line, L"shape.height 单位不对或不是正数");
             return false;
         }
         obj.shapeHeightPercent = pct;
@@ -3017,7 +3017,7 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
     if (ParseNumber(value, number)) {
         if (number < 0.0 || number > 65535.0 || number != static_cast<double>(
                                                           static_cast<int>(number))) {
-            error = AtLine(line, L"颜色编号要是 0 到 65535 的整数");
+            error = AtCode(L"WM3004", line, L"颜色编号要是 0 到 65535 的整数");
             return false;
         }
         out = static_cast<int>(number);
@@ -3034,7 +3034,7 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
         }
     }
     if (def == nullptr) {
-        error = AtLine(line, L"颜色要么写编号，要么写模块里的颜色对象（模块::名字）；"
+        error = AtCode(L"WM9005", line, L"颜色要么写编号，要么写模块里的颜色对象（模块::名字）；"
                              L"找不到 “" + value + L"”");
         return false;
     }
@@ -3045,7 +3045,7 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
         return true;
     }
     if (Lower(def->generator) != L"createcolor" && Lower(def->generator) != L"color") {
-        error = AtLine(line, L"“" + def->fullName + L"” 是 " + def->generator +
+        error = AtCode(L"WM9004", line, L"“" + def->fullName + L"” 是 " + def->generator +
                              L" 生成的对象，不能当颜色用");
         return false;
     }
@@ -3067,7 +3067,7 @@ bool ResolveColorRef(Chart& chart, const std::wstring& text, size_t line, int& o
     bool hasIndex = false;
     std::wstring why;
     if (!ParseGroupedColorArgs(SplitArgs(call.args), color, hasIndex, why)) {
-        error = AtLine(line, L"模块对象 “" + def->fullName + L"” 有问题：" + why);
+        error = AtCode(L"WM9004", line, L"模块对象 “" + def->fullName + L"” 有问题：" + why);
         return false;
     }
     color.index = next;
@@ -3174,7 +3174,7 @@ bool IdentityScalarAt(const Clock& clock, int objectIndex, const ChartObject& ob
                       size_t line, std::wstring& error, int depth,
                       const ObjectParamSegment* skip = nullptr) {
     if (depth > 8) {
-        error = AtLine(line, L"identity 套得太深：前一段自己也用 identity 收的尾");
+        error = AtCode(L"WM5008", line, L"identity 套得太深：前一段自己也用 identity 收的尾");
         return false;
     }
     const ObjectParamSegment* prev = nullptr;
@@ -3205,7 +3205,7 @@ bool IdentityScalarAt(const Clock& clock, int objectIndex, const ChartObject& ob
             percent = obj.hPercent;
             return true;
         default:
-            error = AtLine(line, L"identity 只能用在位置 / 尺寸上");
+            error = AtCode(L"WM5008", line, L"identity 只能用在位置 / 尺寸上");
             return false;
         }
     }
@@ -3227,7 +3227,7 @@ bool IdentityScalarAt(const Clock& clock, int objectIndex, const ChartObject& ob
         return false;
     }
     if (fromPercent != toPercent) {
-        error = AtLine(line, L"identity 前面那一段的两端单位不一致，identity 取不到一个数");
+        error = AtCode(L"WM3002", line, L"identity 前面那一段的两端单位不一致，identity 取不到一个数");
         return false;
     }
     value = from + (to - from) * u;
@@ -3244,7 +3244,7 @@ bool IdentityShapeAt(const Chart& chart, const Clock& clock, int objectIndex,
                      std::wstring& error, int depth,
                      const ObjectParamSegment* skip = nullptr) {
     if (depth > 8) {
-        error = AtLine(line, L"identity 套得太深：前一段自己也用 identity 收的尾");
+        error = AtCode(L"WM5008", line, L"identity 套得太深：前一段自己也用 identity 收的尾");
         return false;
     }
     const ObjectParamSegment* prev = nullptr;
@@ -3268,13 +3268,13 @@ bool IdentityShapeAt(const Chart& chart, const Clock& clock, int objectIndex,
     u = std::clamp(u, 0.0, 1.0);
     if (prev->prop == ObjectParamProp::ShapeGroup) {
         if (u < 0.999) {
-            error = AtLine(line, L"identity 要的是这一句之前的形状，可前一段变形到这时还没走完；"
+            error = AtCode(L"WM5008", line, L"identity 要的是这一句之前的形状，可前一段变形到这时还没走完；"
                                  L"把前一段的结束时间对齐到这一段的起点");
             return false;
         }
         if (prev->stateB < 0 ||
             static_cast<size_t>(prev->stateB) >= chart.shapeStates.size()) {
-            error = AtLine(line, L"identity 取不到前一段停下的那个形状");
+            error = AtCode(L"WM5008", line, L"identity 取不到前一段停下的那个形状");
             return false;
         }
         out = chart.shapeStates[static_cast<size_t>(prev->stateB)];
@@ -3298,7 +3298,7 @@ bool IdentityShapeAt(const Chart& chart, const Clock& clock, int objectIndex,
     std::vector<platform::PathOp> baked;
     std::wstring why;
     if (!ShapeOutlineAt(copy, {}, baked, why)) {
-        error = AtLine(line, L"identity 取形状参数 “" + prev->genParam + L"” 时出错：" + why);
+        error = AtCode(L"WM5008", line, L"identity 取形状参数 “" + prev->genParam + L"” 时出错：" + why);
         return false;
     }
     copy.path = baked;
@@ -3312,7 +3312,7 @@ bool ResolveShapeState(const Chart& chart, const Clock& clock, int objectIndex,
     ShapeStateSpec spec;
     std::wstring why;
     if (!ParseShapeStateSpec(text, spec, why)) {
-        error = AtLine(line, why);
+        error = AtCode(L"WM5005", line, why);
         return false;
     }
     if (spec.identity) {
@@ -3322,7 +3322,7 @@ bool ResolveShapeState(const Chart& chart, const Clock& clock, int objectIndex,
     } else if (spec.byIndex) {
         const ChartShape* other = chart.FindShape(spec.index);
         if (other == nullptr) {
-            error = AtLine(line, L"形状 " + std::to_wstring(spec.index) +
+            error = AtCode(L"WM5004", line, L"形状 " + std::to_wstring(spec.index) +
                                  L" 还没有用 createShape 声明（它要写在 animateParameter 前面）");
             return false;
         }
@@ -3354,7 +3354,7 @@ bool ResolveShapeState(const Chart& chart, const Clock& clock, int objectIndex,
         built.index = base.index;
         bool hasIndex = false;
         if (!ParseShapeArgs(args, true, built, hasIndex, why)) {
-            error = AtLine(line, L"形状状态 “" + text + L"” 不对：" + why);
+            error = AtCode(L"WM5005", line, L"形状状态 “" + text + L"” 不对：" + why);
             return false;
         }
         out = built;
@@ -3362,7 +3362,7 @@ bool ResolveShapeState(const Chart& chart, const Clock& clock, int objectIndex,
     if (out.path.empty()) {
         std::vector<platform::PathOp> probe;
         if (!ShapeOutlineAt(out, {}, probe, why)) {
-            error = AtLine(line, L"形状状态 “" + text + L"” 生成不出轮廓：" + why);
+            error = AtCode(L"WM5005", line, L"形状状态 “" + text + L"” 生成不出轮廓：" + why);
             return false;
         }
         out.path = probe;
@@ -3497,12 +3497,12 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
     if (ParseNumber(value, number)) {
         if (number < 0.0 || number > 65535.0 ||
             number != static_cast<double>(static_cast<int>(number))) {
-            error = AtLine(line, L"形状编号要是 0 到 65535 的整数");
+            error = AtCode(L"WM3004", line, L"形状编号要是 0 到 65535 的整数");
             return false;
         }
         const ChartShape* shape = chart.FindShape(static_cast<int>(number));
         if (shape == nullptr) {
-            error = AtLine(line, L"shape " + std::to_wstring(static_cast<int>(number)) +
+            error = AtCode(L"WM5004", line, L"shape " + std::to_wstring(static_cast<int>(number)) +
                                  L" 还没有用 createShape 声明");
             return false;
         }
@@ -3523,7 +3523,7 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
         }
     }
     if (def == nullptr) {
-        error = AtLine(line, L"shape 要么写形状编号，要么写模块里的形状对象（模块::名字）；"
+        error = AtCode(L"WM5004", line, L"shape 要么写形状编号，要么写模块里的形状对象（模块::名字）；"
                              L"找不到 “" + value + L"”");
         return false;
     }
@@ -3532,7 +3532,7 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
     if (known != chart.moduleShapes.end()) {
         const ChartShape* shape = chart.FindShape(known->second);
         if (shape == nullptr) {
-            error = AtLine(line, L"模块对象 “" + def->fullName + L"” 的形状槽位丢了");
+            error = AtCode(L"WM9004", line, L"模块对象 “" + def->fullName + L"” 的形状槽位丢了");
             return false;
         }
         kind = shape->kind;
@@ -3544,7 +3544,7 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
 
     const std::wstring gen = Lower(def->generator);
     if (gen != L"createshape" && gen != L"create_shape" && gen != L"shape") {
-        error = AtLine(line, L"“" + def->fullName + L"” 是 " + def->generator +
+        error = AtCode(L"WM9004", line, L"“" + def->fullName + L"” 是 " + def->generator +
                              L" 生成的对象，不能当形状用");
         return false;
     }
@@ -3563,7 +3563,7 @@ bool ResolveShapeRef(Chart& chart, const std::wstring& text, bool chartPercent, 
                                                 : (def->args + L", index: " + std::to_wstring(next));
     std::wstring why;
     if (!ParseShapeArgs(SplitArgs(args), chartPercent, shape, hasIndex, why)) {
-        error = AtLine(line, L"模块对象 “" + def->fullName + L"” 有问题：" + why);
+        error = AtCode(L"WM9004", line, L"模块对象 “" + def->fullName + L"” 有问题：" + why);
         return false;
     }
     shape.index = next;
@@ -3668,7 +3668,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         // means the text was handed to the parser unprocessed (or the directive is
         // unknown). Either way it is a mistake, not a comment.
         if (!t.empty() && t.front() == L'#') {
-            error = AtLine(line.number, L"未知的 # 指令；# 只用于前面的声明（#module / #include / "
+            error = AtCode(L"WM9003", line.number, L"未知的 # 指令；# 只用于前面的声明（#module / #include / "
                                         L"#define / #plugin / #using），注释请用 // 或 /* */");
             return false;
         }
@@ -3732,7 +3732,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (t.front() == L'<') {
             size_t gt = t.find(L'>');
             if (gt == std::wstring::npos) {
-                error = AtLine(line.number, L"“<”没有对应的“>”");
+                error = AtCode(L"WM1008", line.number, L"“<”没有对应的“>”");
                 return false;
             }
             ClockMark mark;
@@ -3750,7 +3750,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 items.push_back(MakeItem(ItemKind::OpenGroup, line.number, mark, GroupTag{}, L""));
             } else if (IsCloseBrace(rest)) {
-                error = AtLine(line.number, L"<clock=N> 后面不要直接写“}”");
+                error = AtCode(L"WM1010", line.number, L"<clock=N> 后面不要直接写“}”");
                 return false;
             } else {
                 items.push_back(MakeItem(ItemKind::Marker, line.number, mark, GroupTag{}, L""));
@@ -3786,7 +3786,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 continue;
             }
             if (ParenDepth(items[i].text) != 0) {
-                error = AtLine(items[i].line, L"插件语句 “" + verb +
+                error = AtCode(L"WM1013", items[i].line, L"插件语句 “" + verb +
                                                   L"” 的括号要在一行里写完");
                 return false;
             }
@@ -3804,7 +3804,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::wstring grownText;
             std::wstring why;
             if (!plugins::ExpandStatement(lower, params, grownText, why)) {
-                error = AtLine(items[i].line, why);
+                error = AtCode(L"WM1013", items[i].line, why);
                 return false;
             }
 
@@ -3832,11 +3832,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 grown.push_back(std::move(made));
             }
             if (grown.empty()) {
-                error = AtLine(items[i].line, L"插件语句 “" + verb + L"” 只展开了空行");
+                error = AtCode(L"WM1013", items[i].line, L"插件语句 “" + verb + L"” 只展开了空行");
                 return false;
             }
             if (++expanded > 4096) {
-                error = AtLine(items[i].line,
+                error = AtCode(L"WM1013", items[i].line,
                                L"插件语句 “" + verb + L"” 展开了太多次，可能是插件自己套自己");
                 return false;
             }
@@ -3923,25 +3923,25 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::vector<std::wstring> channels =
                 SplitArgs(paramValue.substr(1, paramValue.size() - 2));
             if (channels.empty()) {
-                error = AtLine(items[i].line, L"animateParameter 的 parameter 多元组是空的");
+                error = AtCode(L"WM7010", items[i].line, L"animateParameter 的 parameter 多元组是空的");
                 return false;
             }
             if (valueAt == pieces.size()) {
-                error = AtLine(items[i].line,
+                error = AtCode(L"WM7010", items[i].line,
                                L"animateParameter 的 parameter 写了多元组，就要用 value: "
                                L"((初值…), (末值…)) 给同样多的值");
                 return false;
             }
             if (valueValue.size() < 4 || valueValue.front() != L'(' ||
                 valueValue.back() != L')') {
-                error = AtLine(items[i].line,
+                error = AtCode(L"WM7010", items[i].line,
                                L"animateParameter 的多参数 value 要写成 ((初值…), (末值…))");
                 return false;
             }
             const std::vector<std::wstring> ends =
                 SplitArgs(valueValue.substr(1, valueValue.size() - 2));
             if (ends.size() != 2) {
-                error = AtLine(items[i].line,
+                error = AtCode(L"WM7010", items[i].line,
                                L"animateParameter 的多参数 value 要写成 ((初值…), (末值…))，"
                                L"现在有 " + std::to_wstring(ends.size()) + L" 组");
                 return false;
@@ -3951,7 +3951,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             for (std::size_t e = 0; e < 2; ++e) {
                 const std::wstring& side = ends[e];
                 if (side.size() < 2 || side.front() != L'(' || side.back() != L')') {
-                    error = AtLine(items[i].line,
+                    error = AtCode(L"WM7010", items[i].line,
                                    L"animateParameter 的多参数 value 要写成 ((初值…), (末值…))");
                     return false;
                 }
@@ -3962,7 +3962,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (startValues.size() != channels.size() ||
                 endValues.size() != channels.size()) {
-                error = AtLine(items[i].line,
+                error = AtCode(L"WM7010", items[i].line,
                                L"animateParameter 的多元组有 " + std::to_wstring(channels.size()) +
                                    L" 个参数，值却有 " + std::to_wstring(startValues.size()) +
                                    L" 个初值和 " + std::to_wstring(endValues.size()) + L" 个末值");
@@ -3979,7 +3979,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     // A whole-outline blend reads two outlines, not two numbers, so
                     // it cannot share a value tuple with numeric channels. Naming
                     // it here beats silently treating it as a number.
-                    error = AtLine(items[i].line,
+                    error = AtCode(L"WM7008", items[i].line,
                                    L"animateParameter 的多元组里不能放 object.shape：它要两端形状，"
                                    L"不是两个数字，请单独写一条");
                     return false;
@@ -4067,11 +4067,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         if (item.kind == ItemKind::OpenGroup) {
             if (pairIndex >= 0 && pairBlocks >= 2) {
-                error = AtLine(item.line, L"transform 后面只能跟两个“{}”块");
+                error = AtCode(L"WM6005", item.line, L"transform 后面只能跟两个“{}”块");
                 return false;
             }
             if (pairIndex >= 0 && !blocks.empty() && blocks.back().transform >= 0) {
-                error = AtLine(item.line, L"transform 的“{}”里只能放一条语句，不能再开块");
+                error = AtCode(L"WM6005", item.line, L"transform 的“{}”里只能放一条语句，不能再开块");
                 return false;
             }
             // The mark may sit on the "{" line itself or on the line before it;
@@ -4130,22 +4130,22 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         if (item.kind == ItemKind::TransformMid) {
             if (blocks.empty()) {
-                error = AtLine(item.line, L"“}~>{”前面没有打开的 transform 块");
+                error = AtCode(L"WM6005", item.line, L"“}~>{”前面没有打开的 transform 块");
                 return false;
             }
             OpenBlock closed = blocks.back();
             if (!closed.hasTransform || closed.transform >= 0) {
-                error = AtLine(item.line,
+                error = AtCode(L"WM6005", item.line,
                                L"“}~>{”只能接在以 <… transform=(A,B) …>{ 开头的块后面");
                 return false;
             }
             if (calls.size() - closed.firstCall != 1) {
-                error = AtLine(item.line, L"transform 的每个“{}”块里要有且只有一条语句");
+                error = AtCode(L"WM6005", item.line, L"transform 的每个“{}”块里要有且只有一条语句");
                 return false;
             }
             Call& first = calls[closed.firstCall];
             if (first.group != 0) {
-                error = AtLine(first.line,
+                error = AtCode(L"WM6005", first.line,
                                L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
                 return false;
             }
@@ -4192,11 +4192,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (blocks.back().transform >= 0) {
                 const size_t n = calls.size() - blocks.back().firstCall;
                 if (n != 1) {
-                    error = AtLine(item.line, L"transform 的每个“{}”块里要有且只有一条语句");
+                    error = AtCode(L"WM6005", item.line, L"transform 的每个“{}”块里要有且只有一条语句");
                     return false;
                 }
                 if (calls[blocks.back().firstCall].group != 0) {
-                    error = AtLine(calls[blocks.back().firstCall].line,
+                    error = AtCode(L"WM6005", calls[blocks.back().firstCall].line,
                                    L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
                     return false;
                 }
@@ -4262,12 +4262,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         std::size_t open = statement.find(L'(');
         if (open == std::wstring::npos) {
             if (clockNumber != 0 || !callWindows.empty()) {
-                error = AtLine(firstLine, L"指令（Key:Value）只能写在顶层，不能挂在 <clock=N> 上");
+                error = AtCode(L"WM1011", firstLine, L"指令（Key:Value）只能写在顶层，不能挂在 <clock=N> 上");
                 return false;
             }
             size_t colon = statement.find(L':');
             if (colon == std::wstring::npos) {
-                error = AtLine(firstLine,
+                error = AtCode(L"WM1006", firstLine,
                                L"无法识别，指令要写成 Key:Value，动作要写成 movePosition(...)");
                 return false;
             }
@@ -4293,7 +4293,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (key == L"duration" || key == L"length") {
                 dest = &hDuration;
             } else {
-                error = AtLine(firstLine, L"不认识的指令 “" + key + L"”");
+                error = AtCode(L"WM9003", firstLine, L"不认识的指令 “" + key + L"”");
                 return false;
             }
             dest->seen = true;
@@ -4305,7 +4305,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         std::wstring rawName = statement.substr(0, open);
         Trim(rawName);
         if (rawName.empty()) {
-            error = AtLine(firstLine, L"“(...)” 前面缺少函数名");
+            error = AtCode(L"WM1006", firstLine, L"“(...)” 前面缺少函数名");
             return false;
         }
         // The argument list ends at the parenthesis that closes the call; text
@@ -4351,7 +4351,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         // "{}" blocks that follow; it is not a call of its own.
         if (Lower(rawName) == L"transform" || Lower(rawName) == L"transition") {
             if (pairIndex >= 0) {
-                error = AtLine(firstLine, L"上一个 transform 还没有写完它的两个“{}”块");
+                error = AtCode(L"WM6005", firstLine, L"上一个 transform 还没有写完它的两个“{}”块");
                 return false;
             }
 
@@ -4365,7 +4365,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
                     if (!ParseNumber(arg, n) || positional > 1) {
-                        error = AtLine(firstLine,
+                        error = AtCode(L"WM6005", firstLine,
                                        L"transform 的参数要写成 overlay: 0..1, offset: 0..1, group: N");
                         return false;
                     }
@@ -4379,17 +4379,17 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 if (name == L"overlay" || name == L"blend") {
                     if (!ParseNumber(value, tr.overlay)) {
-                        error = AtLine(firstLine, L"overlay 要是 0 到 1 之间的数字");
+                        error = AtCode(L"WM3005", firstLine, L"overlay 要是 0 到 1 之间的数字");
                         return false;
                     }
                 } else if (name == L"offset" || name == L"at" || name == L"pos") {
                     if (!ParseNumber(value, tr.offset)) {
-                        error = AtLine(firstLine, L"offset 要是 0 到 1 之间的数字");
+                        error = AtCode(L"WM3005", firstLine, L"offset 要是 0 到 1 之间的数字");
                         return false;
                     }
                 } else if (name == L"group" || name == L"g") {
                     if (!ParseInteger(value, tr.group) || tr.group < 1 || tr.group > 64) {
-                        error = AtLine(firstLine, L"transform 的 group 要是 1 到 64 的整数");
+                        error = AtCode(L"WM6001", firstLine, L"transform 的 group 要是 1 到 64 的整数");
                         return false;
                     }
                 } else {
@@ -4398,11 +4398,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
             if (tr.overlay < 0.0 || tr.overlay > 1.0) {
-                error = AtLine(firstLine, L"overlay 要是 0 到 1 之间的数字");
+                error = AtCode(L"WM3005", firstLine, L"overlay 要是 0 到 1 之间的数字");
                 return false;
             }
             if (tr.offset < 0.0 || tr.offset > 1.0) {
-                error = AtLine(firstLine, L"offset 要是 0 到 1 之间的数字");
+                error = AtCode(L"WM3005", firstLine, L"offset 要是 0 到 1 之间的数字");
                 return false;
             }
             if (callWindows.empty()) {
@@ -4423,7 +4423,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             nc.transformSlot = blocks.back().transformSlot;
 
             if (nc.group != 0) {
-                error = AtLine(firstLine,
+                error = AtCode(L"WM6005", firstLine,
                                L"transform 块里的语句不要再写组标记，组号写在尖括号的 group= 里");
                 return false;
             }
@@ -4441,7 +4441,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             std::vector<std::pair<std::wstring, std::wstring>> params;
             params.emplace_back(std::wstring(), args);
             if (!plugins::ExpandTrack(ncVerb, params, kDefaultStepMs, tracks, why)) {
-                error = AtLine(firstLine, why);
+                error = AtCode(L"WM1013", firstLine, why);
                 return false;
             }
             for (std::vector<double>& one : tracks) {
@@ -4458,11 +4458,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     }
 
     if (!blocks.empty()) {
-        error = L"<clock=N>{ 的块没有闭合的“}”";
+        error = AtCode(L"WM1008", blocks.back().line,
+                       L"<clock=N>{ 的块没有闭合的“}”");
         return false;
     }
     if (pairIndex >= 0) {
-        error = AtLine(pairs[static_cast<size_t>(pairIndex)].line,
+        error = AtCode(L"WM6005", pairs[static_cast<size_t>(pairIndex)].line,
                        L"transform 后面要跟两个“{}”块，每个块里一条轨迹");
         return false;
     }
@@ -4494,7 +4495,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     (existing->startRaw != call.tag.start || existing->endRaw != call.tag.end ||
                      existing->startUnit != call.tag.startUnit ||
                      existing->endUnit != call.tag.endUnit)) {
-                    error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
+                    error = AtCode(L"WM6003", call.line, L"操作组 " + std::to_wstring(call.group) +
                                                L" 的时间区间和前面写的不一样（前一次在第 " +
                                                std::to_wstring(existing->line) + L" 行）");
                     return false;
@@ -4535,33 +4536,33 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     }
     if (hUnits.seen) {
         if (!ParseUnits(hUnits.value, chart.units)) {
-            error = AtLine(hUnits.line, L"Units 只能是 ms / beat");
+            error = AtCode(L"WM2004", hUnits.line, L"Units 只能是 ms / beat");
             return false;
         }
     }
     if (hCoords.seen) {
         if (!ParseCoordUnits(hCoords.value, chart.coords)) {
-            error = AtLine(hCoords.line, L"CoordUnits 只能是 px / percent");
+            error = AtCode(L"WM2004", hCoords.line, L"CoordUnits 只能是 px / percent");
             return false;
         }
     }
     if (hBpm.seen) {
         double v = 0.0;
         if (!ParseNumber(hBpm.value, v) || v <= 0.0 || v > 1000.0) {
-            error = AtLine(hBpm.line, L"BPM 需要 0 到 1000 之间的正数");
+            error = AtCode(L"WM2005", hBpm.line, L"BPM 需要 0 到 1000 之间的正数");
             return false;
         }
         chart.bpm = v;
     }
     if (hLoop.seen) {
         if (!ParseBool(hLoop.value, chart.loop)) {
-            error = AtLine(hLoop.line, L"Loop 只能是 0 或 1");
+            error = AtCode(L"WM2004", hLoop.line, L"Loop 只能是 0 或 1");
             return false;
         }
     }
 
     if (chart.units == ChartUnits::Beats && chart.bpm <= 0.0) {
-        error = L"Units 是 beat 时必须同时给出 BPM:xxx";
+        error = AtFile(L"WM2006", L"Units 是 beat 时必须同时给出 BPM:xxx");
         return false;
     }
 
@@ -4591,7 +4592,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     if (hOffset.seen) {
         double v = 0.0;
         if (!MillisecondsValue(hOffset.value, v) || v < 0.0 || v > 600000.0) {
-            error = AtLine(hOffset.line, L"AudioOffset 需要 0 到 600000 之间的毫秒数");
+            error = AtCode(L"WM2005", hOffset.line, L"AudioOffset 需要 0 到 600000 之间的毫秒数");
             return false;
         }
         chart.audioOffsetMs = v;
@@ -4602,7 +4603,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     if (hDuration.seen) {
         double v = 0.0;
         if (!TimeValue(hDuration.value, v) || v < 0.0) {
-            error = AtLine(hDuration.line, L"Duration 需要非负数字，可带 ms / s / m / bt 单位");
+            error = AtCode(L"WM2005", hDuration.line, L"Duration 需要非负数字，可带 ms / s / m / bt 单位");
             return false;
         }
         declaredDuration = v * timeScale;
@@ -4625,14 +4626,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         b.unit = g.endUnit;
         if (!LiteralToChartTime(a, timeScale, chart.bpm, start, why) ||
             !LiteralToChartTime(b, timeScale, chart.bpm, end, why)) {
-            error = AtLine(g.line, std::wstring(L"操作组的时间区间无效：") +
+            error = AtCode(L"WM3002", g.line, std::wstring(L"操作组的时间区间无效：") +
                                           (why ? why : L"时间单位不对"));
             return false;
         }
         g.startMs = start * timeScale;
         g.endMs = end * timeScale;
         if (g.endMs <= g.startMs) {
-            error = AtLine(g.line, L"组的结束时间必须大于开始时间");
+            error = AtCode(L"WM2002", g.line, L"组的结束时间必须大于开始时间");
             return false;
         }
     }
@@ -4714,7 +4715,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty()) {
-            error = AtLine(call.line, L"createWindow 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
+            error = AtCode(L"WM1011", call.line, L"createWindow 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
             return false;
         }
         if (call.group != 0) {
@@ -4745,7 +4746,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
                 if (!ParseInteger(value, win.index) || win.index < 0 || win.index > 255) {
-                    error = AtLine(call.line,
+                    error = AtCode(L"WM3004", call.line,
                                    L"createWindow 的 index 要是 0 到 255 的整数（0 是默认窗口）");
                     return false;
                 }
@@ -4753,7 +4754,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (name == L"x" || name == L"left") {
                 double v = 0.0;
                 if (!CoordValue(value, true, v)) {
-                    error = AtLine(call.line, L"createWindow 的 x 不是数字，或单位不对（可用 px / pt）");
+                    error = AtCode(L"WM3002", call.line, L"createWindow 的 x 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.x = static_cast<int>(std::llround(toX(v)));
@@ -4761,7 +4762,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (name == L"y" || name == L"top") {
                 double v = 0.0;
                 if (!CoordValue(value, false, v)) {
-                    error = AtLine(call.line, L"createWindow 的 y 不是数字，或单位不对（可用 px / pt）");
+                    error = AtCode(L"WM3002", call.line, L"createWindow 的 y 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.y = static_cast<int>(std::llround(toY(v)));
@@ -4769,7 +4770,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (name == L"width" || name == L"w") {
                 double v = 0.0;
                 if (!CoordValue(value, true, v)) {
-                    error = AtLine(call.line, L"createWindow 的 width 不是数字，或单位不对（可用 px / pt）");
+                    error = AtCode(L"WM3002", call.line, L"createWindow 的 width 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.width = toW(v);
@@ -4777,30 +4778,30 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (name == L"height" || name == L"h") {
                 double v = 0.0;
                 if (!CoordValue(value, false, v)) {
-                    error = AtLine(call.line, L"createWindow 的 height 不是数字，或单位不对（可用 px / pt）");
+                    error = AtCode(L"WM3002", call.line, L"createWindow 的 height 不是数字，或单位不对（可用 px / pt）");
                     return false;
                 }
                 win.height = toH(v);
                 hasHeight = true;
             } else if (name == L"layer" || name == L"z" || name == L"depth") {
                 if (!ParseNumber(value, win.layer)) {
-                    error = AtLine(call.line, L"createWindow 的 layer 不是数字");
+                    error = AtCode(L"WM3001", call.line, L"createWindow 的 layer 不是数字");
                     return false;
                 }
                 if (std::fabs(win.layer) > 100000.0) {
-                    error = AtLine(call.line, L"createWindow 的 layer 超出允许范围（-100000 ~ 100000）");
+                    error = AtCode(L"WM3003", call.line, L"createWindow 的 layer 超出允许范围（-100000 ~ 100000）");
                     return false;
                 }
                 hasLayer = true;
             } else if (name == L"anchor" || name == L"origin" || name == L"pivot") {
                 if (!ParseAnchor(value, win.anchorX, win.anchorY)) {
-                    error = AtLine(call.line,
+                    error = AtCode(L"WM1007", call.line,
                                    L"createWindow 的 anchor 要写成 center / top-left / top / "
                                    L"bottom / left / right，或 (x, y)（0~1 的比例）");
                     return false;
                 }
             } else if (name == L"target" || name == L"title" || name == L"handle" || name == L"hwnd") {
-                error = AtLine(call.line,
+                error = AtCode(L"WM1005", call.line,
                                L"createWindow 目前只接受 index / x / y / width / height / layer / anchor");
                 return false;
             } else {
@@ -4810,33 +4811,33 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
 
         if (!hasIndex) {
-            error = AtLine(call.line, L"createWindow 必须指定 index（1 到 255）");
+            error = AtCode(L"WM4003", call.line, L"createWindow 必须指定 index（1 到 255）");
             return false;
         }
         if (!hasX || !hasY) {
-            error = AtLine(call.line, L"createWindow 必须指定初始位置 x 和 y");
+            error = AtCode(L"WM4003", call.line, L"createWindow 必须指定初始位置 x 和 y");
             return false;
         }
         if (!hasWidth || !hasHeight) {
-            error = AtLine(call.line, L"createWindow 必须指定初始尺寸 width 和 height");
+            error = AtCode(L"WM4003", call.line, L"createWindow 必须指定初始尺寸 width 和 height");
             return false;
         }
         if (!hasLayer) {
-            error = AtLine(call.line, L"createWindow 必须指定 layer（图层，相当于 z 轴，越大越靠上）");
+            error = AtCode(L"WM4003", call.line, L"createWindow 必须指定 layer（图层，相当于 z 轴，越大越靠上）");
             return false;
         }
         if (win.width <= 0.0 || win.height <= 0.0 ||
             win.width > 20000.0 || win.height > 20000.0) {
-            error = AtLine(call.line, L"createWindow 的宽高需要大于 0 且不超过 20000");
+            error = AtCode(L"WM3003", call.line, L"createWindow 的宽高需要大于 0 且不超过 20000");
             return false;
         }
         if (std::fabs(static_cast<double>(win.x)) > 100000.0 ||
             std::fabs(static_cast<double>(win.y)) > 100000.0) {
-            error = AtLine(call.line, L"createWindow 的坐标超出允许范围");
+            error = AtCode(L"WM3003", call.line, L"createWindow 的坐标超出允许范围");
             return false;
         }
         if (const ChartWindow* existing = chart.WindowAt(win.index)) {
-            error = AtLine(call.line, L"createWindow 的 index " + std::to_wstring(win.index) +
+            error = AtCode(L"WM4002", call.line, L"createWindow 的 index " + std::to_wstring(win.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
             return false;
@@ -4857,7 +4858,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (call.reference >= 0 || call.hasTransform) {
-            error = AtLine(call.line, L"createColor 是声明，不接受 <reference> / <transform>");
+            error = AtCode(L"WM6009", call.line, L"createColor 是声明，不接受 <reference> / <transform>");
             return false;
         }
         ChartColor color;
@@ -4872,11 +4873,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (!hasIndex) {
-            error = AtLine(call.line, L"createColor 必须指定 index");
+            error = AtCode(L"WM9002", call.line, L"createColor 必须指定 index");
             return false;
         }
         if (const ChartColor* existing = chart.FindColor(color.index)) {
-            error = AtLine(call.line, L"createColor 的 index " + std::to_wstring(color.index) +
+            error = AtCode(L"WM9002", call.line, L"createColor 的 index " + std::to_wstring(color.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
             return false;
@@ -4896,7 +4897,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (call.reference >= 0 || call.hasTransform) {
-            error = AtLine(call.line, L"createShape 是声明，不接受 <reference> / <transform>");
+            error = AtCode(L"WM6009", call.line, L"createShape 是声明，不接受 <reference> / <transform>");
             return false;
         }
         ChartShape shape;
@@ -4911,11 +4912,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             return false;
         }
         if (!hasIndex) {
-            error = AtLine(call.line, L"createShape 必须指定 index");
+            error = AtCode(L"WM5002", call.line, L"createShape 必须指定 index");
             return false;
         }
         if (const ChartShape* existing = chart.FindShape(shape.index)) {
-            error = AtLine(call.line, L"createShape 的 index " + std::to_wstring(shape.index) +
+            error = AtCode(L"WM5003", call.line, L"createShape 的 index " + std::to_wstring(shape.index) +
                                           L" 和第 " + std::to_wstring(existing->line) +
                                           L" 行重复了");
             return false;
@@ -4931,7 +4932,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         if (call.clockNumber != 0 || !call.windows.empty()) {
-            error = AtLine(call.line, L"createObject 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
+            error = AtCode(L"WM1011", call.line, L"createObject 只能写在顶层，不能挂在 <clock=N> / <window=(…)> 上");
             return false;
         }
         if (call.group != 0) {
@@ -4947,7 +4948,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
         for (const ChartObject& prev : chart.objects) {
             if (prev.index == obj.index) {
-                error = AtLine(call.line, L"createObject 的 index " +
+                error = AtCode(L"WM5003", call.line, L"createObject 的 index " +
                                               std::to_wstring(obj.index) +
                                               L" 和第 " + std::to_wstring(prev.line) +
                                               L" 行重复了（对象编号在全谱唯一）");
@@ -4963,21 +4964,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // references once the whole file has been read.
     for (ChartObject& obj : chart.objects) {
         if (obj.colorIndex >= 0 && chart.FindColor(obj.colorIndex) == nullptr) {
-            error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) + L" 的 color " +
+            error = AtCode(L"WM9002", obj.line, L"createObject " + std::to_wstring(obj.index) + L" 的 color " +
                                         std::to_wstring(obj.colorIndex) +
                                         L" 还没有用 createColor 声明");
             return false;
         }
         if (obj.borderKind == BorderKind::Line && obj.borderColorIndex >= 0 &&
             chart.FindColor(obj.borderColorIndex) == nullptr) {
-            error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
+            error = AtCode(L"WM9002", obj.line, L"createObject " + std::to_wstring(obj.index) +
                                         L" 的 border.color " +
                                         std::to_wstring(obj.borderColorIndex) +
                                         L" 还没有用 createColor 声明");
             return false;
         }
         if (obj.textColorIndex >= 0 && chart.FindColor(obj.textColorIndex) == nullptr) {
-            error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
+            error = AtCode(L"WM9002", obj.line, L"createObject " + std::to_wstring(obj.index) +
                                         L" 的 textColor " +
                                         std::to_wstring(obj.textColorIndex) +
                                         L" 还没有用 createColor 声明");
@@ -4987,19 +4988,19 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             obj.shapeRadius = 0.0;
             obj.shapeRadiusPercent = true;
             if (obj.hasShapeWidth || obj.hasShapeHeight) {
-                error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
+                error = AtCode(L"WM5005", obj.line, L"createObject " + std::to_wstring(obj.index) +
                                             L" 的 shapeWidth / shapeHeight 需要 shape");
                 return false;
             }
         } else {
             if (obj.hasShapeRadius && obj.shapeKind == ObjectShapeKind::Rectangle) {
-                error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
+                error = AtCode(L"WM5005", obj.line, L"createObject " + std::to_wstring(obj.index) +
                                             L" 的 radius 只对 rounded / round 形状有效");
                 return false;
             }
             if ((obj.hasShapeWidth || obj.hasShapeHeight) &&
                 obj.shapeKind == ObjectShapeKind::Round) {
-                error = AtLine(obj.line, L"createObject " + std::to_wstring(obj.index) +
+                error = AtCode(L"WM5005", obj.line, L"createObject " + std::to_wstring(obj.index) +
                                             L" 的 shapeWidth / shapeHeight 只对 rectangle / "
                                             L"rounded 有效；round 用 radius");
                 return false;
@@ -5015,11 +5016,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         if (call.clockNumber != 0) {
-            error = AtLine(call.line, L"bindWindow 只能写在顶层，不能挂在 <clock=N> 上");
+            error = AtCode(L"WM1011", call.line, L"bindWindow 只能写在顶层，不能挂在 <clock=N> 上");
             return false;
         }
         if (!call.windows.empty()) {
-            error = AtLine(call.line, L"bindWindow 不能用 <window=(…)> 指定窗口，它自己就带 index");
+            error = AtCode(L"WM1012", call.line, L"bindWindow 不能用 <window=(…)> 指定窗口，它自己就带 index");
             return false;
         }
         if (call.group != 0) {
@@ -5046,7 +5047,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (name == L"index" || name == L"number" || name == L"id" || name == L"n") {
                 if (!ParseInteger(value, bind.index) || bind.index < 0 || bind.index > 255) {
-                    error = AtLine(call.line, L"bindWindow 的 index 要是 0 到 255 的整数");
+                    error = AtCode(L"WM3004", call.line, L"bindWindow 的 index 要是 0 到 255 的整数");
                     return false;
                 }
                 hasIndex = true;
@@ -5068,7 +5069,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     continue;
                 }
                 if (title.empty()) {
-                    error = AtLine(call.line, L"bindWindow 的 target 不能是空标题");
+                    error = AtCode(L"WM4004", call.line, L"bindWindow 的 target 不能是空标题");
                     return false;
                 }
                 bind.title = title;
@@ -5077,7 +5078,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 matchText = Lower(value);
                 Trim(matchText);
             } else if (name == L"hwnd" || name == L"handle") {
-                error = AtLine(call.line, L"bindWindow 只按标题绑定，hwnd 请在操作面板里手动绑");
+                error = AtCode(L"WM4004", call.line, L"bindWindow 只按标题绑定，hwnd 请在操作面板里手动绑");
                 return false;
             } else {
                 error = AtCode(L"WM1005", call.line, L"bindWindow 不支持参数 “" + name + L"”（可用 index / target / match）");
@@ -5086,11 +5087,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
 
         if (!hasIndex) {
-            error = AtLine(call.line, L"bindWindow 必须指定 index");
+            error = AtCode(L"WM4004", call.line, L"bindWindow 必须指定 index");
             return false;
         }
         if (!hasTitle) {
-            error = AtLine(call.line, L"bindWindow 必须指定 target（窗口标题）");
+            error = AtCode(L"WM4004", call.line, L"bindWindow 必须指定 target（窗口标题）");
             return false;
         }
         if (!matchText.empty()) {
@@ -5099,12 +5100,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             } else if (matchText == L"fuzzy" || matchText == L"contains" || matchText == L"any") {
                 bind.exact = false;
             } else {
-                error = AtLine(call.line, L"bindWindow 的 match 只能是 fuzzy（包含）或 exact（完全相同）");
+                error = AtCode(L"WM4004", call.line, L"bindWindow 的 match 只能是 fuzzy（包含）或 exact（完全相同）");
                 return false;
             }
         }
         if (const WindowBinding* existing = chart.FindBinding(bind.index)) {
-            error = AtLine(call.line, L"bindWindow 的 index " + std::to_wstring(bind.index) +
+            error = AtCode(L"WM4004", call.line, L"bindWindow 的 index " + std::to_wstring(bind.index) +
                                           L" 和第 " + std::to_wstring(existing->line) + L" 行重复了");
             return false;
         }
@@ -5118,7 +5119,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         if (call.clockNumber != 0) {
-            error = AtLine(call.line, L"createClock 只能写在顶层，不能挂在 <clock=N> 上");
+            error = AtCode(L"WM1011", call.line, L"createClock 只能写在顶层，不能挂在 <clock=N> 上");
             return false;
         }
 
@@ -5142,34 +5143,34 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
                 if (!ParseInteger(value, number)) {
-                    error = AtLine(call.line, L"createClock 的 number 要是整数");
+                    error = AtCode(L"WM3004", call.line, L"createClock 的 number 要是整数");
                     return false;
                 }
                 hasNumber = true;
             } else if (name == L"start" || name == L"begin" || name == L"from") {
                 if (!TimeValue(value, start) || start < 0.0) {
-                    error = AtLine(call.line, L"createClock 的 start 要是不小于 0 的时间（可用 ms / s / m / bt）");
+                    error = AtCode(L"WM3005", call.line, L"createClock 的 start 要是不小于 0 的时间（可用 ms / s / m / bt）");
                     return false;
                 }
             } else if (name == L"duration" || name == L"life" || name == L"length") {
                 if (!TimeValue(value, life) || life <= 0.0) {
-                    error = AtLine(call.line, L"createClock 的 duration 要是大于 0 的时间（可用 ms / s / m / bt）");
+                    error = AtCode(L"WM2001", call.line, L"createClock 的 duration 要是大于 0 的时间（可用 ms / s / m / bt）");
                     return false;
                 }
             } else if (name == L"bpm" || name == L"speed") {
                 if (!ParseNumber(value, bpm) || bpm <= 0.0 || bpm > 1000.0) {
-                    error = AtLine(call.line, L"createClock 的 bpm 要在 0 到 1000 之间");
+                    error = AtCode(L"WM3005", call.line, L"createClock 的 bpm 要在 0 到 1000 之间");
                     return false;
                 }
                 hasBpm = true;
             } else if (name == L"priority" || name == L"prio" || name == L"p") {
                 if (!ParseNumber(value, priority) || priority < -100000.0 ||
                     priority > 100000.0) {
-                    error = AtLine(call.line, L"createClock 的 priority 要是 -100000 到 100000 之间的数字");
+                    error = AtCode(L"WM3005", call.line, L"createClock 的 priority 要是 -100000 到 100000 之间的数字");
                     return false;
                 }
             } else {
-                error = AtLine(call.line,
+                error = AtCode(L"WM1005", call.line,
                                L"createClock 不认识参数 “" + name +
                                    L"”（可用 number / start / duration / bpm / priority）");
                 return false;
@@ -5177,20 +5178,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         }
 
         if (!hasNumber) {
-            error = AtLine(call.line, L"createClock 必须给出 number: N");
+            error = AtCode(L"WM8003", call.line, L"createClock 必须给出 number: N");
             return false;
         }
         if (number == 0) {
-            error = AtLine(call.line, L"0 号是主计时器，不能再被 createClock 定义");
+            error = AtCode(L"WM8004", call.line, L"0 号是主计时器，不能再被 createClock 定义");
             return false;
         }
         if (number < 1 || number > 64) {
-            error = AtLine(call.line, L"createClock 的 number 要在 1 到 64 之间");
+            error = AtCode(L"WM3004", call.line, L"createClock 的 number 要在 1 到 64 之间");
             return false;
         }
         for (const Clock& c : chart.clocks) {
             if (c.number == number) {
-                error = AtLine(call.line, L"clock=" + std::to_wstring(number) + L" 已经用 createClock 定义过了");
+                error = AtCode(L"WM8002", call.line, L"clock=" + std::to_wstring(number) + L" 已经用 createClock 定义过了");
                 return false;
             }
         }
@@ -5225,18 +5226,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             (fn == L"createclock" || fn == L"create_clock" || fn == L"tangent" ||
              fn == L"adjustclock" || fn == L"adjust" || fn == L"createwindow" ||
              fn == L"create_window" || fn == L"bindwindow" || fn == L"bind_window")) {
-            error = AtLine(call.line, L"<reference=N> 只能给排动作的语句用（movePosition / "
+            error = AtCode(L"WM4005", call.line, L"<reference=N> 只能给排动作的语句用（movePosition / "
                                       L"controlSize / controlState / animateParameter）");
             return false;
         }
         if (call.hasTransform && call.reference >= 0) {
-            error = AtLine(call.line, L"<transform:(…)> 和 <reference=N> 只能二选一");
+            error = AtCode(L"WM6009", call.line, L"<transform:(…)> 和 <reference=N> 只能二选一");
             return false;
         }
         if (!call.windows.empty() &&
             (fn == L"createclock" || fn == L"create_clock" || fn == L"tangent" ||
              fn == L"adjustclock" || fn == L"adjust")) {
-            error = AtLine(call.line, L"<window=(…)> 只能给排动作的语句用（movePosition / "
+            error = AtCode(L"WM4005", call.line, L"<window=(…)> 只能给排动作的语句用（movePosition / "
                                       L"controlSize / controlState），声明类语句不能用");
             return false;
         }
@@ -5252,11 +5253,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         // so it is collected here and applied once every group is known.
         if (fn == L"tangent") {
             if (call.clockNumber != 0) {
-                error = AtLine(call.line, L"tangent 只能写在顶层，它调的是整组动作");
+                error = AtCode(L"WM6007", call.line, L"tangent 只能写在顶层，它调的是整组动作");
                 return false;
             }
             if (call.group != 0) {
-                error = AtLine(call.line, L"tangent 自己不能再带 =[group:N]");
+                error = AtCode(L"WM6007", call.line, L"tangent 自己不能再带 =[group:N]");
                 return false;
             }
 
@@ -5277,14 +5278,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 if (name == L"group" || name == L"g" || name == L"number" || name == L"num") {
                     if (!ParseInteger(value, number) || number < 1 || number > 64) {
-                        error = AtLine(call.line, L"tangent 的 group 要是 1 到 64 的整数");
+                        error = AtCode(L"WM6007", call.line, L"tangent 的 group 要是 1 到 64 的整数");
                         return false;
                     }
                     hasNumber = true;
                 } else if (name == L"mod" || name == L"mode" || name == L"ease") {
                     std::wstring why;
                     if (!ResolveCurve(value, curve, why)) {
-                        error = AtLine(call.line, why);
+                        error = AtCode(L"WM6007", call.line, why);
                         return false;
                     }
                     hasMod = true;
@@ -5304,25 +5305,25 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
         Clock* clock = nullptr;
         if (!FindClock(chart, call.clockNumber, &clock)) {
-            error = AtLine(call.line, L"<clock=" + std::to_wstring(call.clockNumber) +
+            error = AtCode(L"WM8001", call.line, L"<clock=" + std::to_wstring(call.clockNumber) +
                                           L"> 指向的计时器还没用 createClock 定义");
             return false;
         }
         if (call.reference >= 0 && call.reference != kScreenRef) {
             if (call.reference != 0 && chart.WindowAt(call.reference) == nullptr) {
-                error = AtLine(call.line, L"<reference=" + std::to_wstring(call.reference) +
+                error = AtCode(L"WM6009", call.line, L"<reference=" + std::to_wstring(call.reference) +
                                               L"> 的窗口还没有用 createWindow 声明");
                 return false;
             }
             for (const int w : call.windows) {
                 if (w == call.reference) {
-                    error = AtLine(call.line, L"<reference=N> 不能是这个语句自己动的窗口 " +
+                    error = AtCode(L"WM6009", call.line, L"<reference=N> 不能是这个语句自己动的窗口 " +
                                                   std::to_wstring(w));
                     return false;
                 }
             }
             if (call.windows.empty() && call.reference == 0) {
-                error = AtLine(call.line, L"<reference=0> 不能指向默认的 0 号窗口（自己参考自己）");
+                error = AtCode(L"WM6009", call.line, L"<reference=0> 不能指向默认的 0 号窗口（自己参考自己）");
                 return false;
             }
         }
@@ -5332,21 +5333,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (call.hasTransform) {
             if (fn == L"controlsize" || fn == L"size" || fn == L"controlstate" ||
                 fn == L"state" || fn == L"adjustclock" || fn == L"adjust") {
-                error = AtLine(call.line, L"<transform:(…)> 只给位置轨迹用（movePosition / "
+                error = AtCode(L"WM3005", call.line, L"<transform:(…)> 只给位置轨迹用（movePosition / "
                                            L"animateParameter 改对象宽高时要大于 0（不超过 20000）");
                 return false;
             }
             for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
                 if (cs.kind == CoordKind::Window) {
                     if (cs.index != 0 && chart.WindowAt(cs.index) == nullptr) {
-                        error = AtLine(call.line, L"<transform> 里的 " +
+                        error = AtCode(L"WM6008", call.line, L"<transform> 里的 " +
                                                       std::to_wstring(cs.index) +
                                                       L" 号窗口还没有用 createWindow 声明");
                         return false;
                     }
                     for (const int target : call.windows) {
                         if (target == cs.index) {
-                            error = AtLine(call.line,
+                            error = AtCode(L"WM6008", call.line,
                                            L"<transform> 不能拿这个语句自己动的窗口 " +
                                                std::to_wstring(target) + L" 当坐标原点");
                             return false;
@@ -5354,7 +5355,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                 } else if (cs.kind == CoordKind::Object) {
                     if (chart.FindObject(cs.index) == nullptr) {
-                        error = AtLine(call.line, L"<transform> 里的对象 " +
+                        error = AtCode(L"WM6008", call.line, L"<transform> 里的对象 " +
                                                       std::to_wstring(cs.index) +
                                                   L" 还没有用 createObject 声明");
                         return false;
@@ -5368,7 +5369,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 continue;   // 0 is the default window, no declaration needed
             }
             if (chart.WindowAt(index) == nullptr) {
-                error = AtLine(call.line, L"<window=(…)> 里的 " + std::to_wstring(index) +
+                error = AtCode(L"WM4001", call.line, L"<window=(…)> 里的 " + std::to_wstring(index) +
                                               L" 号窗口还没有用 createWindow 声明");
                 return false;
             }
@@ -5439,7 +5440,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
                     if (!TimeValue(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        error = AtCode(L"WM2001", call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -5459,7 +5460,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 if (lowerName == L"object" || lowerName == L"obj") {
                     if (hasObject) {
-                        error = AtLine(call.line, L"animateParameter 的 object 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 object 只能写一次");
                         return false;
                     }
                     std::wstring kind;
@@ -5504,21 +5505,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             }
                             int index = 0;
                             if (!ParseInteger(piece, index) || index < 0 || index > 255) {
-                                error = AtLine(call.line, L"animateParameter 的 object 里窗口编号"
+                                error = AtCode(L"WM3004", call.line, L"animateParameter 的 object 里窗口编号"
                                                               L"要是 0 到 255 的整数");
                                 return false;
                             }
                             objectWindows.push_back(index);
                         }
                         if (objectWindows.empty()) {
-                            error = AtLine(call.line, L"animateParameter 的 object 里至少要写一个窗口编号");
+                            error = AtCode(L"WM7004", call.line, L"animateParameter 的 object 里至少要写一个窗口编号");
                             return false;
                         }
                         objectIsClock = false;
                     } else if (kind == L"obj" || kind == L"object" || kind == L"shape") {
                         if (!ParseInteger(inner, objectShape) || objectShape < 0 ||
                             objectShape > 65535) {
-                            error = AtLine(call.line, L"animateParameter 的 object 里对象编号"
+                            error = AtCode(L"WM7004", call.line, L"animateParameter 的 object 里对象编号"
                                                           L"要在 0 到 65535 之间");
                             return false;
                         }
@@ -5526,12 +5527,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         objectIsShape = true;
                     } else if (kind == L"clock" || kind == L"c" || kind == L"timer" || kind == L"t") {
                         if (!ParseInteger(inner, objectClock) || objectClock < 0 || objectClock > 64) {
-                            error = AtLine(call.line, L"animateParameter 的 object 里计时器编号要在 0 到 64 之间");
+                            error = AtCode(L"WM3004", call.line, L"animateParameter 的 object 里计时器编号要在 0 到 64 之间");
                             return false;
                         }
                         objectIsClock = true;
                     } else {
-                        error = AtLine(call.line, L"animateParameter 的 object 只能是 obj(N)"
+                        error = AtCode(L"WM7004", call.line, L"animateParameter 的 object 只能是 obj(N)"
                                                       L"window(…) / clock(…) / obj(…)");
                         return false;
                     }
@@ -5541,14 +5542,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 if (lowerName == L"parameter" || lowerName == L"param" || lowerName == L"prop") {
                     if (!paramName.empty()) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 parameter 只能写一次");
                         return false;
                     }
                     std::wstring key = Lower(value);
                     Trim(key);
                     ParamPath path;
                     if (!ParseParamPath(key, path)) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 不认识 “" +
+                        error = AtCode(L"WM7001", call.line, L"animateParameter 的 parameter 不认识 “" +
                                                       value + L"”（可用 x / y / width / height / "
                                                       L"bpm，或 object.scale / object.shape.radius "
                                                       L"/ window[0].x 这样的点路径）");
@@ -5557,7 +5558,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     if (!path.extended) {
                         const int slot = SlotOf(path.prop);
                         if (slot < 0) {
-                            error = AtLine(call.line, L"animateParameter 的 parameter 只能是 "
+                            error = AtCode(L"WM7001", call.line, L"animateParameter 的 parameter 只能是 "
                                                           L"x / y / width / height / bpm");
                             return false;
                         }
@@ -5571,11 +5572,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 if (lowerName == L"type" || lowerName == L"method") {
                     if (hasMorphType) {
-                        error = AtLine(call.line, L"animateParameter 的 type 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 type 只能写一次");
                         return false;
                     }
                     if (!shapemorph::ParseMethod(UnquoteText(value), morphMethod)) {
-                        error = AtLine(call.line, L"animateParameter 的 type 只能是 align（linear）/ "
+                        error = AtCode(L"WM1007", call.line, L"animateParameter 的 type 只能是 align（linear）/ "
                                                       L"field（sdf）/ auto");
                         return false;
                     }
@@ -5585,7 +5586,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 if (lowerName == L"value") {
                     if (hasValue || hasValueRaw) {
-                        error = AtLine(call.line, L"animateParameter 的 value 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 value 只能写一次");
                         return false;
                     }
                     if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
@@ -5624,7 +5625,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (lowerName == L"from" || lowerName == L"to") {
                     NumberLiteral n;
                     if (!ParseLiteral(value, n)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + name + L" 不是数字，或单位不对");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + name + L" 不是数字，或单位不对");
                         return false;
                     }
                     if (lowerName == L"from") {
@@ -5639,7 +5640,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 if (lowerName == L"window" || lowerName == L"windows" || lowerName == L"win") {
                     if (hasWindowTarget) {
-                        error = AtLine(call.line, L"animateParameter 的 window 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 window 只能写一次");
                         return false;
                     }
                     if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
@@ -5653,14 +5654,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                         int index = 0;
                         if (!ParseInteger(piece, index) || index < 0 || index > 255) {
-                            error = AtLine(call.line,
+                            error = AtCode(L"WM3004", call.line,
                                            L"animateParameter 的 window 里每一项都要是 0 到 255 的整数");
                             return false;
                         }
                         windowTargets.push_back(index);
                     }
                     if (windowTargets.empty()) {
-                        error = AtLine(call.line, L"animateParameter 的 window 里至少要写一个编号");
+                        error = AtCode(L"WM7009", call.line, L"animateParameter 的 window 里至少要写一个编号");
                         return false;
                     }
                     continue;
@@ -5668,11 +5669,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (lowerName == L"clock" || lowerName == L"c" || lowerName == L"timer" ||
                     lowerName == L"t") {
                     if (hasClockTarget) {
-                        error = AtLine(call.line, L"animateParameter 的 clock 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 clock 只能写一次");
                         return false;
                     }
                     if (!ParseInteger(value, clockTarget) || clockTarget < 0 || clockTarget > 64) {
-                        error = AtLine(call.line, L"animateParameter 的 clock 要在 0 到 64 之间");
+                        error = AtCode(L"WM3004", call.line, L"animateParameter 的 clock 要在 0 到 64 之间");
                         return false;
                     }
                     hasClockTarget = true;
@@ -5680,7 +5681,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
 
                 if (value.size() < 2 || value.front() != L'(' || value.back() != L')') {
-                    error = AtLine(call.line, L"animateParameter 的 " + name + L" 只能写一次");
+                    error = AtCode(L"WM7002", call.line, L"animateParameter 的 " + name + L" 只能写一次");
                     return false;
                 }
 
@@ -5691,7 +5692,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     return false;
                 }
                 if (seen[slot]) {
-                    error = AtLine(call.line, L"animateParameter 的 " + name + L" 只能写一次");
+                    error = AtCode(L"WM7002", call.line, L"animateParameter 的 " + name + L" 只能写一次");
                     return false;
                 }
                 std::vector<NumberLiteral> nums;
@@ -5701,14 +5702,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     NumberLiteral n;
                     if (!ParseLiteral(piece, n)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + name +
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + name +
                                                       L" 里有不是数字的 “" + piece + L"”，或单位不对");
                         return false;
                     }
                     nums.push_back(n);
                 }
                 if (nums.size() != 2) {
-                    error = AtLine(call.line, L"animateParameter 的 " + name +
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + name +
                                                   L" 要写成 (初值, 末值) 两个数");
                     return false;
                 }
@@ -5718,7 +5719,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
 
             if (positional < 2) {
-                error = AtLine(call.line, L"animateParameter 的结束时间必须大于开始时间");
+                error = AtCode(L"WM2002", call.line, L"animateParameter 的结束时间必须大于开始时间");
 
 
                 return false;
@@ -5727,23 +5728,23 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             const double startMs = t1 * timeScale;
             const double endMs = t2 * timeScale;
             if (endMs <= startMs) {
-                error = AtLine(call.line, L"animateParameter 的结束时间必须大于开始时间");
+                error = AtCode(L"WM2002", call.line, L"animateParameter 的结束时间必须大于开始时间");
                 return false;
             }
 
             if (hasWindowTarget && hasClockTarget) {
-                error = AtLine(call.line, L"animateParameter 的 window 和 clock 只能二选一");
+                error = AtCode(L"WM7003", call.line, L"animateParameter 的 window 和 clock 只能二选一");
                 return false;
             }
             if (hasObject && (hasWindowTarget || hasClockTarget)) {
-                error = AtLine(call.line, L"animateParameter 的 object 和 window / clock 只能写一种");
+                error = AtCode(L"WM7003", call.line, L"animateParameter 的 object 和 window / clock 只能写一种");
                 return false;
             }
             if (!paramName.empty()) {
                 const int slot = SlotOf(paramName);
                 for (int other = 0; other < 5; ++other) {
                     if (other != slot && seen[other]) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 和 x: / y: / … "
+                        error = AtCode(L"WM7003", call.line, L"animateParameter 的 parameter 和 x: / y: / … "
                                                       L"只能写一种");
                         return false;
                     }
@@ -5758,7 +5759,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (paramPath.valid && paramPath.hasTarget) {
                 if (paramPath.kind == ParamTargetKind::Window) {
                     if (hasObject || hasClockTarget) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 parameter 已经写了"
                                                       L"窗口编号，不能再写 object / clock");
                         return false;
                     }
@@ -5766,7 +5767,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     hasWindowTarget = true;
                 } else if (paramPath.kind == ParamTargetKind::Object) {
                     if (hasWindowTarget || hasClockTarget) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 parameter 已经写了"
                                                       L"对象编号，不能再写 window / clock");
                         return false;
                     }
@@ -5776,7 +5777,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     hasObject = true;
                 } else if (paramPath.kind == ParamTargetKind::Clock) {
                     if (hasObject || hasWindowTarget) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter 已经写了"
+                        error = AtCode(L"WM7002", call.line, L"animateParameter 的 parameter 已经写了"
                                                       L"计时器编号，不能再写 object / window");
                         return false;
                     }
@@ -5787,7 +5788,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             if (paramPath.valid && !paramPath.hasTarget &&
                 paramPath.kind == ParamTargetKind::Object && !hasObject) {
-                error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + paramPath.prop +
                                               L" 要先用 object: object[N] / obj(N) 指定对象");
                 return false;
             }
@@ -5810,17 +5811,17 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             // Extended dot paths: object.scale / object.shape.radius / …
             if (paramPath.extended) {
                 if (targetIsClock) {
-                    error = AtLine(call.line, L"animateParameter 指向计时器时只能改 bpm");
+                    error = AtCode(L"WM7007", call.line, L"animateParameter 指向计时器时只能改 bpm");
                     return false;
                 }
                 if (!hasObject || (!objectIsShape && !objectWindows.empty())) {
-                    error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + paramPath.prop +
                                                   L" 要用 object: object[N] / obj(N) 指定一个对象");
                     return false;
                 }
                 const ChartObject* obj = chart.FindObject(objectShape);
                 if (obj == nullptr) {
-                    error = AtLine(call.line, L"animateParameter 指向的对象 " +
+                    error = AtCode(L"WM5001", call.line, L"animateParameter 指向的对象 " +
                                                   std::to_wstring(objectShape) +
                                                   L" 还没有用 createObject 声明");
                     return false;
@@ -5842,19 +5843,19 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     // like `star(points: 7)` an inline one that inherits whatever it
                     // does not spell out.
                     if (obj->shapeIndex < 0) {
-                        error = AtLine(call.line, L"animateParameter 的 object.shape 只对带 "
+                        error = AtCode(L"WM7008", call.line, L"animateParameter 的 object.shape 只对带 "
                                                       L"createShape 的对象有效");
                         return false;
                     }
                     const ChartShape* base = chart.FindShape(obj->shapeIndex);
                     if (base == nullptr) {
-                        error = AtLine(call.line, L"对象 " + std::to_wstring(objectShape) +
+                        error = AtCode(L"WM5004", call.line, L"对象 " + std::to_wstring(objectShape) +
                                                       L" 的形状 " + std::to_wstring(obj->shapeIndex) +
                                                       L" 还没有声明");
                         return false;
                     }
                     if (!hasValueRaw) {
-                        error = AtLine(call.line, L"animateParameter 的 object.shape 要给两端形状，"
+                        error = AtCode(L"WM7008", call.line, L"animateParameter 的 object.shape 要给两端形状，"
                                                       L"写 value: (identity, cross)");
                         return false;
                     }
@@ -5865,7 +5866,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                     }
                     if (users > 1) {
-                        error = AtLine(call.line, L"形状 " +
+                        error = AtCode(L"WM7008", call.line, L"形状 " +
                                                       std::to_wstring(obj->shapeIndex) + L" 被 " +
                                                       std::to_wstring(users) +
                                                       L" 个对象共用，变形轨道是按形状存的，不能"
@@ -5874,7 +5875,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     const std::vector<std::wstring> ends = SplitArgs(valueText);
                     if (ends.size() != 2) {
-                        error = AtLine(call.line, L"animateParameter 的 object.shape 的 value "
+                        error = AtCode(L"WM7008", call.line, L"animateParameter 的 object.shape 的 value "
                                                       L"要写成 (起点形状, 终点形状)");
                         return false;
                     }
@@ -5901,7 +5902,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return true;
                     }();
                     if (sameOutline) {
-                        error = AtLine(call.line, L"animateParameter 的 object.shape 两端是同一个"
+                        error = AtCode(L"WM7008", call.line, L"animateParameter 的 object.shape 两端是同一个"
                                                       L"形状，没什么可变的");
                         return false;
                     }
@@ -5938,55 +5939,55 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                     }
                     if (!ok) {
-                        error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                        error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + paramPath.prop +
                                                       L" 要给初末值，写 value: (from, to)");
                         return false;
                     }
                 } else {
-                    error = AtLine(call.line, L"animateParameter 的 " + paramPath.prop +
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + paramPath.prop +
                                                   L" 要给初末值，写 value: (from, to)");
                     return false;
                 }
                 if (fromIdentity || toIdentity) {
-                    error = AtLine(call.line, L"animateParameter 的 " + p +
+                    error = AtCode(L"WM7008", call.line, L"animateParameter 的 " + p +
                                                   L" 不能用 identity（只有位置 / 尺寸 / "
                                                   L"object.shape 可以）");
                     return false;
                 }
                 if (p == L"scale" || p == L"zoom" || p == L"size") {
                     if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + p + L" 不能带单位");
                         return false;
                     }
                     from = fromLit.value;
                     to = toLit.value;
                     if (from < 0.0 || to < 0.0 || from > 1000.0 || to > 1000.0) {
-                        error = AtLine(call.line, L"animateParameter 的 scale 要在 0 到 1000 之间");
+                        error = AtCode(L"WM3005", call.line, L"animateParameter 的 scale 要在 0 到 1000 之间");
                         return false;
                     }
                     prop = ObjectParamProp::Scale;
                 } else if (p == L"degree" || p == L"angle" || p == L"rotate" ||
                            p == L"rotation") {
                     if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + p + L" 不能带单位");
                         return false;
                     }
                     from = fromLit.value;
                     to = toLit.value;
                     if (std::fabs(from) > 100000.0 || std::fabs(to) > 100000.0) {
-                        error = AtLine(call.line, L"animateParameter 的角度超出允许范围");
+                        error = AtCode(L"WM3003", call.line, L"animateParameter 的角度超出允许范围");
                         return false;
                     }
                     prop = ObjectParamProp::Degree;
                 } else if (p == L"transparent" || p == L"transparency" || p == L"opacity") {
                     if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + p + L" 不能带单位");
                         return false;
                     }
                     from = fromLit.value;
                     to = toLit.value;
                     if (from < 0.0 || from > 1.0 || to < 0.0 || to > 1.0) {
-                        error = AtLine(call.line, L"animateParameter 的 transparent 要在 0 到 1 之间");
+                        error = AtCode(L"WM3005", call.line, L"animateParameter 的 transparent 要在 0 到 1 之间");
                         return false;
                     }
                     if (p == L"opacity") {
@@ -6006,7 +6007,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         if (!ViewLiteral(fromLit, defaultPercent, from, fromPercent) ||
                             !ViewLiteral(toLit, defaultPercent, to, toPercent) ||
                             fromPercent != toPercent) {
-                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                            error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + p +
                                                           L" 在 space:view 对象上要用同一种单位"
                                                           L"（pt 与 px 不能互插）");
                             return false;
@@ -6015,14 +6016,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     } else {
                         if (!CoordLiteral(fromLit, isWidth, from) ||
                             !CoordLiteral(toLit, isWidth, to)) {
-                            error = AtLine(call.line, L"animateParameter 的 " + p +
+                            error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + p +
                                                           L" 单位不对（可用 px / pt）");
                             return false;
                         }
                         percent = chart.coords == CoordUnits::Percent;
                     }
                     if (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                        error = AtCode(L"WM3005", call.line, L"animateParameter 的 " + p +
                                                       L" 要大于 0（不超过 20000）");
                         return false;
                     }
@@ -6036,12 +6037,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         !ParseShapeRadiusLiteral(toLit, obj->shapeRadiusPercent, to,
                                                  toPercent) ||
                         fromPercent != toPercent) {
-                        error = AtLine(call.line, L"animateParameter 的 shape.radius "
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 shape.radius "
                                                       L"单位不对（可用 px / pt），且初末单位要一致");
                         return false;
                     }
                     if (from < 0.0 || to < 0.0 || from > 20000.0 || to > 20000.0) {
-                        error = AtLine(call.line, L"animateParameter 的 shape.radius 超出允许范围");
+                        error = AtCode(L"WM3003", call.line, L"animateParameter 的 shape.radius 超出允许范围");
                         return false;
                     }
                     percent = fromPercent;
@@ -6055,14 +6056,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         (obj->shapeIndex >= 0) ? chart.FindShape(obj->shapeIndex) : nullptr;
                     if (obj->shapeKind != ObjectShapeKind::Path || shape == nullptr ||
                         shape->generator.empty()) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                        error = AtCode(L"WM7008", call.line, L"animateParameter 的 " + p +
                                                       L" 只对生成函数形状（star / ngon / …）有效；"
                                                       L"path 与 points 的顶点不能插值，"
                                                       L"整体变形用 parameter: object.shape");
                         return false;
                     }
                     if (hasMorphType) {
-                        error = AtLine(call.line, L"animateParameter 的 type 只用于 "
+                        error = AtCode(L"WM5004", call.line, L"animateParameter 的 type 只用于 "
                                                       L"parameter: object.shape（整形状变形）");
                         return false;
                     }
@@ -6073,7 +6074,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                     }
                     if (users > 1) {
-                        error = AtLine(call.line, L"形状 " +
+                        error = AtCode(L"WM7008", call.line, L"形状 " +
                                                       std::to_wstring(obj->shapeIndex) + L" 被 " +
                                                       std::to_wstring(users) +
                                                       L" 个对象共用，animateParameter 不能只改一个；"
@@ -6081,7 +6082,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }
                     if (fromLit.unit != InlineUnit::Chart || toLit.unit != InlineUnit::Chart) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p + L" 不能带单位");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + p + L" 不能带单位");
                         return false;
                     }
                     from = fromLit.value;
@@ -6092,12 +6093,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     std::vector<platform::PathOp> probe;
                     std::wstring why;
                     if (!ShapeOutlineAt(*shape, {}, base, why)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                        error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + p +
                                                       L" 无从校验：" + why);
                         return false;
                     }
                     if (!ShapeOutlineAt(*shape, {{genKey, from}}, probe, why)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                        error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + p +
                                                       L" 起点不对：" + why);
                         return false;
                     }
@@ -6116,7 +6117,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }();
                     if (!ShapeOutlineAt(*shape, {{genKey, to}}, probe, why)) {
-                        error = AtLine(call.line, L"animateParameter 的 " + p +
+                        error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + p +
                                                       L" 终点不对：" + why);
                         return false;
                     }
@@ -6135,7 +6136,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         return false;
                     }();
                     if (!fromMoved && !toMoved) {
-                        error = AtLine(call.line, L"animateParameter 的生成函数 " +
+                        error = AtCode(L"WM7008", call.line, L"animateParameter 的生成函数 " +
                                                       shape->generator + L" 没用到参数 “" +
                                                       genKey + L"”（参数名写错了？）");
                         return false;
@@ -6145,11 +6146,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     prop = ObjectParamProp::ShapeGen;
                 } else if (p == L"color" || p == L"colour" || p == L"textcolor" ||
                            p == L"shape.kind" || p == L"shape.type") {
-                    error = AtLine(call.line, L"animateParameter 不能插值 " + p +
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 不能插值 " + p +
                                                   L"（资源编号 / 枚举不是连续数值）");
                     return false;
                 } else {
-                    error = AtLine(call.line, L"animateParameter 不认识对象参数 “" + p +
+                    error = AtCode(L"WM5004", call.line, L"animateParameter 不认识对象参数 “" + p +
                                                   L"”（可用 x / y / width / height / scale / "
                                                   L"degree / transparent / shape（整形状）/ "
                                                   L"shape.width / shape.height / shape.radius）");
@@ -6161,20 +6162,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                      prop == ObjectParamProp::ShapeHeight ||
                      prop == ObjectParamProp::ShapeRadius) &&
                     obj->shapeKind == ObjectShapeKind::None) {
-                    error = AtLine(call.line, L"animateParameter 的 " + p +
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + p +
                                                   L" 只对带 shape 的对象有效");
                     return false;
                 }
                 if ((prop == ObjectParamProp::ShapeWidth ||
                      prop == ObjectParamProp::ShapeHeight) &&
                     obj->shapeKind == ObjectShapeKind::Round) {
-                    error = AtLine(call.line, L"animateParameter 的 " + p +
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + p +
                                                   L" 只对 rectangle / rounded 有效；round 用 shape.radius");
                     return false;
                 }
                 if (prop == ObjectParamProp::ShapeRadius &&
                     obj->shapeKind == ObjectShapeKind::Rectangle) {
-                    error = AtLine(call.line, L"animateParameter 的 shape.radius "
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 的 shape.radius "
                                                   L"只对 round / rounded 有效");
                     return false;
                 }
@@ -6212,7 +6213,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
             if (slots.empty()) {
-                error = AtLine(call.line, L"animateParameter 至少要改一个参数"
+                error = AtCode(L"WM7009", call.line, L"animateParameter 至少要改一个参数"
                                               L"（x / y / width / height / bpm）");
                 return false;
             }
@@ -6220,20 +6221,20 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (targetIsClock) {
                 for (const int slot : slots) {
                     if (slot != 4) {
-                        error = AtLine(call.line, L"animateParameter 指向计时器时只能改 bpm");
+                        error = AtCode(L"WM7007", call.line, L"animateParameter 指向计时器时只能改 bpm");
                         return false;
                     }
                 }
                 if (!hasObject && !hasClockTarget) {
-                    error = AtLine(call.line, L"animateParameter 改 bpm 要写 object: clock(N)");
+                    error = AtCode(L"WM7007", call.line, L"animateParameter 改 bpm 要写 object: clock(N)");
                     return false;
                 }
                 if (call.clockNumber != 0) {
-                    error = AtLine(call.line, L"animateParameter 改 bpm 只能写在顶层，不能挂在 <clock=N> 上");
+                    error = AtCode(L"WM1011", call.line, L"animateParameter 改 bpm 只能写在顶层，不能挂在 <clock=N> 上");
                     return false;
                 }
                 if (clockTarget == 0) {
-                    error = AtLine(call.line, L"0 是主计时器，它的参数是基准，不能用 animateParameter 改");
+                    error = AtCode(L"WM7007", call.line, L"0 是主计时器，它的参数是基准，不能用 animateParameter 改");
                     return false;
                 }
 
@@ -6244,36 +6245,36 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 };
                 if (seen[4]) {
                     if (!PlainBpm(pairValue[4][0]) || !PlainBpm(pairValue[4][1])) {
-                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 bpm 不能带单位");
                         return false;
                     }
                     fromBpm = pairValue[4][0].value;
                     toBpm = pairValue[4][1].value;
                 } else if (hasValue) {
                     if (!PlainBpm(valueFrom) || !PlainBpm(valueTo)) {
-                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 bpm 不能带单位");
                         return false;
                     }
                     fromBpm = valueFrom.value;
                     toBpm = valueTo.value;
                 } else if (hasFrom && hasTo) {
                     if (!PlainBpm(fromOnly) || !PlainBpm(toOnly)) {
-                        error = AtLine(call.line, L"animateParameter 的 bpm 不能带单位");
+                        error = AtCode(L"WM3002", call.line, L"animateParameter 的 bpm 不能带单位");
                         return false;
                     }
                     fromBpm = fromOnly.value;
                     toBpm = toOnly.value;
                 } else {
-                    error = AtLine(call.line, L"animateParameter 改 bpm 要给初末值，写 value: (from, to)");
+                    error = AtCode(L"WM7007", call.line, L"animateParameter 改 bpm 要给初末值，写 value: (from, to)");
                     return false;
                 }
                 if (fromBpm <= 0.0 || fromBpm > 1000.0 || toBpm <= 0.0 || toBpm > 1000.0) {
-                    error = AtLine(call.line, L"animateParameter 的 bpm 要在 0 到 1000 之间");
+                    error = AtCode(L"WM3005", call.line, L"animateParameter 的 bpm 要在 0 到 1000 之间");
                     return false;
                 }
                 Clock* target = nullptr;
                 if (!FindClock(chart, clockTarget, &target)) {
-                    error = AtLine(call.line, L"animateParameter 指向的计时器 " +
+                    error = AtCode(L"WM8001", call.line, L"animateParameter 指向的计时器 " +
                                                   std::to_wstring(clockTarget) +
                                                   L" 还没用 createClock 定义");
                     return false;
@@ -6286,7 +6287,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 seg.to = toBpm;
                 for (const ParamSegment& existing : target->params) {
                     if (seg.startMs < existing.endMs && seg.endMs > existing.startMs) {
-                        error = AtLine(call.line, L"animateParameter 对同一个计时器的时间段重叠了");
+                        error = AtCode(L"WM7006", call.line, L"animateParameter 对同一个计时器的时间段重叠了");
                         return false;
                     }
                 }
@@ -6300,24 +6301,24 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 // so there is no toX/toY conversion here.
                 for (const int slot : slots) {
                     if (slot == 4) {
-                        error = AtLine(call.line, L"animateParameter 指向对象时不支持 bpm");
+                        error = AtCode(L"WM7007", call.line, L"animateParameter 指向对象时不支持 bpm");
                         return false;
                     }
                     if (slot >= 2 && (call.hasTransform || call.reference >= 0)) {
-                        error = AtLine(call.line, L"<transform> / <reference> 只影响 x、y，"
+                        error = AtCode(L"WM6009", call.line, L"<transform> / <reference> 只影响 x、y，"
                                                   L"宽高跟坐标系无关，直接用像素或百分比");
                         return false;
                     }
                 }
                 const ChartObject* shape = chart.FindObject(objectShape);
                 if (shape == nullptr) {
-                    error = AtLine(call.line, L"animateParameter 指向的对象 " +
+                    error = AtCode(L"WM5001", call.line, L"animateParameter 指向的对象 " +
                                                   std::to_wstring(objectShape) +
                                                   L" 还没有用 createObject 声明");
                     return false;
                 }
                 if ((call.hasTransform || call.reference >= 0) && !shape->freeSpace) {
-                    error = AtLine(call.line, L"操作组 " + std::to_wstring(call.group) +
+                    error = AtCode(L"WM6003", call.line, L"操作组 " + std::to_wstring(call.group) +
                                                   L" 用的是显示窗口的客户区坐标；先在 createObject 里 "
                                                   L"用 <reference> 或 <transform> 选好坐标系");
                     return false;
@@ -6326,14 +6327,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     for (const CoordSystem& cs : { call.fromCoord, call.toCoord }) {
                         if (cs.kind == CoordKind::Window && cs.index != 0 &&
                             chart.WindowAt(cs.index) == nullptr) {
-                            error = AtLine(call.line, L"<transform> 里的窗口 " +
+                            error = AtCode(L"WM6008", call.line, L"<transform> 里的窗口 " +
                                                           std::to_wstring(cs.index) +
                                                           L" 还没有用 createWindow 声明");
                             return false;
                         }
                         if (cs.kind == CoordKind::Object &&
                             chart.FindObject(cs.index) == nullptr) {
-                            error = AtLine(call.line, L"<transform> 里的对象 " +
+                            error = AtCode(L"WM6008", call.line, L"<transform> 里的对象 " +
                                                           std::to_wstring(cs.index) +
                                                   L" 还没有用 createObject 声明");
                             return false;
@@ -6376,7 +6377,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             have = true;
                         }
                         if (!have) {
-                            error = AtLine(call.line, L"animateParameter 的 parameter: " + paramName +
+                            error = AtCode(L"WM7001", call.line, L"animateParameter 的 parameter: " + paramName +
                                                           L" 要给初末值，写 value: (from, to)");
                             return false;
                         }
@@ -6418,14 +6419,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         if (fromIdentity) {
                             from = identityValue;
                         } else if (!CoordLiteral(fromLit, xAxis, from)) {
-                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
+                            error = AtCode(L"WM3002", call.line, L"animateParameter 的对象坐标单位不对"
                                                           L"（可用 px / pt）");
                             return false;
                         }
                         if (toIdentity) {
                             to = identityValue;
                         } else if (!CoordLiteral(toLit, xAxis, to)) {
-                            error = AtLine(call.line, L"animateParameter 的对象坐标单位不对"
+                            error = AtCode(L"WM3002", call.line, L"animateParameter 的对象坐标单位不对"
                                                           L"（可用 px / pt）");
                             return false;
                         }
@@ -6447,7 +6448,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             msg += L"（px 与 pt 按客户区换算，不能互插；这一段写的是 ";
                             msg += (lit.unit == InlineUnit::Pixels) ? L"px" : L"pt";
                             msg += L"）";
-                            error = AtLine(call.line, msg);
+                            error = AtCode(L"WM3002", call.line, msg);
                         };
                         bool fromPercent = defaultPercent;
                         bool toPercent = defaultPercent;
@@ -6458,7 +6459,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             if (fromLit.unit != InlineUnit::Chart) {
                                 unitClash(fromLit);
                             } else {
-                                error = AtLine(call.line,
+                                error = AtCode(L"WM3002", call.line,
                                                L"animateParameter 的对象坐标单位不对（可用 px / pt）");
                             }
                             return false;
@@ -6470,7 +6471,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                             if (toLit.unit != InlineUnit::Chart) {
                                 unitClash(toLit);
                             } else {
-                                error = AtLine(call.line,
+                                error = AtCode(L"WM3002", call.line,
                                                L"animateParameter 的对象坐标单位不对（可用 px / pt）");
                             }
                             return false;
@@ -6480,12 +6481,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                     if (slot >= 2) {
                         if (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0) {
-                            error = AtLine(call.line,
+                            error = AtCode(L"WM3005", call.line,
                                            L"animateParameter 改对象宽高时要大于 0（不超过 20000）");
                             return false;
                         }
                     } else if (std::fabs(from) > 100000.0 || std::fabs(to) > 100000.0) {
-                        error = AtLine(call.line, L"animateParameter 的对象坐标超出允许范围");
+                        error = AtCode(L"WM3003", call.line, L"animateParameter 的对象坐标超出允许范围");
                         return false;
                     }
 
@@ -6530,13 +6531,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
             const bool wantsBpm = std::find(slots.begin(), slots.end(), 4) != slots.end();
             if (wantsBpm) {
-                error = AtLine(call.line, L"animateParameter 指向窗口时不支持 bpm");
+                error = AtCode(L"WM7007", call.line, L"animateParameter 指向窗口时不支持 bpm");
                 return false;
             }
             if ((call.hasTransform || call.reference >= 0) &&
                 std::find_if(slots.begin(), slots.end(),
                              [](int s) { return s >= 2; }) != slots.end()) {
-                error = AtLine(call.line, L"<transform> / <reference> 只影响 x、y，宽高与坐标系无关");
+                error = AtCode(L"WM6009", call.line, L"<transform> / <reference> 只影响 x、y，宽高与坐标系无关");
                 return false;
             }
             for (const int index : targets) {
@@ -6544,11 +6545,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     continue;
                 }
                 if (index == 0) {
-                    error = AtLine(call.line, L"0 号窗口（主窗口）还没用 createWindow 声明初始状态，"
+                    error = AtCode(L"WM4006", call.line, L"0 号窗口（主窗口）还没用 createWindow 声明初始状态，"
                                                   L"例如 createWindow(index: 0, x: 0.2, y: 0.2, "
                                                   L"width: 0.4, height: 0.3, layer: 0)");
                 } else {
-                    error = AtLine(call.line, L"animateParameter 的 " + std::to_wstring(index) +
+                    error = AtCode(L"WM7005", call.line, L"animateParameter 的 " + std::to_wstring(index) +
                                                   L" 号窗口还没有用 createWindow 声明");
                 }
                 return false;
@@ -6573,7 +6574,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         have = true;
                     }
                     if (!have) {
-                        error = AtLine(call.line, L"animateParameter 的 parameter: " + paramName +
+                        error = AtCode(L"WM7001", call.line, L"animateParameter 的 parameter: " + paramName +
                                                       L" 要给初末值，写 value: (from, to)");
                         return false;
                     }
@@ -6586,7 +6587,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 double from = 0.0;
                 double to = 0.0;
                 if (!CoordLiteral(fromLit, xAxis, from) || !CoordLiteral(toLit, xAxis, to)) {
-                    error = AtLine(call.line, L"animateParameter 的 " + paramName +
+                    error = AtCode(L"WM3002", call.line, L"animateParameter 的 " + paramName +
                                                   L" 单位不对（可用 px / pt）");
                     return false;
                 }
@@ -6610,7 +6611,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     to = toH(to);
                 }
                 if (slot >= 2 && (from <= 0.0 || to <= 0.0 || from > 20000.0 || to > 20000.0)) {
-                    error = AtLine(call.line, L"animateParameter 的宽高要是大于 0 的值（不超过 20000）");
+                    error = AtCode(L"WM3003", call.line, L"animateParameter 的宽高要是大于 0 的值（不超过 20000）");
                     return false;
                 }
                 for (const int index : targets) {
@@ -6656,7 +6657,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
                     if (!TimeValue(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        error = AtCode(L"WM2001", call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -6674,12 +6675,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
                 if (name == L"object" || name == L"obj" || name == L"shape") {
                     if (hasObjectTarget) {
-                        error = AtLine(call.line, L"showObject 的 object 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"showObject 的 object 只能写一次");
                         return false;
                     }
                     if (!ParseInteger(value, objectIndex) || objectIndex < 0 ||
                         objectIndex > 65535) {
-                        error = AtLine(call.line, L"showObject 的 object 要是 0 到 65535 的整数");
+                        error = AtCode(L"WM3004", call.line, L"showObject 的 object 要是 0 到 65535 的整数");
                         return false;
                     }
                     hasObjectTarget = true;
@@ -6688,7 +6689,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (name == L"window" || name == L"windows" || name == L"win" ||
                     name == L"w") {
                     if (hasWindows) {
-                        error = AtLine(call.line, L"showObject 的 window 只能写一次");
+                        error = AtCode(L"WM7002", call.line, L"showObject 的 window 只能写一次");
                         return false;
                     }
                     hasWindows = true;
@@ -6706,14 +6707,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         }
                         int index = 0;
                         if (!ParseInteger(piece, index) || index < 0 || index > 255) {
-                            error = AtLine(call.line,
+                            error = AtCode(L"WM3004", call.line,
                                            L"showObject 的 window 里每一项都要是 0 到 255 的整数");
                             return false;
                         }
                         windows.push_back(index);
                     }
                     if (windows.empty()) {
-                        error = AtLine(call.line, L"showObject 的 window 里至少要写一个编号");
+                        error = AtCode(L"WM7009", call.line, L"showObject 的 window 里至少要写一个编号");
                         return false;
                     }
                     continue;
@@ -6729,12 +6730,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             if (!hasObjectTarget) {
-                error = AtLine(call.line, L"showObject 必须指明 object: N");
+                error = AtCode(L"WM7004", call.line, L"showObject 必须指明 object: N");
                 return false;
             }
             const ChartObject* obj = chart.FindObject(objectIndex);
             if (!obj) {
-                error = AtLine(call.line, L"showObject 指向的对象 " +
+                error = AtCode(L"WM5001", call.line, L"showObject 指向的对象 " +
                                               std::to_wstring(objectIndex) +
                                               L" 还没有用 createObject 声明");
                 return false;
@@ -6746,11 +6747,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             seg.startMs = t1 * timeScale;
             seg.endMs = t2 * timeScale;
             if (seg.endMs <= seg.startMs) {
-                error = AtLine(call.line, L"showObject 的结束时间必须大于开始时间");
+                error = AtCode(L"WM2002", call.line, L"showObject 的结束时间必须大于开始时间");
                 return false;
             }
             if (call.reference >= 0) {
-                error = AtLine(call.line, L"showObject 不支持 <reference=N>，对象本来就跟着窗口走");
+                error = AtCode(L"WM6009", call.line, L"showObject 不支持 <reference=N>，对象本来就跟着窗口走");
                 return false;
             }
             seg.windows = hasWindows ? windows : call.windows;
@@ -6759,7 +6760,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     continue;
                 }
                 if (chart.WindowAt(index) == nullptr) {
-                    error = AtLine(call.line, L"showObject 的 " + std::to_wstring(index) +
+                    error = AtCode(L"WM4001", call.line, L"showObject 的 " + std::to_wstring(index) +
                                                   L" 号窗口还没有用 createWindow 声明");
                     return false;
                 }
@@ -6785,7 +6786,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
                     if (!TimeValue(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        error = AtCode(L"WM2001", call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -6820,7 +6821,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     }
                     double n = 0.0;
                     if (!CoordValue(piece, (axis % 2) == 0, n)) {
-                        error = AtLine(call.line, L"controlState 的 " + name +
+                        error = AtCode(L"WM1006", call.line, L"controlState 的 " + name +
                                                       L" 里有不是坐标的 “" + piece +
                                                       L"”（可用 px / pt）");
                         return false;
@@ -6843,11 +6844,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             if (!hasPos && !hasSize) {
-                error = AtLine(call.line, L"controlState 至少要有 position 或 size 其中一项");
+                error = AtCode(L"WM7009", call.line, L"controlState 至少要有 position 或 size 其中一项");
                 return false;
             }
             if (hasPos && (posNums.size() < 4 || posNums.size() % 2 != 0)) {
-                error = AtLine(call.line, L"controlState 的 position 至少要两组 x, y，数量必须是偶数");
+                error = AtCode(L"WM7009", call.line, L"controlState 的 position 至少要两组 x, y，数量必须是偶数");
                 return false;
             }
             if (hasSize && sizeNums.size() != 4) {
@@ -6858,7 +6859,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             const double startMs = t1 * timeScale;
             const double endMs = t2 * timeScale;
             if (endMs <= startMs) {
-                error = AtLine(call.line, L"controlState 的结束时间必须大于开始时间");
+                error = AtCode(L"WM2002", call.line, L"controlState 的结束时间必须大于开始时间");
                 return false;
             }
 
@@ -6878,7 +6879,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     p.x = static_cast<int>(std::llround(toX(posNums[k])));
                     p.y = static_cast<int>(std::llround(toY(posNums[k + 1])));
                     if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
-                        error = AtLine(call.line, L"坐标超出允许范围");
+                        error = AtCode(L"WM3003", call.line, L"坐标超出允许范围");
                         return false;
                     }
                     seg.points.push_back(p);
@@ -6903,7 +6904,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (seg.from.cx <= 0 || seg.from.cy <= 0 || seg.to.cx <= 0 || seg.to.cy <= 0 ||
                     seg.from.cx > 20000 || seg.from.cy > 20000 || seg.to.cx > 20000 ||
                     seg.to.cy > 20000) {
-                    error = AtLine(call.line, L"宽高需要大于 0 且不超过 20000");
+                    error = AtCode(L"WM3003", call.line, L"宽高需要大于 0 且不超过 20000");
                     return false;
                 }
                 clock->sizes.push_back(std::move(seg));
@@ -6927,7 +6928,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                         ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
                     }
                     if (!ok) {
-                        error = AtLine(call.line, L"movePosition 的“" + part +
+                        error = AtCode(L"WM3002", call.line, L"movePosition 的“" + part +
                                                       L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
                         return false;
                     }
@@ -6953,7 +6954,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             seg.startMs = v[0] * timeScale;
             seg.endMs = v[1] * timeScale;
             if (seg.endMs <= seg.startMs) {
-                error = AtLine(call.line, L"movePosition 的结束时间必须大于开始时间");
+                error = AtCode(L"WM2002", call.line, L"movePosition 的结束时间必须大于开始时间");
                 return false;
             }
             for (size_t i = 2; i + 1 < v.size(); i += 2) {
@@ -6961,7 +6962,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 p.x = static_cast<int>(std::llround(toX(v[i])));
                 p.y = static_cast<int>(std::llround(toY(v[i + 1])));
                 if (std::fabs(p.x) > 100000 || std::fabs(p.y) > 100000) {
-                    error = AtLine(call.line, L"坐标超出允许范围");
+                    error = AtCode(L"WM3003", call.line, L"坐标超出允许范围");
                     return false;
                 }
                 seg.points.push_back(p);
@@ -6975,12 +6976,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (seg.hasTransform &&
                     (seg.fromCoord.kind != seg.toCoord.kind ||
                      seg.fromCoord.index != seg.toCoord.index)) {
-                    error = AtLine(call.line,
+                    error = AtCode(L"WM6005", call.line,
                                    L"transform 块里的语句要固定在一个坐标系里，写成 <transform:((S), (S))>");
                     return false;
                 }
                 if (tr.clock != call.clockNumber) {
-                    error = AtLine(call.line, L"transform 的两条轨迹要在同一个计时器里");
+                    error = AtCode(L"WM6006", call.line, L"transform 的两条轨迹要在同一个计时器里");
                     return false;
                 }
                 seg.masterStartMs = (clock->number == 0)
@@ -6996,13 +6997,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     tr.hasA = true;
                 } else {
                     if (tr.a.windows != seg.windows) {
-                        error = AtLine(call.line,
+                        error = AtCode(L"WM6006", call.line,
                                        L"transform 的两条轨迹要驱动同一批窗口（<window=(…)> 要一致）");
                         return false;
                     }
                     if (std::fabs(tr.a.startMs - seg.startMs) > 0.5 ||
                         std::fabs(tr.a.endMs - seg.endMs) > 0.5) {
-                        error = AtLine(call.line, L"transform 的两条轨迹时间段要一致");
+                        error = AtCode(L"WM6006", call.line, L"transform 的两条轨迹时间段要一致");
                         return false;
                     }
                     tr.b = std::move(seg);
@@ -7023,7 +7024,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
                 }
                 if (!ok) {
-                    error = AtLine(call.line, L"controlSize 的“" + part +
+                    error = AtCode(L"WM3002", call.line, L"controlSize 的“" + part +
                                                   L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
                     return false;
                 }
@@ -7045,7 +7046,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             seg.startMs = v[0] * timeScale;
             seg.endMs = v[1] * timeScale;
             if (seg.endMs <= seg.startMs) {
-                error = AtLine(call.line, L"controlSize 的结束时间必须大于开始时间");
+                error = AtCode(L"WM2002", call.line, L"controlSize 的结束时间必须大于开始时间");
                 return false;
             }
             seg.from.cx = toW(v[2]);
@@ -7055,7 +7056,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             if (seg.from.cx <= 0 || seg.from.cy <= 0 || seg.to.cx <= 0 || seg.to.cy <= 0 ||
                 seg.from.cx > 20000 || seg.from.cy > 20000 || seg.to.cx > 20000 ||
                 seg.to.cy > 20000) {
-                error = AtLine(call.line, L"宽高需要大于 0 且不超过 20000");
+                error = AtCode(L"WM3003", call.line, L"宽高需要大于 0 且不超过 20000");
                 return false;
             }
             clock->sizes.push_back(std::move(seg));
@@ -7065,7 +7066,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             if (call.clockNumber != 0) {
-                error = AtLine(call.line, L"adjustClock 只能写在顶层，它调的是别的计时器");
+                error = AtCode(L"WM8005", call.line, L"adjustClock 只能写在顶层，它调的是别的计时器");
                 return false;
             }
 
@@ -7084,7 +7085,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 if (!SplitNamed(arg, name, value)) {
                     double n = 0.0;
                     if (!TimeValue(arg, n)) {
-                        error = AtLine(call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
+                        error = AtCode(L"WM2001", call.line, L"“" + arg + L"” 不是时间（可用 ms / s / m / bt）");
                         return false;
                     }
                     if (positional == 0) {
@@ -7100,7 +7101,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
                 if (name == L"number" || name == L"n" || name == L"id" || name == L"index") {
                     if (!ParseInteger(value, number)) {
-                        error = AtLine(call.line, L"adjustClock 的 number 要是整数");
+                        error = AtCode(L"WM3004", call.line, L"adjustClock 的 number 要是整数");
                         return false;
                     }
                     hasNumber = true;
@@ -7112,7 +7113,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                     hasBpm = true;
                 } else if (name == L"start" || name == L"begin" || name == L"from" ||
                            name == L"duration" || name == L"life" || name == L"length") {
-                    error = AtLine(call.line, L"adjustClock 不能改 “" + name +
+                    error = AtCode(L"WM8005", call.line, L"adjustClock 不能改 “" + name +
                                                   L"”：存在时长和起始时间是计时器的身份，不该随时间变");
                     return false;
                 } else {
@@ -7126,21 +7127,21 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 return false;
             }
             if (!hasNumber) {
-                error = AtLine(call.line, L"adjustClock 必须指明 number: N");
+                error = AtCode(L"WM8005", call.line, L"adjustClock 必须指明 number: N");
                 return false;
             }
             if (number == 0) {
-                error = AtLine(call.line, L"主计时器是基准，参数不可修改（adjustClock 不能改 clock=0）");
+                error = AtCode(L"WM8004", call.line, L"主计时器是基准，参数不可修改（adjustClock 不能改 clock=0）");
                 return false;
             }
             if (!hasBpm) {
-                error = AtLine(call.line, L"adjustClock 目前只能调整 bpm，请写 bpm: (初值, 末值)");
+                error = AtCode(L"WM8005", call.line, L"adjustClock 目前只能调整 bpm，请写 bpm: (初值, 末值)");
                 return false;
             }
 
             Clock* target = nullptr;
             if (!FindClock(chart, number, &target)) {
-                error = AtLine(call.line, L"adjustClock 找不到 clock=" + std::to_wstring(number) +
+                error = AtCode(L"WM8001", call.line, L"adjustClock 找不到 clock=" + std::to_wstring(number) +
                                               L"，先用 createClock 定义它");
                 return false;
             }
@@ -7150,7 +7151,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             seg.startMs = t1 * timeScale;
             seg.endMs = t2 * timeScale;
             if (seg.endMs <= seg.startMs) {
-                error = AtLine(call.line, L"adjustClock 的结束时间必须大于开始时间");
+                error = AtCode(L"WM2002", call.line, L"adjustClock 的结束时间必须大于开始时间");
                 return false;
             }
             seg.from = fromBpm;
@@ -7158,7 +7159,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
             for (const ParamSegment& p : target->params) {
                 if (seg.startMs < p.endMs && seg.endMs > p.startMs) {
-                    error = AtLine(call.line, L"adjustClock 对同一个计时器的时间段重叠了");
+                    error = AtCode(L"WM7006", call.line, L"adjustClock 对同一个计时器的时间段重叠了");
                     return false;
                 }
             }
@@ -7201,12 +7202,12 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         }
         if (!group) {
-            error = AtLine(t.line, L"tangent 找不到操作组 " + std::to_wstring(t.number) +
+            error = AtCode(L"WM6003", t.line, L"tangent 找不到操作组 " + std::to_wstring(t.number) +
                                        L"，先给语句打上 =[group:" + std::to_wstring(t.number) + L"]");
             return false;
         }
         if (!group->curve.name.empty()) {
-            error = AtLine(t.line, L"操作组 " + std::to_wstring(t.number) + L" 的动画效果已经调整过了");
+            error = AtCode(L"WM6004", t.line, L"操作组 " + std::to_wstring(t.number) + L" 的动画效果已经调整过了");
             return false;
         }
         group->curve = t.curve;
@@ -7216,7 +7217,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // becomes one blend track over the shared span.
     for (TransformSegment& tr : pairs) {
         if (!tr.hasA || !tr.hasB) {
-            error = AtLine(tr.line, L"transform 的两个“{}”块里都要有 movePosition");
+            error = AtCode(L"WM6006", tr.line, L"transform 的两个“{}”块里都要有 movePosition");
             return false;
         }
         // A pair that reads the frame of the very window it drives is circular:
@@ -7229,7 +7230,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         };
         for (const CoordSystem& cs : { tr.coordA, tr.coordB }) {
             if (SelfFrame(tr.a.windows, cs) || SelfFrame(tr.b.windows, cs)) {
-                error = AtLine(tr.line, L"<transform> 不能拿这条轨迹自己动的窗口 " +
+                error = AtCode(L"WM6008", tr.line, L"<transform> 不能拿这条轨迹自己动的窗口 " +
                                             std::to_wstring(cs.index) + L" 当坐标原点");
                 return false;
             }
@@ -7254,7 +7255,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         masterMs = declaredDuration;
     }
     if (masterMs <= 0.0) {
-        error = L"主计时器（clock=0）里没有动作，请用 Duration: 声明总时长";
+        error = AtFile(L"WM1002", L"主计时器（clock=0）里没有动作，请用 Duration: 声明总时长");
         return false;
     }
     chart.durationMs = masterMs;
@@ -7297,14 +7298,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
         for (size_t i = 1; i < c.moves.size(); ++i) {
             if (TrackClash(c.moves, i)) {
-                error = AtLine(c.moves[i].line,
+                error = AtCode(L"WM7006", c.moves[i].line,
                                L"movePosition 和同一个窗口的上一段时段重叠了");
                 return false;
             }
         }
         for (size_t i = 1; i < c.sizes.size(); ++i) {
             if (TrackClash(c.sizes, i)) {
-                error = AtLine(c.sizes[i].line,
+                error = AtCode(L"WM7006", c.sizes[i].line,
                                L"controlSize 和同一个窗口的上一段时段重叠了");
                 return false;
             }
@@ -7312,17 +7313,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
 
         c.endMs = (c.lifeMs >= 0.0) ? (c.startMs + c.lifeMs) : chart.durationMs;
         if (c.startMs >= chart.durationMs) {
-            error = L"clock=" + std::to_wstring(c.number) + L" 的起始时间 " +
-                    std::to_wstring(static_cast<long long>(c.startMs)) +
-                    L" ms 已经超出主计时器时长 " +
-                    std::to_wstring(static_cast<long long>(chart.durationMs)) + L" ms";
+            error = AtFile(L"WM2003", L"clock=" + std::to_wstring(c.number) + L" 的起始时间 " +
+                                  std::to_wstring(static_cast<long long>(c.startMs)) +
+                                  L" ms 已经超出主计时器时长 " +
+                                  std::to_wstring(static_cast<long long>(chart.durationMs)) +
+                                  L" ms");
             return false;
         }
         if (c.endMs > chart.durationMs) {
             c.endMs = chart.durationMs;
         }
         if (c.endMs <= c.startMs) {
-            error = L"clock=" + std::to_wstring(c.number) + L" 的存在时长为 0，什么也播不了";
+            error = AtFile(L"WM2003", L"clock=" + std::to_wstring(c.number) + L" 的存在时长为 0，什么也播不了");
             return false;
         }
     }
@@ -7332,14 +7334,14 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     std::stable_sort(chart.clocks[0].sizes.begin(), chart.clocks[0].sizes.end(), byStart);
     for (size_t i = 1; i < chart.clocks[0].moves.size(); ++i) {
         if (TrackClash(chart.clocks[0].moves, i)) {
-            error = AtLine(chart.clocks[0].moves[i].line,
+            error = AtCode(L"WM7006", chart.clocks[0].moves[i].line,
                                L"movePosition 和同一个窗口的上一段时段重叠了");
             return false;
         }
     }
     for (size_t i = 1; i < chart.clocks[0].sizes.size(); ++i) {
         if (TrackClash(chart.clocks[0].sizes, i)) {
-            error = AtLine(chart.clocks[0].sizes[i].line,
+            error = AtCode(L"WM7006", chart.clocks[0].sizes[i].line,
                                L"controlSize 和同一个窗口的上一段时段重叠了");
             return false;
         }
@@ -7421,7 +7423,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             any = true;
         }
         if (!any) {
-            error = AtLine(g.line, L"操作组 " + std::to_wstring(g.number) + L" 没有任何语句");
+            error = AtCode(L"WM6003", g.line, L"操作组 " + std::to_wstring(g.number) + L" 没有任何语句");
             return false;
         }
         g.hasRange = true;
@@ -7448,7 +7450,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 continue;
             }
             if (cur.startMs < prev.endMs) {
-                error = AtLine(cur.line, L"animateParameter 对同一个参数的时段重叠了");
+                error = AtCode(L"WM7006", cur.line, L"animateParameter 对同一个参数的时段重叠了");
                 return false;
             }
         }
@@ -7473,7 +7475,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 continue;
             }
             if (cur.startMs < prev.endMs) {
-                error = AtLine(cur.line, L"animateParameter 对一个对象的同一参数时段重叠了");
+                error = AtCode(L"WM7006", cur.line, L"animateParameter 对一个对象的同一参数时段重叠了");
                 return false;
             }
         }

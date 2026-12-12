@@ -35,6 +35,77 @@ const std::vector<CodeInfo> kCodes = {
     { L"WM1009", Level::Error, L"多余的花括号" },
     { L"WM1010", Level::Error, L"尖括号位置错" },
     { L"WM1011", Level::Error, L"位置不对" },
+    { L"WM1012", Level::Error, L"标记冲突" },
+    { L"WM1013", Level::Error, L"插件语句展开失败" },
+
+    // WM2xxx -- time: how it is written, whether the span makes sense, the header.
+    { L"WM2001", Level::Error, L"时间写法不对" },
+    { L"WM2002", Level::Error, L"时间区间反了" },
+    { L"WM2003", Level::Error, L"计时器时长 0" },
+    { L"WM2004", Level::Error, L"头字段取值不对" },
+    { L"WM2005", Level::Error, L"头字段数值越界" },
+    { L"WM2006", Level::Error, L"缺 BPM" },
+
+    // WM3xxx -- numbers and the ranges they have to sit in.
+    { L"WM3001", Level::Error, L"不是数字" },
+    { L"WM3002", Level::Error, L"数字或单位不对" },
+    { L"WM3003", Level::Error, L"数值越界" },
+    { L"WM3004", Level::Error, L"编号越界" },
+    { L"WM3005", Level::Error, L"比值越界" },
+
+    // WM4xxx -- windows: declaring, binding, addressing.
+    { L"WM4001", Level::Error, L"窗口没声明" },
+    { L"WM4002", Level::Error, L"窗口重复定义" },
+    { L"WM4003", Level::Error, L"窗口声明不完整" },
+    { L"WM4004", Level::Error, L"绑定参数不对" },
+    { L"WM4005", Level::Error, L"窗口标记用错" },
+    { L"WM4006", Level::Error, L"窗口初始状态缺失" },
+
+    // WM5xxx -- objects, shapes, templates.
+    { L"WM5001", Level::Error, L"对象没声明" },
+    { L"WM5002", Level::Error, L"声明不完整" },
+    { L"WM5003", Level::Error, L"重复定义" },
+    { L"WM5004", Level::Error, L"形状引用不对" },
+    { L"WM5005", Level::Error, L"形状参数不对" },
+    { L"WM5006", Level::Error, L"模板不对" },
+    { L"WM5007", Level::Error, L"图片读不到" },
+    { L"WM5008", Level::Error, L"形状继承不对" },
+
+    // WM6xxx -- groups, tangents, the transform pair.
+    { L"WM6001", Level::Error, L"组号不对" },
+    { L"WM6002", Level::Error, L"组时间区间不对" },
+    { L"WM6003", Level::Error, L"组是空的" },
+    { L"WM6004", Level::Error, L"组重复调整" },
+    { L"WM6005", Level::Error, L"变换块结构不对" },
+    { L"WM6006", Level::Error, L"两条轨迹不一致" },
+    { L"WM6007", Level::Error, L"切线语句不对" },
+    { L"WM6008", Level::Error, L"变换参考不对" },
+    { L"WM6009", Level::Error, L"参考窗口不对" },
+
+    // WM7xxx -- animateParameter, showObject, controlState.
+    { L"WM7001", Level::Error, L"参数名不认识" },
+    { L"WM7002", Level::Error, L"参数重复" },
+    { L"WM7003", Level::Error, L"参数互斥" },
+    { L"WM7004", Level::Error, L"对象引用不对" },
+    { L"WM7005", Level::Error, L"参数值不合法" },
+    { L"WM7006", Level::Error, L"动画重叠" },
+    { L"WM7007", Level::Error, L"这个参数改不了" },
+    { L"WM7008", Level::Error, L"形状插值不对" },
+    { L"WM7009", Level::Error, L"什么都没改" },
+    { L"WM7010", Level::Error, L"多元组写法不对" },
+
+    // WM8xxx -- clocks.
+    { L"WM8001", Level::Error, L"计时器没声明" },
+    { L"WM8002", Level::Error, L"计时器重复定义" },
+    { L"WM8003", Level::Error, L"计时器声明不完整" },
+    { L"WM8004", Level::Error, L"主计时器不可改" },
+    { L"WM8005", Level::Error, L"调整计时器不对" },
+
+    // WM9xxx -- colours, directives, module objects.
+    { L"WM9002", Level::Error, L"颜色声明不对" },
+    { L"WM9003", Level::Error, L"指令不认识" },
+    { L"WM9004", Level::Error, L"模块对象有问题" },
+    { L"WM9005", Level::Error, L"颜色引用写法不对" },
 };
 
 std::wstring& EntryReadable() {

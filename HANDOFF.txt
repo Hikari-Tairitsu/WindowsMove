@@ -3935,3 +3935,68 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
   整份谱面级用 AtFile(L"WMxxxx", msg)。
 - 提醒：AtCode 只吃 (code, line, message)；要带对象和 note 时直接用
   diag::Raise(code, line, column, subject, message, hint, file)。
+
+================================================================================
+2026-12-12 报错码：WM 全段（66 条）迁完
+================================================================================
+
+【一、这轮做了什么】
+- chart.cpp 剩下 333 个报错点全部挂码，裸 AtLine 归零（只剩函数定义和注释里的两处字样）。
+  加上 WM1 的 11 条，谱面语言层共 66 条码。
+  段位：WM1 骨架 / WM2 时间与头字段 / WM3 数字、单位、范围 / WM4 窗口 /
+        WM5 对象与形状 / WM6 组与变换 / WM7 animateParameter / WM8 计时器 /
+        WM9 颜色、指令、模块对象。
+- 施号是脚本做的：先把 333 个 AtLine 站点导成清单，再维护三份「正则|编号」映射，
+  按第一个 ");" 收尾整句匹配，命中就把 AtLine( 换成 AtCode(L"WMxxxx", 。
+  三份映射命中 44 / 28 / 7 组，剩 12 处人工判断。
+- 人工那 12 处：6 个走 why 出参的解析器（NeedLit / TopLit / ParseShapeStateSpec /
+  ExpandStatement / ExpandTrack / ResolveCurve）、两处窗口校验、一处「形状还没声明」、
+  两处「形状被多个对象共用」、一处 px/pt 混插。
+- 4 个 error = L"…" 直接赋值改成带码：<clock=N>{ 块没闭合 → WM1008、
+  Units 是 beat 缺 BPM → WM2006、主计时器没动作 → WM1002、
+  clock 起始时间越界与存在时长为 0 → WM2003。
+- 新增 WM1013（插件语句展开失败）；把「操作组…动画效果已经调整过了」从 WM6003
+  拆成 WM6004，因为 WM6003 的语义是「组是空的」。
+- 文档：docs\ERRORS.md 第 3 节总表补 55 行，新增第 5 节（WM2–WM9 逐条，
+  按 触发 / 真实文案 / 修法 三段写），第 6 节症状反查补 55 条；原来的
+  「逐条说明」拆成第 4 节（PRE 与 WM1）与第 5 节（WM2–WM9），命名规则挪到第 7 节。
+
+【二、踩的坑与裁定】
+- D:\...\Mine\WindowsMove 整个目录中途消失（回收站也没有），未提交的施号全丢。
+  按用户指示改用 Mine\Github\WindowsMove 当工作副本，重做了一遍，命中数与之前完全一致。
+  后果：这个目录同时是工作副本和镜像，原来「镜像只 --ff-only」的约定作废。
+- D 盘满到 0 字节，cl 报 C1085: No space left on device。
+  结论：产物落到别的盘就行——/Fo、/Fe 指过去，源码和 build.bat 不动
+  （E:\DoubaoScratch\tmp\build-e.bat 是这么写的）。后来盘上自己腾出了约 1 GB，
+  又能就地 build.bat。
+- WM3004 与 WM3005 的分界：编号（窗口/对象/计时器/组/形状/颜色）越界归 3004，
+  0–1 的比例（opacity/overlay/zoom）越界归 3005，字段自身的物理上限归 3003。
+- 「只能写在顶层」统一复用 WM1011；「尖括号标记二选一冲突」统一复用 WM1012。
+- 写文档时抄的文案必须回源核对：第一版里「size.w 不能带 px」「图片打不开」
+  「transform 两边动作数量不一致」等五六句是自己编的，回 chart.cpp 逐条改成真文案。
+- animateParameter 的写法以仓库谱面为准：object: obj(0)、parameter: object.x、
+  值不带单位；object.shape.spikes 这类形状参数要单独一条语句。
+
+【三、验证】
+- build.bat 就地构建通过，无 error / warning（/W4 /WX）。
+- --selftest [PASS] 0 failure。
+- 仓库 12 张 .wmc --check 无假报。
+- 文档里的每条「说明」都已回 chart.cpp 核对，不存在编造的文案。
+
+【四、下一步】
+1. PLG（插件宿主，src\plugins.cpp 约 20 个点）：ABI 不符、entry 不合规、
+   expand 报错。preproc.cpp 的 Err(origin, what) 还是自由文本，一并看。
+2. BIN（编译产物，src\compiled.cpp 约 50 个点）：.wmb 版本、截断、字段越界。
+3. RUN（播放期，前端）：目标窗口没了、绑定被拒。
+4. 列号：语句级列号还没做，AtCode 只传行号（列为 0）。
+5. 一次列全部诊断：需要解析器错误恢复，不是顺手一步。
+
+【五、下一轮的接口】
+- 加码：src\diagnostics.cpp 的 kCodes 加一条，docs\ERRORS.md 第 3 节加一行；
+  错误级再补第 5 节逐条与第 6 节症状。
+- 挂码：chart.cpp 用 AtCode(L"WMxxxx", line, msg) / AtFile(L"WMxxxx", msg)；
+  别的文件走 diag::Raise(code, line, column, subject, message, hint, file)。
+- 盘满时的构建：E:\DoubaoScratch\tmp\build-e.bat（同源同选项，产物在
+  E:\DoubaoScratch\wmbuild\bin）。
+- 施号脚本仍在 E:\DoubaoScratch\tmp\：apply-all.ps1 + wm-map*.txt，
+  照这个模式迁 PLG / BIN。
