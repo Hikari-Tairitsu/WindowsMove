@@ -47,6 +47,18 @@ inline void SetError(WmError* error, const wchar_t* text) {
     SetError(error, std::wstring(text));
 }
 
+// Names the code this failure should be reported under -- a row of the kernel's
+// own table, "WM3002" for instance. The kernel ignores a code it does not know,
+// so this is never a way to invent a layer: it is how a plugin that is stood in
+// for a kernel verb (`motion` and `movePosition`) keeps reporting under the code
+// the language already documents.
+inline void SetCode(WmError* error, const wchar_t* code) {
+    if (error == nullptr) {
+        return;
+    }
+    error->code = code;
+}
+
 // ---- parameters -------------------------------------------------------------
 
 inline std::wstring TrimCopy(const wchar_t* text) {
@@ -101,6 +113,52 @@ inline bool ParseNumber(const std::wstring& text, double& out) {
     }
     out = value;
     return true;
+}
+
+// ---- numbers with the chart's units -----------------------------------------
+
+// A time literal as the chart would read it (`0.5s`, `4bt`, a bare `220`). The
+// kernel does the reading; this only forwards, with the two fallbacks a plugin
+// should have: no unit service means bare numbers, and a failed read leaves the
+// kernel's own reason in `why`.
+inline bool ParseTime(const WmRequest* request, const std::wstring& text, double& out,
+                      std::wstring& why) {
+    out = 0.0;
+    why.clear();
+    if (request != nullptr && request->units != nullptr && request->units->time != nullptr) {
+        const wchar_t* reason = nullptr;
+        if (request->units->time(request->units->user, text.c_str(), &out, &reason) != 0) {
+            return true;
+        }
+        why = (reason != nullptr) ? std::wstring(reason) : std::wstring(L"时间不对");
+        return false;
+    }
+    if (ParseNumber(text, out)) {
+        return true;
+    }
+    why = L"“" + text + L"” 不是数字";
+    return false;
+}
+
+// A coordinate literal (`120px`, `40pt`, a bare number), read by the kernel.
+inline bool ParseCoord(const WmRequest* request, const std::wstring& text, bool xAxis,
+                       double& out, std::wstring& why) {
+    out = 0.0;
+    why.clear();
+    if (request != nullptr && request->units != nullptr && request->units->coord != nullptr) {
+        const wchar_t* reason = nullptr;
+        if (request->units->coord(request->units->user, text.c_str(), xAxis ? 1 : 0, &out,
+                                   &reason) != 0) {
+            return true;
+        }
+        why = (reason != nullptr) ? std::wstring(reason) : std::wstring(L"坐标不对");
+        return false;
+    }
+    if (ParseNumber(text, out)) {
+        return true;
+    }
+    why = L"“" + text + L"” 不是数字";
+    return false;
 }
 
 // Reads `key` when the chart wrote it. `wrote` reports presence so a caller can

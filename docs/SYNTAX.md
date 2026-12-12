@@ -365,7 +365,7 @@ movePosition(0, 1000, 0, 0, 100, 100)
 
 `transform` 接的是**所有位置动画**：
 
-- 窗口位置：`movePosition`，以及插件提供的轨迹动词（插件写曲线，内核写轨道）。
+- 窗口位置：`movePosition`（由核心插件 `motion` 读参数），以及插件提供的轨迹动词（插件写曲线，内核写轨道）。
 - 窗口的单轴位置：`animateParameter(object: window(N), parameter: x / y)`。一个轴也是一条轨道，可以单独配对，另一轴不动。
 - 对象位置：`animateParameter(object: obj(N), parameter: object.x / object.y, …)`。**`transform` 的意义就是跨坐标系**，对象也不例外：两侧的 x / y 各自在**自己那一侧声明的坐标系**里求值，换算成屏幕像素之后才混合，混合完再换回对象自己的单位（`space: view` 下是相对它的显示窗口，`space: screen` 下是屏幕像素）。所以同一串数字写在 `window(N)` 里会跟着那个窗口的锚点走，写在 `screen` 里就固定在屏幕上。只写一个轴也配对，另一个轴不动。
 - 对象可以自带 `<transform=(…, …)>`，也可以由所在块的 `transform` 盖章，写法与会话同窗口位置一致。
@@ -398,6 +398,7 @@ movePosition(t1, t2, x0, y0, c1x, c1y, c2x, c2y, x1, y1) // 三次贝塞尔
 - 语义是"窗口**中心**沿这条曲线走"：`u` 随时间从 0 到 1，`u` 处的曲线点就是中心。
 - 中间控制点只是牵引，曲线不经过它们。
 - 区间结束后停在**最后一个点**，直到下一条动作；第一条 `movePosition` 之前窗口完全不动。
+- 这句的**参数读法由 `motion` 插件负责**（核心插件，永久开着，谱面不用写 `#plugin`）：它把 `0, 2s, 10px, 20px…` 读成数字，内核再按谱面规则套上时间基准、`<reference>`、`<transform>` 与过渡对。对你没有区别：单位还是 `ms/s/m/bt` 与 `px/pt`，报错还是 `WM3002` / `WM1006`。`move(...)` 是它的短名字。
 
 ### 8.2 `controlSize(t1, t2, w0, h0, w1, h1)`
 

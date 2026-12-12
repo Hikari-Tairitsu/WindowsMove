@@ -24,7 +24,7 @@
 | 项 | 值 |
 | --- | --- |
 | 文件版本 | `v15`（`kVersion = 15`，magic 仍是 `WMB1`） |
-| 插件 ABI | `6`（`WMOVE_PLUGIN_ABI`，`WmEntry` 增两个成员，见第 9 节） |
+| 插件 ABI | `6`（`WMOVE_PLUGIN_ABI`；`WmEntry` 增两个成员，`WmRequest::units` 与 `WmError::code` 也在这一版，见第 9 节） |
 | 读 | 认 `v2`–`v15`，`v15` 之前的事件表当作空 |
 | 写 | 只写 `v15` |
 
@@ -195,6 +195,8 @@ typedef struct WmEntry {
     const wchar_t* const* verbs;   /* 本 entry 提供的动词名，NULL 结尾 */
 } WmEntry;
 ```
+
+ABI 6 已经因为别的两件事落地过一次：`WmRequest::units`（内核的字面量读法，`motion` 用它接管 `movePosition`）与 `WmError::code`（插件可以把失败报回码表里已有的码）。handler 通道和它们共用同一个版本号，所以本节落地时**不需要再动一次 ABI**——`WmEntry` 加两个成员、`plugins.cpp` 装订 handler 表即可。详见 [`PLUGINS.md`](PLUGINS.md) 的 2.6 / 2.8 与第 10 节。
 
 `WmEvent` 给 handler 的是**只读视图**，字段与文件里那条记录一一对应：
 

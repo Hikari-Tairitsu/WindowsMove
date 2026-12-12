@@ -63,7 +63,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 5
+#define WMOVE_PLUGIN_ABI 6
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -127,6 +127,7 @@ typedef struct WmRequest {
     const WmParam* params;      // 可能为 NULL
     int            paramCount;
     double         stepMs;      // 内核的采样步长（4.0）
+    const WmUnits* units;       // 内核的字面量读法，见 2.8；可能为 NULL
 } WmRequest;
 
 typedef struct WmParam { const wchar_t* key; const wchar_t* value; } WmParam;
@@ -168,7 +169,7 @@ typedef struct WmSink {
 ### 2.6 `WmError`
 
 ```c
-typedef struct WmError { wchar_t* text; int capacity; } WmError;
+typedef struct WmError { wchar_t* text; int capacity; const wchar_t* code; } WmError;
 ```
 
 往 `text` 里写**一行中文**，说明"哪里错了"。规矩：
@@ -176,6 +177,7 @@ typedef struct WmError { wchar_t* text; int capacity; } WmError;
 - 写不下就截断，但**别不写**：返回 0 且一个字都没写，内核只能报"插件失败了，没说原因"，那是把调试成本丢给用户。
 - 不要保存这个指针，调用返回后它就失效。
 - 拿到的是你的原话，内核会加上行号与"插件 X 说的"再抛给用户，所以**别在消息里重复插件名和行号**，也别写"error:"。
+- `code` 可选：填一个**内核码表里已有的**码（`WM3002`、`WM1006`…），这条错误就以那个码抛出；内核查不到这个码就忽略，退回 `WM1013`。用处是"这个动词原本由内核实现，现在搬进了插件，但报错不该跟着搬家"——`motion` 就是这么把 `movePosition` 的单位错误仍报成 `WM3002` 的。用 `p::SetCode(error, L"WM3002")`。
 
 ### 2.7 注册函数
 
@@ -192,6 +194,22 @@ extern "C" WMOVE_PLUGIN_EXPORT int wmove_plugin_register(const WmPluginInfo** ou
 - 一个 DLL **只导出这一个符号**。名字写死为 `wmove_plugin_register`。
 - 返回 1 表示握手成功；返回 0 或 `*out` 为空，内核记"注册函数拒绝握手"。
 - 这个函数会在**每次安装扫描时**被调用一次，做轻量检查就好，别在这里读文件、开窗口、起线程。
+
+### 2.8 `WmUnits`：内核的字面量读法
+
+```c
+typedef struct WmUnits {
+    void* user;
+    int (*time)(void* user, const wchar_t* text, double* out, const wchar_t** why);
+    int (*coord)(void* user, const wchar_t* text, int xAxis, double* out, const wchar_t** why);
+} WmUnits;
+```
+
+一个动词要吃谱面写的数字，就得知道 `0.5s`、`4bt`、`120px`、`120pt` 各自是什么意思。这些答案取决于 `Units`、`BPM`、`CoordUnits` 三个头部字段——插件不该知道它们，更不该各抄一份，否则同一个后缀在不同动词里会读出不同的数。所以内核把**读法**递过来，不给**事实**：`time` 把时间字面量读成谱面的时间单位，`coord` 把坐标字面量读成谱面的坐标单位，用的就是内核自己解析语句时那段代码。失败时 `*why` 指向一句可以直接转述的中文（别 free）。
+
+- 只在 `expand` 期间有效，别留指针。`units == NULL` 表示这一步没有这个服务，此时按裸数字处理（`p::ParseNumber`）。
+- `p::ParseTime` / `p::ParseCoord` 已经把这两件事包好了：有服务就转交，没有就退回裸数字。
+- 这套服务让"插件写轨迹、内核管单位"成立。`motion` 就是这样接管 `movePosition` 的：它只负责把参数读成数字，`<reference>`、`<transform>`、过渡对、时间基准仍然归内核。
 
 ---
 
@@ -285,6 +303,7 @@ int ExpandBezierMove(void*, const WmRequest* request, const WmSink* sink, WmErro
 - **一句一条轨迹**：`emit_move` 一条语句调一次。同一窗口的轨迹时间段不能重叠，重叠了内核报错并指出前一段。
 - 你交的是**窗口中心轨迹**，不是左上角；尺寸轨道不归你管。
 - 语句自带的作用域会跟着过来：你的轨迹可以挂在 `<transform:(…)>` 里、可以出现在 `}~>{` 过渡块里，你和内核都不需要为此做任何事。
+- 现成的例子有两个：`path-move`（最小范例）与 `motion`（核心插件，接管 `movePosition`）。后者的参数是带单位的字面量，它用 `p::ParseTime` / `p::ParseCoord` 交给内核读，自己不碰 `Units` / `BPM`。
 
 ### 3.4 `function`：自己的曲线
 
@@ -334,9 +353,9 @@ const WmEntry kEntries[] = {
 | 窗口作用域 | 语句的 `<window=(…)>` | 自己决定打到哪个窗口 |
 | 操作组 | `=[group:N]` 与 `tangent` 在外面套着 | 自己实现缓动 |
 | 采样精度 | `request->stepMs` 只读 | 改步长、自己写时间表 |
-| 单位 | 谱面写的 `1.2s` / `0.5pt` 已在内核侧解析 | 在插件里二次换算单位 |
+| 单位 | `request->units` 把内核的读法交给你（`p::ParseTime` / `p::ParseCoord`） | 自己还原一遍 `Units` / `BPM` / `CoordUnits` 的规则 |
 
-一句话：**你只负责"这条轨迹/这个形状/这条曲线长什么样"，其余全部属于内核**。想让插件知道组区间、缓动曲线？那要等内核把展开推迟到区间算完之后——现在没有。
+一句话：**你只负责"这条轨迹/这个形状/这条曲线长什么样"，其余全部属于内核**。轨迹动词的展开已经挪到头部字段生效之后，所以单位可读；但它仍然发生在段落构建之前，因此插件看不到组区间，也看不到缓动曲线。
 
 ---
 
@@ -441,6 +460,18 @@ easings      = easings.dll
 
 问题清单在 `WindowsMove.exe --plugins` 里能看到：装了什么、每个插件自称什么版本、提供了哪些扩展点、哪些没装上以及为什么。
 
+### 8.4 核心插件
+
+有一类插件**不必写 `#plugin`**，永久开着：它们承担的是"语言本身该有、但内核不再自己留着"的动词。目前只有一个：
+
+| 插件 | 提供 | 说明 |
+| --- | --- | --- |
+| `motion` | `track.movePosition`、`track.move` | 把 `movePosition(0, 2s, 10px, 20px, …)` 的参数读成数字；时间基准、`<reference>`、`<transform>`、过渡对仍归内核 |
+
+- 核心插件只能是**编进程序的**（`AddCoreBuiltin`），不能是 DLL：语言里的动词不能依赖别人有没有拷那个文件。
+- 谱面写 `#plugin motion(1.0)` 不会报错（重复激活被忽略），但真没必要。
+- 因为它是插件，所以它的原生动词和别人的动词走同一条路：`emit_move` → 数字 → 内核写轨道。把 `motion` 换成 DLL 只需要改一行注册调用。
+
 ---
 
 ## 9. 会被拒绝的情形
@@ -452,7 +483,7 @@ easings      = easings.dll
 
 | 情形 | 原话（节选） |
 | --- | --- |
-| ABI 不符 | 插件 ABI 版本不对（插件是 4，程序是 5） |
+| ABI 不符 | 插件 ABI 版本不对（插件是 5，程序是 6） |
 | 没名字 | 插件没有名字 |
 | 没有 entry | 插件 "x" 没有提供任何扩展点 |
 | 重名插件 | 插件 "x" 重复注册 |
@@ -488,6 +519,7 @@ easings      = easings.dll
 | 3 | `emit_text`（statement 通道）；`WM_ENTRY_FUNCTION` 占号但仍拒收 | 插件能加语句、造对象 |
 | 4 | `WmRequest::stepMs`、`WM_ENTRY_TRACK`、`emit_move`（track 通道） | 插件交数字，内核写轨迹行 |
 | 5 | `WmCurveFn` 与 `WmEntry::curve`，function 通道真正开通 | 缓动可以离开内核；`WmEntry` 从 5 个字段变 6 个 |
+| 6 | `WmRequest::units`（`WmUnits` 字面量读法）、`WmError::code` | 插件动词可以吃带单位的谱面数字，并把失败报回内核已有的码；`motion` 借此接管 `movePosition`。事件表的 handler 通道也用这个版本号（见 [`WMB-EVENTS.md`](WMB-EVENTS.md)） |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 

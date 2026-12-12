@@ -11,8 +11,8 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v14；插件 ABI 5；随构建产出的插件三个（`basic-shapes` 1.1、
-`path-move` 1.0、`easings` 1.0），另有一个编进程序的 `star-pack` 1.1；
+当前状态：`.wmb` v15（事件表）；插件 ABI 6；随构建产出的插件三个（`basic-shapes` 1.1、
+`path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.0；
 `--selftest` 全绿。git 远端 `origin` = github.com/Hikari-Tairitsu/WindowsMove，
 只推 `main`（Codeberg 仓已删）；镜像检出在
 `D:\Sort - Disk D\Works\Projects\Mine\Github\WindowsMove`，只 fetch + ff。
@@ -4594,3 +4594,58 @@ ERRORS.md WM6006 删除"一边按比例一边按像素"文案与反查表那一�
 - 还需要一个"核心插件总是开着"的口子（`Plugin::core`，Activate 时强制打开），否则所有
   现有谱面都得补 `#plugin motion(...)`——14 个谱面里 17 处 movePosition，自测里另有一批。
 - 未做。等用户选 ABI 6 还是接受退化，再动。
+
+================================================================================
+2026-12-12 movePosition 归插件：ABI 6 的 units 服务 + 核心插件 motion
+================================================================================
+
+用户指令：movePosition 已归属插件层，"它的实现甚至应该是插件的事"。本轮把它做完，
+顺手把插件管理方案里最缺的两块补齐（核心插件、SDK 的单位服务）。
+
+一、ABI 6 两处新增（都已在代码里）
+- `WmRequest::units`（新类型 `WmUnits`）：`time` / `coord` 两个函数指针，把谱面字面量
+  读成谱面自己的单位。内核不给事实（Units / BPM / CoordUnits / 虚拟屏尺寸），只给读法，
+  所以同一个后缀在插件动词里与在语句里必然一致。`units == NULL` = 这一步没服务，退回裸数字。
+- `WmError::code`：插件可以指定一个**码表里已有的**码作为这次失败的名义码；内核用
+  `diag::FindCode` 校验，查不到就忽略、退回 `WM1013`。这是"动词搬家、码不搬家"的机制。
+- SDK：`include/wmove_plugin_util.h` 加 `ParseTime` / `ParseCoord` / `SetCode`。
+- 事件表的 handler 通道也用这个版本号，写进 `docs/WMB-EVENTS.md` 第 9 节：那一轮落地时
+  不必再动 ABI。
+
+二、核心插件
+- `Plugin::core` + `AddCoreBuiltin(info, error)`；`Activate` 先无条件打开所有 core 插件；
+  `AddPlugin` 多一个 `bool core = false` 参数（DLL 装载路径不变）。
+- 核心插件只能编进程序：DLL 可能被删，语言里的动词不能跟着消失。
+
+三、`motion`（`src/builtin_plugins.cpp`，与 `star-pack` 并列的内置插件）
+- 条目：`track.movePosition`、`track.move`，同一个 expand。
+- 它就是原来内核里那段文本解析：切参数 → 前两个走 `ParseTime`、其余交替走 `ParseCoord`
+  → `emit_move`。报错原文照抄内核旧话术，并 `SetCode(WM1006 / WM3002)`。
+- 内核 `chart.cpp` 的 `moveposition/move` 分支只剩"数字 → 轨道"：没有数字就报
+  `WM1013`（`motion` 是核心插件，走到这里只可能是它没注册上）。
+
+四、展开时机：从"扫描语句"挪到"头字段生效之后"
+- 这是本轮唯一的返工点。原来插件轨迹动词在扫描 (`items`) 时就展开，那时 `Units` /
+  `BPM` / `CoordUnits` 还没应用到 chart 上——`timeScale` 与 `vw/vh` 都是后面才算的，
+  `g_units` 拿到的是**上一份谱面**的残值。表现：selftest 13g 的 `100px` 在 percent 谱面里
+  被 0 除，报 `WM3003 坐标超出范围`。
+- 现在扫描阶段只把语句原样收进 `calls`；在 `timeScale` / `vw` / `vh` / `chartPercent`
+  算完之后（`SetUnits` 旁边）统一走一遍 `calls`，`TrackProvided` 命中就 `ExpandTrack`，
+  一条轨迹一个 `Call{name=movePosition, numbers=…}`，然后 `calls.swap(expanded)`。
+- 连带两处判据要跟上：
+  1. `transform` 块"只放位置动画"的检查（`WM6005`）要认插件轨迹动词，否则带 `}~>{` 的
+     `bezierMove` 会被当成"不是位置"；
+  2. 不活跃插件的轨迹动词现在不会进 `ExpandTrack`，所以"由插件 X 提供，先写 #plugin X"
+     的提示改由 `plugins::TrackOwner(name)` 在展开那一步给出（`ExpandTrack` 内部也复用它）。
+- 仍然不能让插件看到组区间或缓动曲线：展开在段落构建之前。
+
+五、验证
+- build `[OK]`（build36/37）；`--selftest` `[PASS] 0 failure`。
+- 14 个谱面 `--check` 0 失败、`--diff` 全部 `0.00 px`（含 `pair-multi.wmc` 新加的第三对）。
+- 报错码回归：`movePosition(0, 1x, 10, 10, 100, 100)` → `WM3002`（原文照旧）；
+  `movePosition(0, 1000, 10, 10)` → `WM1006`（原文照旧），行号指向谱面行。
+- `--plugins` 仍只列 DLL（内置插件不列，属既有行为）。
+
+六、口径
+- `movePosition` 的**参数读法**归 `motion`；**时间基准 / `<reference>` / `<transform>` /
+  过渡对 / 行生成**仍归内核。插件写数字，内核写表，这条分工没有变。

@@ -597,6 +597,71 @@ bool LiteralToChartCoord(const NumberLiteral& lit, bool xAxis, bool chartPercent
 }
 
 
+// The chart's unit rules, offered to plugins while this chart is being walked
+// (`WmUnits` in wmove_plugin.h). It is deliberately the same two functions the
+// parser calls for a hand-written statement, so a plugin verb cannot drift from
+// the language: `0.5s` is read once, here, and never re-implemented.
+struct UnitsState {
+    double timeScale = 1.0;   // ms per chart time unit
+    double bpm = 0.0;
+    bool   percent = false;   // CoordUnits: percent?
+    double vw = 0.0;          // what a percent means, from the virtual screen
+    double vh = 0.0;
+};
+
+UnitsState g_units;
+
+int UnitsTime(void*, const wchar_t* text, double* out, const wchar_t** why) {
+    if (text == nullptr || out == nullptr) {
+        if (why != nullptr) {
+            *why = L"时间不是数字";
+        }
+        return 0;
+    }
+    NumberLiteral lit;
+    if (!ParseLiteral(std::wstring(text), lit)) {
+        if (why != nullptr) {
+            *why = L"时间不是数字";
+        }
+        return 0;
+    }
+    const wchar_t* reason = nullptr;
+    if (!LiteralToChartTime(lit, g_units.timeScale, g_units.bpm, *out, reason)) {
+        if (why != nullptr) {
+            *why = reason != nullptr ? reason : L"时间单位不对";
+        }
+        return 0;
+    }
+    return 1;
+}
+
+int UnitsCoord(void*, const wchar_t* text, int xAxis, double* out, const wchar_t** why) {
+    if (text == nullptr || out == nullptr) {
+        if (why != nullptr) {
+            *why = L"坐标不是数字";
+        }
+        return 0;
+    }
+    NumberLiteral lit;
+    if (!ParseLiteral(std::wstring(text), lit)) {
+        if (why != nullptr) {
+            *why = L"坐标不是数字";
+        }
+        return 0;
+    }
+    const wchar_t* reason = nullptr;
+    if (!LiteralToChartCoord(lit, xAxis != 0, g_units.percent, g_units.vw, g_units.vh, *out,
+                             reason)) {
+        if (why != nullptr) {
+            *why = reason != nullptr ? reason : L"坐标单位不对";
+        }
+        return 0;
+    }
+    return 1;
+}
+
+const WmUnits kUnits = { nullptr, &UnitsTime, &UnitsCoord };
+
 bool ParseInteger(const std::wstring& text, int& value) {
     double v = 0.0;
     if (!ParseNumber(text, v)) {
@@ -4617,30 +4682,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
         }
 
-        // A plugin's own motion verb. It is expanded here, where the statement's
-        // scope -- clock, windows, group, reference, transform -- is already
-        // resolved, because that is what makes the result indistinguishable from
-        // a hand-written move: the plugin writes the trajectory, the kernel writes
-        // the row, and the compiler never hears about the plugin.
-        const std::wstring ncVerb = Lower(rawName);
-        if (plugins::TrackProvided(ncVerb)) {
-            std::vector<std::vector<double>> tracks;
-            std::wstring why;
-            std::vector<std::pair<std::wstring, std::wstring>> params;
-            params.emplace_back(std::wstring(), args);
-            if (!plugins::ExpandTrack(ncVerb, params, kDefaultStepMs, tracks, why)) {
-                error = AtCode(L"WM1013", firstLine, why);
-                return false;
-            }
-            for (std::vector<double>& one : tracks) {
-                Call made = nc;
-                made.name = L"movePosition";
-                made.args.clear();
-                made.numbers = std::move(one);
-                calls.push_back(std::move(made));
-            }
-            continue;
-        }
+        // A plugin's own motion verb is left as it was written: it is expanded
+        // after the header is applied, because that is when the chart's unit
+        // rules exist (see the track pass further down).
 
         calls.push_back(std::move(nc));
     }
@@ -4665,9 +4709,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             continue;
         }
         const std::wstring fn = Lower(call.name);
+        // A plugin's track verb is a position animation too: the numbers it
+        // writes are the same six `movePosition` takes.
         const bool isPosition = (fn == L"moveposition" || fn == L"move" ||
                                  fn == L"animateparameter" || fn == L"animate_parameter" ||
-                                 fn == L"animateparam");
+                                 fn == L"animateparam" || plugins::TrackProvided(fn));
         if (!isPosition) {
             error = AtCode(L"WM6005", call.line,
                            L"transform 块里只放位置动画（movePosition / 对象的 x、y），“" +
@@ -4849,6 +4895,54 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     const double vw = static_cast<double>(vs.right - vs.left);
     const double vh = static_cast<double>(vs.bottom - vs.top);
     const bool chartPercent = (chart.coords == CoordUnits::Percent);
+
+    // A plugin verb reads literals with the chart's own unit rules, so the reader
+    // is installed before the statements are expanded -- not while the text is
+    // walked, because `Units` / `BPM` / `CoordUnits` are only settled by now.
+    g_units.timeScale = timeScale;
+    g_units.bpm = chart.bpm;
+    g_units.percent = chartPercent;
+    g_units.vw = vw;
+    g_units.vh = vh;
+    plugins::SetUnits(&kUnits);
+
+    // A plugin's own motion verb is expanded here, once the header has been
+    // applied: a track verb reads literals with the chart's own unit rules, and
+    // `Units` / `BPM` / `CoordUnits` are only settled by now. The expansion keeps
+    // the statement's scope -- clock, windows, group, reference, transform -- so
+    // the result is indistinguishable from a hand-written move: the plugin writes
+    // the trajectory, the kernel writes the row, the compiler never hears of it.
+    {
+        std::vector<Call> expanded;
+        expanded.reserve(calls.size());
+        for (Call& call : calls) {
+            const std::wstring verb = Lower(call.name);
+            if (!plugins::TrackProvided(verb)) {
+                expanded.push_back(std::move(call));
+                continue;
+            }
+            std::vector<std::vector<double>> tracks;
+            std::wstring why;
+            std::wstring whyCode;
+            std::vector<std::pair<std::wstring, std::wstring>> params;
+            params.emplace_back(std::wstring(), call.args);
+            if (!plugins::ExpandTrack(verb, params, kDefaultStepMs, tracks, why, whyCode)) {
+                // The plugin may name the code it fails under (motion quotes
+                // WM3002 / WM1006 so a moved verb still reports as it always
+                // did); WM1013 is the fallback for a plugin with no code to give.
+                error = AtCode(whyCode.empty() ? L"WM1013" : whyCode.c_str(), call.line, why);
+                return false;
+            }
+            for (std::vector<double>& one : tracks) {
+                Call made = call;
+                made.name = L"movePosition";
+                made.args.clear();
+                made.numbers = std::move(one);
+                expanded.push_back(std::move(made));
+            }
+        }
+        calls.swap(expanded);
+    }
 
     auto CoordValue = [&](const std::wstring& text, bool xAxis, double& out) -> bool {
         NumberLiteral lit;
@@ -7191,32 +7285,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 clock->sizes.push_back(std::move(seg));
             }
         } else if (fn == L"moveposition" || fn == L"move") {
-            std::vector<double> v;
-            size_t ordinal = 0;
-            if (!call.numbers.empty()) {
-                // A plugin's trajectory: already numbers, already in the chart's
-                // units (it was told to speak `movePosition`). Units, reference
-                // and transform are applied right below, the same as for a move
-                // somebody typed.
-                v = call.numbers;
-            } else {
-                for (const std::wstring& part : parts) {
-                    double n = 0.0;
-                    bool ok = false;
-                    if (ordinal < 2) {
-                        ok = TimeValue(part, n);
-                    } else {
-                        ok = CoordValue(part, ((ordinal - 2) % 2) == 0, n);
-                    }
-                    if (!ok) {
-                        error = AtCode(L"WM3002", call.line, L"movePosition 的“" + part +
-                                                      L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
-                        return false;
-                    }
-                    v.push_back(n);
-                    ++ordinal;
-                }
+            // Numbers only. The text side -- arguments, `ms` / `s` / `m` / `bt`,
+            // `px` / `pt` -- belongs to the `motion` plugin, which reads it with
+            // the very same unit rules the rest of the language uses and hands
+            // back numbers through `emit_move`. Reaching this branch without
+            // numbers therefore means no plugin wrote the trajectory, which with
+            // `motion` being core can only be a build where it failed to register.
+            if (call.numbers.empty()) {
+                error = AtCode(L"WM1013", call.line,
+                               L"movePosition 的轨迹要由 motion 插件读成数字，现在没有任何插件提供它");
+                return false;
             }
+            const std::vector<double>& v = call.numbers;
             if (v.size() < 6 || (v.size() - 2) % 2 != 0) {
                 error = AtCode(L"WM1006", call.line, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");
                 return false;

@@ -24,6 +24,13 @@ std::vector<std::size_t>& Active() {
     return active;
 }
 
+// The chart parser's literal reader, handed to plugins through WmRequest::units
+// while a chart is being walked. Null between compiles.
+const WmUnits*& UnitService() {
+    static const WmUnits* units = nullptr;
+    return units;
+}
+
 // Plugin and entry names are matched without regard to case, the same way every
 // verb and key in a chart is. A plugin is free to spell its own name as it likes
 // (`basicRow`); the chart may write `basicrow`.
@@ -104,7 +111,8 @@ const wchar_t* Refusal(Kind kind) {
 
 } // namespace
 
-bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error) {
+bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error,
+               bool core) {
     const std::wstring who = info.name != nullptr ? std::wstring(info.name) : std::wstring();
     const std::wstring where = origin.empty() ? std::wstring(L"built in") : origin;
     if (info.abi != WMOVE_PLUGIN_ABI) {
@@ -141,6 +149,7 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
     }
     plugin.abi = info.abi;
     plugin.origin = where;
+    plugin.core = core;
 
     for (int i = 0; i < info.entryCount; ++i) {
         const WmEntry& raw = info.entries[i];
@@ -224,6 +233,12 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
 bool AddBuiltin(const WmPluginInfo& info, std::wstring& error) {
     return AddPlugin(info, L"built in", error);
 }
+
+bool AddCoreBuiltin(const WmPluginInfo& info, std::wstring& error) {
+    return AddPlugin(info, L"built in", error, true);
+}
+
+void SetUnits(const WmUnits* units) { UnitService() = units; }
 
 namespace {
 
@@ -385,6 +400,14 @@ bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error) 
     for (Plugin& plugin : Table()) {
         for (Entry& entry : plugin.entries) {
             entry.used = false;
+        }
+    }
+    // Core plugins first, and without asking: they carry verbs the kernel used to
+    // have in itself, so "declared or not" cannot be left to the chart. A chart
+    // that never writes `movePosition` simply never uses the entry.
+    for (std::size_t i = 0; i < Table().size(); ++i) {
+        if (Table()[i].core) {
+            Active().push_back(i);
         }
     }
     for (const PluginRequirement& need : needs) {
@@ -561,6 +584,17 @@ bool TrackProvided(std::wstring_view name) {
         }
     }
     return false;
+}
+
+std::wstring TrackOwner(std::wstring_view name) {
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Track && SameName(entry.name, name)) {
+                return plugin.name;
+            }
+        }
+    }
+    return std::wstring();
 }
 
 std::vector<std::wstring> ActiveTrackNames() {
@@ -946,20 +980,19 @@ bool ExpandStatement(std::wstring_view name,
 bool ExpandTrack(std::wstring_view name,
                  const std::vector<std::pair<std::wstring, std::wstring>>& params,
                  double stepMs, std::vector<std::vector<double>>& moves,
-                 std::wstring& why) {
+                 std::wstring& why, std::wstring& code) {
     moves.clear();
+    why.clear();
+    code.clear();
     const Entry* entry = Find(Kind::Track, name);
     if (entry == nullptr) {
-        for (const Plugin& plugin : Table()) {
-            for (const Entry& e : plugin.entries) {
-                if (e.kind == Kind::Track && SameName(e.name, name)) {
-                    why = L"语句 “" + std::wstring(name) + L"” 由插件 “" + plugin.name +
-                          L"” 提供，谱面最前面写 #plugin " + plugin.name;
-                    return false;
-                }
-            }
+        const std::wstring owner = TrackOwner(name);
+        if (!owner.empty()) {
+            why = L"语句 “" + std::wstring(name) + L"” 由插件 “" + owner +
+                  L"” 提供，谱面最前面写 #plugin " + owner;
+        } else {
+            why = L"不认识的语句 “" + std::wstring(name) + L"”";
         }
-        why = L"不认识的语句 “" + std::wstring(name) + L"”";
         return false;
     }
 
@@ -977,6 +1010,9 @@ bool ExpandTrack(std::wstring_view name,
     // The table resolution belongs to the kernel; a plugin that emits one row per
     // step reads it here instead of picking its own number.
     request.stepMs = (stepMs > 0.0) ? stepMs : kDefaultStepMs;
+    // The chart's own unit rules, so a track verb can take `4s` and `120px`
+    // without re-implementing `Units`, `BPM` and `CoordUnits`.
+    request.units = UnitService();
 
     SinkState state;
     state.moves = &moves;
@@ -986,13 +1022,19 @@ bool ExpandTrack(std::wstring_view name,
     sink.emit_move = &SinkMoveTrack;
 
     wchar_t message[512] = L"";
-    WmError error{ message, static_cast<int>(std::size(message)) };
+    WmError error{ message, static_cast<int>(std::size(message)), nullptr };
 
     const int ok = entry->expand(entry->user, &request, &sink, &error);
     if (ok == 0) {
         why = message[0] != L'\0' ? std::wstring(message)
                                   : L"语句 “" + std::wstring(name) +
                                         L"” 的插件报告失败但没说原因";
+        // A plugin may name the code it fails under, but only from the kernel's
+        // table: quoting "WM3002" keeps a moved verb reporting as it always did,
+        // while an invented code is dropped rather than printed.
+        if (error.code != nullptr && diag::FindCode(error.code) != nullptr) {
+            code = error.code;
+        }
         moves.clear();
         return false;
     }

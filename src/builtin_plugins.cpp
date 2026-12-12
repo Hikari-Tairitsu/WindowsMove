@@ -9,9 +9,12 @@
 #include <cmath>
 #include <cwchar>
 #include <cwctype>
+#include <string>
+#include <vector>
 
 #include "plugins.h"
 #include "wmove_plugin.h"
+#include "wmove_plugin_util.h"
 
 namespace wmove::plugins {
 namespace {
@@ -130,6 +133,67 @@ const WmPluginInfo kStarPack = {
     &ReadPentagram,
 };
 
+// motion -- the verbs that write a trajectory, kept out of the kernel.
+//
+// `movePosition` (and its short form `move`) used to be parsed by the kernel: it
+// read the arguments, resolved `ms` / `s` / `m` / `bt` and `px` / `pt`, and wrote
+// a move track. The text side is now here, so the kernel only ever sees numbers.
+// What stayed in the kernel is what the kernel owns anyway -- the clock's time
+// base, `<reference>`, `<transform>`, the pair bookkeeping and the rows in the
+// .wmb -- and the unit suffixes are not re-implemented either: `request->units`
+// is the kernel's own reader, so `0.5s` means here exactly what it means in any
+// other statement.
+//
+// This entry is core: it is active for every chart without a `#plugin` line. A
+// language verb cannot depend on a file that somebody may not have copied.
+int ExpandMovePosition(void*, const WmRequest* request, const WmSink* sink, WmError* error) {
+    if (request == nullptr || sink == nullptr || sink->emit_move == nullptr) {
+        return 0;
+    }
+    const std::vector<std::wstring> parts =
+        wmove::plugin::SplitArgs(wmove::plugin::RawArgs(request));
+    if (parts.size() < 6 || (parts.size() - 2) % 2 != 0) {
+        wmove::plugin::SetCode(error, L"WM1006");
+        wmove::plugin::SetError(
+            error, L"movePosition 需要写成 movePosition(t1, t2, x0, y0, x1, y1[, ...])，坐标至少两组");
+        return 0;
+    }
+    std::vector<double> numbers;
+    numbers.reserve(parts.size());
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        double value = 0.0;
+        std::wstring why;
+        const bool ok = (i < 2)
+                            ? wmove::plugin::ParseTime(request, parts[i], value, why)
+                            : wmove::plugin::ParseCoord(request, parts[i], ((i - 2) % 2) == 0,
+                                                        value, why);
+        if (!ok) {
+            wmove::plugin::SetCode(error, L"WM3002");
+            wmove::plugin::SetError(
+                error, L"movePosition 的“" + parts[i] +
+                           L"”不是数字，或单位不对（时间可用 ms/s/m/bt，坐标可用 px/pt）");
+            return 0;
+        }
+        numbers.push_back(value);
+    }
+    sink->emit_move(sink->user, numbers.data(), static_cast<int>(numbers.size()));
+    return 1;
+}
+
+const WmEntry kMotionEntries[] = {
+    { L"movePosition", WM_ENTRY_TRACK, nullptr, &ExpandMovePosition, nullptr },
+    { L"move", WM_ENTRY_TRACK, nullptr, &ExpandMovePosition, nullptr },
+};
+
+const WmPluginInfo kMotion = {
+    WMOVE_PLUGIN_ABI,
+    L"motion",
+    L"1.0",
+    kMotionEntries,
+    static_cast<int>(sizeof(kMotionEntries) / sizeof(kMotionEntries[0])),
+    nullptr,
+};
+
 bool g_registered = false;
 std::wstring g_problem;
 
@@ -142,6 +206,12 @@ void RegisterBuiltins() {
     g_registered = true;
     InstallShapeFallback();
     std::wstring error;
+    // `motion` first: it is core, so a failure here is the more serious one and
+    // the message kept for the self test should be about the verb the language
+    // cannot lose.
+    if (!AddCoreBuiltin(kMotion, error)) {
+        g_problem = error;
+    }
     if (!AddBuiltin(kStarPack, error)) {
         // A built-in failing its own contract is a programming error. It is kept
         // instead of printed so the self test can fail on it; a user never sees a

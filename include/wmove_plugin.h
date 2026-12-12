@@ -23,6 +23,12 @@
  * cannot. `expand` is therefore mandatory for every entry; `render` is only a
  * hook for the program-mode drawing path and never a substitute for baking.
  *
+ * One thing the kernel does hand over is its reading of a literal: `WmUnits` in
+ * `WmRequest` converts `0.5s`, `4bt`, `120px` and `120pt` into the chart's own
+ * numbers, so a plugin verb can speak the same units as the rest of the
+ * language without copying `Units`, `BPM` and `CoordUnits` into itself. That is
+ * a service, not a leak: the plugin still cannot see the values behind it.
+ *
  * Precision is not part of the bargain. Sample spacing belongs to the kernel
  * alone (4 ms is the convention; a chart may trade smoothness for size). A
  * plugin emits geometry, text or bytes -- never samples and never a step size.
@@ -71,8 +77,11 @@ extern "C" {
 #endif
 
 /* Bumped whenever the structs below change shape. A plugin built against a
- * different number is refused at load time rather than called into. */
-#define WMOVE_PLUGIN_ABI 5
+ * different number is refused at load time rather than called into.
+ *
+ * 6 -- `WmRequest::units`, `WmError::code` (and, on the playback side, the
+ *      handler table described in docs/WMB-EVENTS.md). */
+#define WMOVE_PLUGIN_ABI 6
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -106,6 +115,31 @@ typedef struct WmParam {
     const wchar_t* value;
 } WmParam;
 
+/* The kernel's reading of one literal, offered back to a plugin.
+ *
+ * A plugin that writes a verb taking the chart's numbers (`movePosition(0, 4s,
+ * 120px, 40px, ...)`) has to know what a suffix means, and that answer depends on
+ * facts the plugin does not have and should not have: `Units`, `BPM`, and
+ * `CoordUnits`. Copying those rules into a plugin would let one verb drift from
+ * the rest of the language, so the kernel hands over the *conversion* instead of
+ * the facts: `time` turns a time literal into the chart's own time unit, `coord`
+ * turns a coordinate literal into the chart's own coordinate unit, and both are
+ * the very code the kernel's parser uses for a hand-written statement. A
+ * failure writes a ready-to-show reason through `why` (do not free it).
+ *
+ * Owned by the kernel and valid only during `expand`. A plugin must not keep the
+ * pointer, and must treat `units == NULL` as "no unit service in this step" and
+ * fall back to bare numbers (`5`, `-120.5`). */
+typedef struct WmUnits {
+    void* user;
+    /* Returns 1 on success; 0 with `*why` set when the text is not a time, or is
+     * a time in a unit the chart cannot use. */
+    int (*time)(void* user, const wchar_t* text, double* out, const wchar_t** why);
+    /* `xAxis` picks which span a percent means. Returns 1 on success. */
+    int (*coord)(void* user, const wchar_t* text, int xAxis, double* out,
+                 const wchar_t** why);
+} WmUnits;
+
 typedef struct WmRequest {
     const wchar_t*   name;       /* entry name without the kind prefix */
     int              kind;       /* WmEntryKind */
@@ -122,6 +156,9 @@ typedef struct WmRequest {
      * emits continuous geometry (control points, times) does not have to care --
      * the kernel samples it. */
     double           stepMs;
+    /* The kernel's literal reader (see WmUnits above), or NULL when this step
+     * has none. Read-only, valid for the duration of the call. */
+    const WmUnits*   units;
 } WmRequest;
 
 /* Where a plugin writes its result. Coordinates are the chart's 0..1 box space
@@ -174,6 +211,12 @@ typedef struct WmSink {
 typedef struct WmError {
     wchar_t* text;
     int      capacity;
+    /* Optional: a code from the kernel's own table -- "WM3002" for "not a number
+     * or wrong unit", say -- used in place of the generic "a plugin's statement
+     * failed to expand". The kernel checks the code against its table and ignores
+     * one it does not know, so quoting a code is always safe and never invents a
+     * new layer. Leave NULL when the fault is the plugin's own business. */
+    const wchar_t* code;
 } WmError;
 
 /* Returns 1 on success, 0 on failure (fill `error` if you can). Never throws

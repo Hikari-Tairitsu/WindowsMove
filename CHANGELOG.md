@@ -17,6 +17,16 @@
 
 ## 2026-12-12
 
+### `movePosition` 搬进核心插件 `motion`，ABI 6
+
+- 内核里 `movePosition` 的**文本解析**（参数、`ms/s/m/bt`、`px/pt`）整段删掉，改由编进程序的插件 `motion` 提供（`track.movePosition` / `track.move`）。内核只收数字，`emit_move` 那条通道本来就是这么约定的。
+- 新增"核心插件"：`Plugin::core` + `AddCoreBuiltin`。核心插件**不需要 `#plugin`**，`Activate` 时直接打开——语言里的动词不能依赖别人有没有拷某个 DLL。
+- ABI 6 新增 `WmRequest::units`（`WmUnits`）：插件把字面量交回内核读，`Units` / `BPM` / `CoordUnits` 的规则只有一份，插件不必、也无法自己还原。SDK 里配 `p::ParseTime` / `p::ParseCoord`。
+- ABI 6 新增 `WmError::code`：插件指定一个码表里已有的码作为这次失败的名义码，内核查不到就忽略。`motion` 用它把参数错误仍报成 `WM3002` / `WM1006`——动词搬家，码不搬家。
+- 插件轨迹动词的展开从"扫描语句时"挪到"头字段生效之后"：单位要等 `Units` / `BPM` / `CoordUnits` 定下来才可读。过渡块里的轨迹动词现在按"位置动画"受理（`WM6005` 的判据加了 `TrackProvided`）。
+- 新增 `plugins::TrackOwner`：只为把"这个动词要 `#plugin X`"的提示留在原地。
+- 验证：build `[OK]`；`--selftest` 0 failure；14 个谱面 `--check` / `--compile` / `--diff` 全过、偏差 0.00；`movePosition(0, 1x, …)` 仍报 `WM3002`，参数不足仍报 `WM1006`。
+
 ### 过渡对：窗口的单轴位置也能配对
 
 - `animateParameter(object: window(N), parameter: x / y)` 现在可以写在 `transform` 的 `{}` 里：一个轴就是一条轨道，两块各写一遍即可，另一轴不动。以前这句会被 `WM6005` 拒绝（"单轴参数配不成位置对"）。

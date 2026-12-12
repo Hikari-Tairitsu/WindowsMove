@@ -49,6 +49,11 @@ struct Plugin {
     PluginVersion version;
     int           abi = 0;
     std::wstring  origin;        // "built in" or the DLL path
+    // A core plugin is on for every chart, declared or not: it carries a part of
+    // the language the kernel no longer keeps in itself (`motion`, which reads
+    // `movePosition`). Only built-ins can be core -- a DLL can be removed from
+    // disk, and a language verb that disappears with a file is not a language.
+    bool          core = false;
     std::vector<Entry> entries;
     // Playback side of the plugin's own bytes; null means "never emits chunks".
     int (*read_chunk)(const wchar_t* name, const void* data, size_t size, WmError* error) =
@@ -59,8 +64,12 @@ struct Plugin {
 // through here, so the checks -- abi, empty names, duplicate entries, an entry
 // whose kind this kernel cannot dispatch -- are the same for either.
 // `origin` is what the listing shows: "built in", or the DLL's file name.
-bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error);
+bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error,
+               bool core = false);
 bool AddBuiltin(const WmPluginInfo& info, std::wstring& error);
+// Same, but the plugin is a core one: activated by presence alone (see
+// Plugin::core). Only for entries the language would otherwise lose.
+bool AddCoreBuiltin(const WmPluginInfo& info, std::wstring& error);
 
 // Installs the plugins listed in <exe>\plugins\plugins.txt: one `name = file.dll`
 // per line, `//` comments. Loaded once, on first use.
@@ -143,6 +152,9 @@ bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstri
 // statement's clock, windows, group, reference and transform are known, asks
 // here before reporting an unknown verb.
 bool TrackProvided(std::wstring_view name);
+// The plugin that provides track.<name>, active or not; empty when nobody does.
+// Used to tell "no such verb" apart from "that verb needs a #plugin line".
+std::wstring TrackOwner(std::wstring_view name);
 std::vector<std::wstring> ActiveTrackNames();
 
 // Runs track.<name>(params) and collects the trajectories it emits. Each one is
@@ -153,7 +165,13 @@ std::vector<std::wstring> ActiveTrackNames();
 bool ExpandTrack(std::wstring_view name,
                  const std::vector<std::pair<std::wstring, std::wstring>>& params,
                  double stepMs, std::vector<std::vector<double>>& moves,
-                 std::wstring& why);
+                 std::wstring& why, std::wstring& code);
+
+// The kernel's own literal reader, offered to plugins through `WmRequest::units`
+// (see `WmUnits` in wmove_plugin.h). The chart parser installs it before the
+// statements are walked, so a plugin verb reads `0.5s` and `120px` exactly as a
+// hand-written statement would. Pass NULL to withdraw the service.
+void SetUnits(const WmUnits* units);
 
 // True when some known plugin (active or not) provides function.<name>. The
 // kernel has one curve of its own (linear); everything else in `tangent(mod: …)`
