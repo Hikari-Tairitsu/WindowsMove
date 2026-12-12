@@ -1,0 +1,1011 @@
+#include "plugins.h"
+
+#include <algorithm>
+#include <cwchar>
+#include <cwctype>
+
+#include "diagnostics.h"
+#include "platform/file.h"
+#include "platform/plugin.h"
+#include "platform/system.h"
+#include "shapegen.h"
+
+namespace wmove::plugins {
+namespace {
+
+std::vector<Plugin>& Table() {
+    static std::vector<Plugin> table;
+    return table;
+}
+
+// Indices into Table() of the plugins the current chart turned on.
+std::vector<std::size_t>& Active() {
+    static std::vector<std::size_t> active;
+    return active;
+}
+
+// Plugin and entry names are matched without regard to case, the same way every
+// verb and key in a chart is. A plugin is free to spell its own name as it likes
+// (`basicRow`); the chart may write `basicrow`.
+bool SameName(std::wstring_view a, std::wstring_view b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Plugin* FindKnown(std::wstring_view name) {
+    for (Plugin& p : Table()) {
+        if (SameName(p.name, name)) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+// Which active plugin owns `kind.name`; used to file the bytes it emits.
+std::wstring OwnerOf(Kind kind, std::wstring_view name) {
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == kind && SameName(entry.name, name)) {
+                return Table()[index].name;
+            }
+        }
+    }
+    return std::wstring();
+}
+
+} // namespace
+
+const wchar_t* KindName(Kind kind) {
+    switch (kind) {
+        case Kind::Shape:     return L"shape";
+        case Kind::Style:     return L"style";
+        case Kind::Template:  return L"template";
+        case Kind::Statement: return L"statement";
+        case Kind::Render:    return L"render";
+        case Kind::Function:  return L"function";
+        case Kind::Track:     return L"track";
+    }
+    return L"?";
+}
+
+namespace {
+
+// One install problem, stamped with its code. There is no chart line to point at
+// here -- the fault is in a DLL or in plugins.txt -- so the "file" is the DLL, and
+// the renderer drops the source line and the caret on its own.
+std::wstring Problem(const wchar_t* code, const std::wstring& file, std::wstring message,
+                     std::wstring hint = std::wstring()) {
+    return diag::Raise(code, 0, 0, std::wstring(), std::move(message), std::move(hint), file);
+}
+
+// Why a kind cannot be installed even though the contract names it. An entry the
+// kernel accepts and then never calls is a promise nobody keeps: the chart would
+// parse, nothing would happen, and the plugin author would have no way to find
+// out. Better to refuse the plugin and say what is missing.
+const wchar_t* Refusal(Kind kind) {
+    switch (kind) {
+        case Kind::Style:
+            return L"内核没有特效层，style 声明了也不会被调用";
+        case Kind::Template:
+            return L"模板是编译层的东西（按模板复制出一个新对象），由内核自己展开，插件不能加";
+        case Kind::Render:
+            return L"程序模式的分层绘制还没有接插件，render 声明了也不会被调用";
+        default:
+            return nullptr;
+    }
+}
+
+} // namespace
+
+bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error) {
+    const std::wstring who = info.name != nullptr ? std::wstring(info.name) : std::wstring();
+    const std::wstring where = origin.empty() ? std::wstring(L"built in") : origin;
+    if (info.abi != WMOVE_PLUGIN_ABI) {
+        error = Problem(L"PLG2001", where,
+                        L"插件 ABI 版本不对（插件是 " + std::to_wstring(info.abi) + L"，程序是 " +
+                        std::to_wstring(WMOVE_PLUGIN_ABI) + L"）",
+                        L"用当前的 include/wmove/plugin.h 重新编译插件");
+        return false;
+    }
+    if (who.empty()) {
+        error = Problem(L"PLG2002", where, L"插件没有名字",
+                        L"WmPluginInfo::name 要指向一个非空的窄字符串");
+        return false;
+    }
+    if (info.entries == nullptr || info.entryCount <= 0) {
+        error = Problem(L"PLG2003", where, L"插件 “" + who + L"” 没有提供任何扩展点",
+                        L"entryCount 至少为 1，否则这个插件没有任何用处");
+        return false;
+    }
+    if (FindKnown(who) != nullptr) {
+        error = Problem(L"PLG2004", where, L"插件 “" + who + L"” 重复注册",
+                        L"同一个名字只能注册一次；换名字，或删掉多余的 DLL");
+        return false;
+    }
+
+    Plugin plugin;
+    plugin.name = who;
+    plugin.versionText = info.version != nullptr ? info.version : L"";
+    if (!ParsePluginVersion(plugin.versionText, plugin.version)) {
+        error = Problem(L"PLG2005", where,
+                        L"插件 “" + plugin.name + L"” 的版本 “" + plugin.versionText + L"” 看不懂",
+                        L"版本写成 1.2 或 1.2+（+ 表示不低于）");
+        return false;
+    }
+    plugin.abi = info.abi;
+    plugin.origin = where;
+
+    for (int i = 0; i < info.entryCount; ++i) {
+        const WmEntry& raw = info.entries[i];
+        if (raw.name == nullptr || raw.name[0] == L'\0') {
+            error = Problem(L"PLG3001", where, L"插件 “" + plugin.name + L"” 有一个扩展点没写名字",
+                            L"WmEntry::name 不能为空");
+            return false;
+        }
+        Entry entry;
+        entry.name = raw.name;
+        entry.kind = static_cast<Kind>(raw.kind);
+        if (entry.kind == Kind::Function) {
+            // The one kind that bakes nothing: a curve is a function of progress,
+            // and the kernel is the side that owns the sampling clock. Demanding
+            // an `expand` here would ask the plugin to duplicate rows the kernel
+            // is about to write anyway.
+            if (raw.curve == nullptr) {
+                error = Problem(L"PLG3002", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 声称是 function，却没有给出曲线函数",
+                                L"function 要填 WmEntry::curve，把进度映射成缓动值");
+                return false;
+            }
+        } else {
+            if (raw.expand == nullptr) {
+                // The whole bargain rests on this: a plugin that cannot bake
+                // cannot be carried into a .wmb, so it is not accepted at all.
+                error = Problem(L"PLG3003", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 没有提供 expand（编译期烘焙），插件必须自己完成这件事",
+                                L"填 WmEntry::expand；只有 function 可以只给曲线");
+                return false;
+            }
+            if (raw.curve != nullptr) {
+                error = Problem(L"PLG3004", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 不是 function，却给了曲线函数",
+                                L"曲线只属于 function 扩展点，其余种类删掉 curve 字段");
+                return false;
+            }
+        }
+        if (entry.kind != Kind::Shape && entry.kind != Kind::Style &&
+            entry.kind != Kind::Template && entry.kind != Kind::Statement &&
+            entry.kind != Kind::Render && entry.kind != Kind::Function &&
+            entry.kind != Kind::Track) {
+            error = Problem(L"PLG3005", where,
+                            L"插件 “" + plugin.name + L"” 的 “" + raw.name + L"” 类型编号 " +
+                            std::to_wstring(raw.kind) + L" 不认识",
+                            L"用 WmKind 里列出的编号");
+            return false;
+        }
+        if (const wchar_t* why = Refusal(entry.kind); why != nullptr) {
+            error = Problem(L"PLG3006", where,
+                            L"插件 “" + plugin.name + L"” 提供了 " +
+                            std::wstring(KindName(entry.kind)) + L"." + raw.name + L"，可是 " + why +
+                            L"：这一版不收这个扩展点，免得它被接受之后永远不被调用",
+                            L"删掉这个扩展点，或者等内核接上它再接插件");
+            return false;
+        }
+        entry.user = raw.user;
+        entry.expand = raw.expand;
+        entry.render = raw.render;
+        entry.curve = raw.curve;
+        for (const Entry& seen : plugin.entries) {
+            if (seen.kind == entry.kind && SameName(seen.name, entry.name)) {
+                error = Problem(L"PLG3007", where,
+                                L"插件 “" + plugin.name + L"” 重复提供 " +
+                                std::wstring(KindName(entry.kind)) + L"." + entry.name,
+                                L"同一种扩展点里名字不能重复（大小写不敏感）");
+                return false;
+            }
+        }
+        plugin.entries.push_back(std::move(entry));
+    }
+    plugin.read_chunk = info.read_chunk;
+
+    Table().push_back(std::move(plugin));
+    return true;
+}
+
+bool AddBuiltin(const WmPluginInfo& info, std::wstring& error) {
+    return AddPlugin(info, L"built in", error);
+}
+
+namespace {
+
+std::vector<std::wstring>& Problems() {
+    static std::vector<std::wstring> problems;
+    return problems;
+}
+
+std::wstring TrimText(const std::wstring& text) {
+    const auto isSpace = [](wchar_t ch) {
+        return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n' || ch == L'\uFEFF';
+    };
+    std::size_t begin = 0;
+    while (begin < text.size() && isSpace(text[begin])) {
+        ++begin;
+    }
+    std::size_t end = text.size();
+    while (end > begin && isSpace(text[end - 1])) {
+        --end;
+    }
+    return text.substr(begin, end - begin);
+}
+
+// Registers the DLL named by one line of the installation list. Everything that
+// can go wrong here is recorded, not fatal: a chart that names this plugin will
+// say what is wrong in its own words, and a chart that never mentions it will
+// not notice at all.
+void InstallLine(const std::wstring& directory, const std::wstring& declared,
+                 const std::wstring& file) {
+    const std::wstring path = platform::JoinPath(directory, file);
+    if (!platform::FileExists(path)) {
+        Problems().push_back(Problem(L"PLG1001", file,
+                                     L"安装单里写了 “" + file + L"”，可是 " + directory +
+                                     L" 里没有这个文件",
+                                     L"把 DLL 复制过去，或者删掉 plugins.txt 里的这一行"));
+        return;
+    }
+    WmRegisterFn registration = nullptr;
+    std::wstring error;
+    if (!platform::LoadPluginModule(path, registration, error)) {
+        Problems().push_back(Problem(L"PLG1002", file, L"载入失败：" + error,
+                                     L"检查位数（x64 程序只认 x64 DLL）和依赖的 DLL"));
+        return;
+    }
+    const WmPluginInfo* info = nullptr;
+    if (registration == nullptr || registration(&info) == 0 || info == nullptr) {
+        Problems().push_back(Problem(L"PLG1003", file,
+                                     L"的注册函数拒绝握手（wmove_plugin_register 返回 0）",
+                                     L"插件要导出一个 wmove_plugin_register，成功时返回非 0"));
+        return;
+    }
+    if (!declared.empty() && (info->name == nullptr || declared != info->name)) {
+        Problems().push_back(Problem(L"PLG1004", file,
+                                     L"安装单写的是 “" + declared + L"”，但 “" + file + L"” 自称 “" +
+                                     (info->name != nullptr ? std::wstring(info->name) : std::wstring()) +
+                                     L"”，没有注册（可能拿错了文件）",
+                                     L"把 plugins.txt 里的名字改成插件自称的那个"));
+        return;
+    }
+    if (!AddPlugin(*info, file, error)) {
+        Problems().push_back(L"“" + file + L"” 没有被接受：" + error);
+    }
+}
+
+} // namespace
+
+std::wstring InstallDirectory() {
+    return platform::JoinPath(platform::ExecutableDir(), L"plugins");
+}
+
+const std::vector<std::wstring>& InstalledProblems() {
+    LoadInstalled();
+    return Problems();
+}
+
+void LoadInstalled() {
+    static bool once = false;
+    if (once) {
+        return;
+    }
+    once = true;
+    const std::wstring directory = InstallDirectory();
+    const std::wstring index = platform::JoinPath(directory, L"plugins.txt");
+    if (!platform::FileExists(index)) {
+        return;   // nothing installed is a perfectly normal state
+    }
+    std::vector<char> bytes;
+    std::wstring error;
+    if (!platform::ReadAllBytes(index, bytes, error)) {
+        Problems().push_back(Problem(L"PLG1005", L"plugins.txt", L"读不了安装单 " + index + L"：" + error,
+                                     L"检查文件权限，或者删掉它（不装插件也能跑）"));
+        return;
+    }
+    const std::wstring text = platform::DecodeText(bytes);
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        std::size_t end = text.find_first_of(L"\r\n", pos);
+        if (end == std::wstring::npos) {
+            end = text.size();
+        }
+        std::wstring line = text.substr(pos, end - pos);
+        pos = end + 1;
+        const std::size_t comment = line.find(L"//");
+        if (comment != std::wstring::npos) {
+            line.erase(comment);
+        }
+        line = TrimText(line);
+        if (line.empty()) {
+            continue;
+        }
+        std::wstring declared;
+        std::wstring file = line;
+        const std::size_t equals = line.find(L'=');
+        if (equals != std::wstring::npos) {
+            declared = TrimText(line.substr(0, equals));
+            file = TrimText(line.substr(equals + 1));
+        }
+        if (file.size() >= 2 && file.front() == L'"' && file.back() == L'"') {
+            file = file.substr(1, file.size() - 2);
+        }
+        if (file.empty()) {
+            Problems().push_back(Problem(L"PLG1006", L"plugins.txt",
+                                         L"安装单里有一行没写文件名：" + line,
+                                         L"写成 名字.dll 或 插件名=名字.dll"));
+            continue;
+        }
+        InstallLine(directory, declared, file);
+    }
+}
+
+std::size_t Known() {
+    LoadInstalled();
+    return Table().size();
+}
+
+std::vector<Plugin> List() {
+    LoadInstalled();
+    return Table();
+}
+
+// `easings(1.0+)` — the requirement as the chart wrote it, for the subject of a
+// diagnostic. Quoting the plugin's own name is what makes the message actionable
+// without reading the line again.
+std::wstring NeedText(const PluginRequirement& need) {
+    std::wstring text = need.name;
+    if (!need.version.empty()) {
+        text += L"(" + need.version + L")";
+    }
+    return text;
+}
+
+bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error) {
+    LoadInstalled();
+    RegisterBuiltins();
+    Active().clear();
+    ClearChunks();
+    // Usage is per activation: the same plugin declared by the next chart starts
+    // from zero again.
+    for (Plugin& plugin : Table()) {
+        for (Entry& entry : plugin.entries) {
+            entry.used = false;
+        }
+    }
+    for (const PluginRequirement& need : needs) {
+        const Plugin* plugin = nullptr;
+        for (const Plugin& p : Table()) {
+            if (SameName(p.name, need.name)) {
+                plugin = &p;
+                break;
+            }
+        }
+        if (plugin == nullptr) {
+            error = diag::Raise(L"PRE3006", need.line, need.column, NeedText(need),
+                                L"没有安装（程序里找不到这个名字）",
+                                L"把 DLL 放进 plugins\\ 并在 plugins.txt 登记，或者删掉这条声明",
+                                need.file);
+            return false;
+        }
+        PluginVersion want;
+        if (!ParsePluginVersion(need.version, want)) {
+            error = diag::Raise(L"PRE3004", need.line, need.column, NeedText(need),
+                                L"版本只能写成 1.2 或 1.2+（+ 表示不低于）",
+                                L"把括号里的版本改成 1.2 或 1.2+", need.file);
+            return false;
+        }
+        if (!PluginVersionSatisfied(want, plugin->version)) {
+            error = diag::Raise(L"PRE3007", need.line, need.column, NeedText(need),
+                                L"要的是 " + DescribePluginVersion(want) + L"，装的是 " +
+                                    plugin->versionText,
+                                L"换上满足要求的 DLL，或者把声明的版本改成装着的那个",
+                                need.file);
+            return false;
+        }
+        std::size_t index = 0;
+        for (std::size_t i = 0; i < Table().size(); ++i) {
+            if (SameName(Table()[i].name, plugin->name)) {
+                index = i;
+                break;
+            }
+        }
+        if (std::find(Active().begin(), Active().end(), index) == Active().end()) {
+            Active().push_back(index);
+        }
+    }
+    return true;
+}
+
+void Deactivate() { Active().clear(); }
+
+namespace {
+
+// Bridges the shape registry's request to the plugin contract: the registry
+// speaks shapegen::Param, a plugin speaks WmParam, and neither needs to know the
+// other exists.
+bool PluginShapeFallback(const shapegen::Request& request,
+                         std::vector<platform::PathOp>& out, std::wstring& why) {
+    std::vector<std::pair<std::wstring, std::wstring>> params;
+    params.reserve(request.params.size());
+    for (const shapegen::Param& param : request.params) {
+        params.emplace_back(param.key, param.value);
+    }
+    return BuildShape(request.type, params, out, why);
+}
+
+} // namespace
+
+void InstallShapeFallback() { shapegen::SetFallback(&PluginShapeFallback); }
+
+bool IsActive(std::wstring_view name) {
+    for (const std::size_t index : Active()) {
+        if (SameName(Table()[index].name, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ReportUnused(const std::vector<PluginRequirement>& needs) {
+    for (const PluginRequirement& need : needs) {
+        // Only the entry chart is judged. A library declares what its objects may
+        // need, and the chart that includes it cannot edit that line: pointing at
+        // it would be advice the reader has no way to take.
+        if (!need.file.empty()) {
+            continue;
+        }
+        const Plugin* plugin = FindKnown(need.name);
+        if (plugin == nullptr) {
+            continue;   // a name nobody provides already failed at Activate
+        }
+        bool used = false;
+        for (const Entry& entry : plugin->entries) {
+            used = used || entry.used;
+        }
+        if (used) {
+            continue;
+        }
+        diag::Diagnostic dead;
+        dead.code = L"PRE3008";
+        dead.file = need.file;
+        dead.line = need.line;
+        dead.column = need.column;
+        dead.subject = NeedText(need);
+        dead.message = L"声明了它，这份谱面却没有用到它的任何东西";
+        dead.hint = L"删掉这条 #plugin，或者补上要用它的语句";
+        diag::Report(dead);
+    }
+}
+
+const Entry* Find(Kind kind, std::wstring_view name) {
+    for (const std::size_t index : Active()) {
+        for (Entry& entry : Table()[index].entries) {
+            if (entry.kind == kind && SameName(entry.name, name)) {
+                entry.used = true;
+                return &entry;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool ShapeProvided(std::wstring_view name) {
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Shape && SameName(entry.name, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool StatementProvided(std::wstring_view name) {
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Statement && SameName(entry.name, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<std::wstring> ActiveStatementNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Statement) {
+                names.push_back(entry.name);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+std::vector<std::wstring> ActiveShapeNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Shape) {
+                names.push_back(entry.name);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool TrackProvided(std::wstring_view name) {
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Track && SameName(entry.name, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<std::wstring> ActiveTrackNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Track) {
+                names.push_back(entry.name);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool CurveProvided(std::wstring_view name) {
+    const std::wstring key = CurveKey(name);
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Function && CurveKey(entry.name) == key) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<std::wstring> ActiveCurveNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Function) {
+                names.push_back(entry.name);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool BindCurve(std::wstring_view name, WmCurveFn* curve, void** user, std::wstring& why) {
+    const std::wstring key = CurveKey(name);
+    for (const std::size_t index : Active()) {
+        for (Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Function && CurveKey(entry.name) == key) {
+                entry.used = true;
+                if (curve != nullptr) {
+                    *curve = entry.curve;
+                }
+                if (user != nullptr) {
+                    *user = entry.user;
+                }
+                return true;
+            }
+        }
+    }
+
+    // Two different mistakes, two different sentences: a curve this program has
+    // never heard of, and a curve that is sitting in a plugin the chart did not
+    // turn on. Saying "unknown" for the second one would send the author looking
+    // for a typo where there is none.
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& candidate : plugin.entries) {
+            if (candidate.kind == Kind::Function && CurveKey(candidate.name) == key) {
+                why = L"缓动 “" + std::wstring(name) + L"” 由插件 “" + plugin.name +
+                      L"” 提供，这份谱面没有写 #plugin " + plugin.name +
+                      L"（插件装好了不等于打开了）";
+                return false;
+            }
+        }
+    }
+    why = L"不认识的缓动 “" + std::wstring(name) +
+          L"”：内核只有 linear，其它曲线要靠插件提供（先 #plugin 一个，再写它的名字）";
+    return false;
+}
+
+std::wstring CurveKey(std::wstring_view raw) {
+    std::wstring key;
+    for (const wchar_t ch : raw) {
+        const wchar_t lower = static_cast<wchar_t>(std::towlower(ch));
+        if ((lower >= L'a' && lower <= L'z') || (lower >= L'0' && lower <= L'9')) {
+            key.push_back(lower);
+        }
+    }
+    return key;
+}
+
+namespace {
+
+// The C sink the kernel hands to a plugin: it appends to a PathOp vector and
+// keeps nothing else, so a plugin's output is pure data the moment it lands.
+struct SinkState {
+    std::vector<platform::PathOp>* out = nullptr;
+    std::wstring plugin;                  // who to file emitted chunks under
+    std::wstring text;                    // statement expansions only
+    std::vector<std::vector<double>>* moves = nullptr;   // track expansions only
+    std::wstring trackProblem;            // why a trajectory was refused
+};
+
+void SinkMove(void* user, double x, double y) {
+    platform::PathOp op;
+    op.cmd = platform::PathCmd::Move;
+    op.p[0] = platform::PathPoint{ x, y };
+    static_cast<SinkState*>(user)->out->push_back(op);
+}
+
+void SinkLine(void* user, double x, double y) {
+    platform::PathOp op;
+    op.cmd = platform::PathCmd::Line;
+    op.p[0] = platform::PathPoint{ x, y };
+    static_cast<SinkState*>(user)->out->push_back(op);
+}
+
+void SinkQuad(void* user, double cx, double cy, double x, double y) {
+    platform::PathOp op;
+    op.cmd = platform::PathCmd::Quad;
+    op.p[0] = platform::PathPoint{ cx, cy };
+    op.p[1] = platform::PathPoint{ x, y };
+    static_cast<SinkState*>(user)->out->push_back(op);
+}
+
+void SinkCubic(void* user, double c1x, double c1y, double c2x, double c2y, double x,
+               double y) {
+    platform::PathOp op;
+    op.cmd = platform::PathCmd::Cubic;
+    op.p[0] = platform::PathPoint{ c1x, c1y };
+    op.p[1] = platform::PathPoint{ c2x, c2y };
+    op.p[2] = platform::PathPoint{ x, y };
+    static_cast<SinkState*>(user)->out->push_back(op);
+}
+
+void SinkClose(void* user) {
+    platform::PathOp op;
+    op.cmd = platform::PathCmd::Close;
+    static_cast<SinkState*>(user)->out->push_back(op);
+}
+
+// `emit_number` still has no home. It was meant for style widths and template
+// defaults, and both of those are refused at registration until the kernel can
+// dispatch them, so nothing consults it. Accepting a number and dropping it
+// would be a silent lie; a plugin that writes one gets nothing back.
+void SinkNumber(void*, const wchar_t*, double) {}
+
+std::vector<PluginChunk>& ChunkList() {
+    static std::vector<PluginChunk> chunks;
+    return chunks;
+}
+
+void SinkChunk(void* user, const wchar_t* name, const void* data, size_t size) {
+    if (name == nullptr || data == nullptr) {
+        return;
+    }
+    const SinkState* state = static_cast<const SinkState*>(user);
+    PluginChunk chunk;
+    chunk.plugin = state->plugin;
+    chunk.name = name;
+    const unsigned char* first = static_cast<const unsigned char*>(data);
+    chunk.bytes.assign(first, first + size);
+    ChunkList().push_back(std::move(chunk));
+}
+
+// The expansion text. Several calls are concatenated, so a plugin may write one
+// statement at a time without keeping a buffer of its own.
+void SinkText(void* user, const wchar_t* statements) {
+    if (statements == nullptr) {
+        return;
+    }
+    SinkState* state = static_cast<SinkState*>(user);
+    if (!state->text.empty() && state->text.back() != L'\n') {
+        state->text += L'\n';
+    }
+    state->text += statements;
+}
+
+// The trajectory sink. Numbers arrive already in the chart's units, in the same
+// order `movePosition` takes them; the kernel resolves them later, so this only
+// checks the shape -- a trajectory needs at least two times and two points, and
+// its points have to be whole pairs.
+void SinkMoveTrack(void* user, const double* numbers, int count) {
+    SinkState* state = static_cast<SinkState*>(user);
+    if (state->moves == nullptr || numbers == nullptr) {
+        return;
+    }
+    if (count < 6 || (count - 2) % 2 != 0) {
+        state->trackProblem =
+            L"插件交上来的轨迹要写成 t1, t2, x0, y0, … （两个时间 + 至少两对坐标），现在是 " +
+            std::to_wstring(count) + L" 个数";
+        return;
+    }
+    state->moves->emplace_back(numbers, numbers + count);
+}
+
+} // namespace
+
+const std::vector<PluginChunk>& Chunks() { return ChunkList(); }
+
+void ClearChunks() { ChunkList().clear(); }
+
+bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error) {
+    LoadInstalled();
+    RegisterBuiltins();
+    for (const CompiledPlugin& file : manifest) {
+        Plugin* plugin = FindKnown(file.name);
+        if (plugin == nullptr) {
+            error = Problem(L"PLG5001", file.name,
+                            L"这份 .wmb 用了插件 “" + file.name + L"”，但程序里没有安装",
+                            L"把那个插件放进 plugins\\ 并登记，或者用不带它的版本重新编译");
+            return false;
+        }
+        PluginVersion want;
+        if (!file.version.empty()) {
+            if (!ParsePluginVersion(file.version, want)) {
+                error = Problem(L"PLG5002", file.name,
+                                L"编译文件里插件 “" + file.name + L"” 的版本 “" + file.version +
+                                L"” 看不懂",
+                                L"这份 .wmb 的版本字段坏了，重新 --compile 一次");
+                return false;
+            }
+            if (!PluginVersionSatisfied(want, plugin->version)) {
+                error = Problem(L"PLG5003", file.name,
+                                L"这份 .wmb 要插件 “" + file.name + L"” 的 " +
+                                DescribePluginVersion(want) + L"，装的是 " + plugin->versionText,
+                                L"换上满足要求的 DLL，或者用当前版本重新编译谱面");
+                return false;
+            }
+        }
+        if (file.chunks.empty()) {
+            continue;
+        }
+        if (plugin->read_chunk == nullptr) {
+            error = Problem(L"PLG5004", file.name,
+                            L"这份 .wmb 带着插件 “" + file.name +
+                            L"” 的数据，但这个插件没有提供读取入口",
+                            L"插件要填 WmPluginInfo::read_chunk");
+            return false;
+        }
+        for (const PluginChunk& chunk : file.chunks) {
+            wchar_t message[512] = L"";
+            WmError raw{ message, static_cast<int>(std::size(message)) };
+            if (plugin->read_chunk(chunk.name.c_str(), chunk.bytes.data(), chunk.bytes.size(),
+                                   &raw) == 0) {
+                error = Problem(L"PLG5005", file.name,
+                                L"插件 “" + file.name + L"” 读不懂这份 .wmb 里的数据 “" + chunk.name +
+                                L"”" + (message[0] != L'\0' ? std::wstring(L"：") + message : L""),
+                                L"插件的数据格式变了：用同一个版本的插件重新编译");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstring,
+                std::wstring>>& params, std::vector<platform::PathOp>& out,
+                std::wstring& why) {
+    const Entry* entry = Find(Kind::Shape, name);
+    out.clear();
+    if (entry == nullptr) {
+        // Distinguish "no such shape" from "that shape belongs to a plugin the
+        // chart did not declare": the second one is fixable in one line.
+        for (const Plugin& plugin : Table()) {
+            for (const Entry& e : plugin.entries) {
+                if (e.kind == Kind::Shape && SameName(e.name, name)) {
+                    why = L"形状 “" + name + L"” 由插件 “" + plugin.name +
+                          L"” 提供，谱面最前面写 #plugin " + plugin.name;
+                    return false;
+                }
+            }
+        }
+        why = L"不认识的形状 “" + name + L"”";
+        return false;
+    }
+
+    std::vector<WmParam> raw;
+    raw.reserve(params.size());
+    for (const auto& p : params) {
+        raw.push_back(WmParam{ p.first.c_str(), p.second.c_str() });
+    }
+
+    WmRequest request;
+    request.name = entry->name.c_str();
+    request.kind = static_cast<int>(Kind::Shape);
+    request.params = raw.empty() ? nullptr : raw.data();
+    request.paramCount = static_cast<int>(raw.size());
+    request.stepMs = kDefaultStepMs;
+
+    SinkState state;
+    state.out = &out;
+    state.plugin = OwnerOf(Kind::Shape, name);
+    WmSink sink{};
+    sink.user = &state;
+    sink.move_to = &SinkMove;
+    sink.line_to = &SinkLine;
+    sink.quad_to = &SinkQuad;
+    sink.cubic_to = &SinkCubic;
+    sink.close_path = &SinkClose;
+    sink.emit_number = &SinkNumber;
+    sink.emit_chunk = &SinkChunk;
+    sink.emit_text = nullptr;
+
+    wchar_t message[512] = L"";
+    WmError error{ message, static_cast<int>(std::size(message)) };
+
+    const int ok = entry->expand(entry->user, &request, &sink, &error);
+    if (ok == 0) {
+        why = message[0] != L'\0' ? std::wstring(message)
+                                  : L"形状 “" + name + L"” 的插件报告失败但没说原因";
+        out.clear();
+        return false;
+    }
+    if (out.empty()) {
+        why = L"形状 “" + name + L"” 的插件没有画出任何东西";
+        return false;
+    }
+    return true;
+}
+
+bool ExpandStatement(std::wstring_view name,
+                     const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                     std::wstring& text, std::wstring& why) {
+    text.clear();
+    const Entry* entry = Find(Kind::Statement, name);
+    if (entry == nullptr) {
+        for (const Plugin& plugin : Table()) {
+            for (const Entry& e : plugin.entries) {
+                if (e.kind == Kind::Statement && SameName(e.name, name)) {
+                    why = L"语句 “" + std::wstring(name) + L"” 由插件 “" + plugin.name +
+                          L"” 提供，谱面最前面写 #plugin " + plugin.name;
+                    return false;
+                }
+            }
+        }
+        why = L"不认识的语句 “" + std::wstring(name) + L"”";
+        return false;
+    }
+
+    // The plugin gets the arguments as written: it owns this verb's syntax, so
+    // the kernel does not try to be clever about which names are legal.
+    std::vector<WmParam> raw;
+    raw.reserve(params.size());
+    for (const auto& p : params) {
+        raw.push_back(WmParam{ p.first.c_str(), p.second.c_str() });
+    }
+
+    WmRequest request;
+    request.name = entry->name.c_str();
+    request.kind = static_cast<int>(Kind::Statement);
+    request.params = raw.empty() ? nullptr : raw.data();
+    request.paramCount = static_cast<int>(raw.size());
+    request.stepMs = kDefaultStepMs;
+
+    SinkState state;
+    state.plugin = OwnerOf(Kind::Statement, name);
+    WmSink sink{};
+    sink.user = &state;
+    sink.move_to = &SinkMove;
+    sink.line_to = &SinkLine;
+    sink.quad_to = &SinkQuad;
+    sink.cubic_to = &SinkCubic;
+    sink.close_path = &SinkClose;
+    sink.emit_number = &SinkNumber;
+    sink.emit_chunk = &SinkChunk;
+    sink.emit_text = &SinkText;
+
+    wchar_t message[512] = L"";
+    WmError error{ message, static_cast<int>(std::size(message)) };
+
+    const int ok = entry->expand(entry->user, &request, &sink, &error);
+    if (ok == 0) {
+        why = message[0] != L'\0' ? std::wstring(message)
+                                  : L"语句 “" + std::wstring(name) +
+                                        L"” 的插件报告失败但没说原因";
+        return false;
+    }
+    if (state.text.empty()) {
+        why = L"语句 “" + std::wstring(name) + L"” 的插件什么也没展开（它得写出等价的语句）";
+        return false;
+    }
+    text = std::move(state.text);
+    return true;
+}
+
+bool ExpandTrack(std::wstring_view name,
+                 const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                 double stepMs, std::vector<std::vector<double>>& moves,
+                 std::wstring& why) {
+    moves.clear();
+    const Entry* entry = Find(Kind::Track, name);
+    if (entry == nullptr) {
+        for (const Plugin& plugin : Table()) {
+            for (const Entry& e : plugin.entries) {
+                if (e.kind == Kind::Track && SameName(e.name, name)) {
+                    why = L"语句 “" + std::wstring(name) + L"” 由插件 “" + plugin.name +
+                          L"” 提供，谱面最前面写 #plugin " + plugin.name;
+                    return false;
+                }
+            }
+        }
+        why = L"不认识的语句 “" + std::wstring(name) + L"”";
+        return false;
+    }
+
+    std::vector<WmParam> raw;
+    raw.reserve(params.size());
+    for (const auto& p : params) {
+        raw.push_back(WmParam{ p.first.c_str(), p.second.c_str() });
+    }
+
+    WmRequest request;
+    request.name = entry->name.c_str();
+    request.kind = static_cast<int>(Kind::Track);
+    request.params = raw.empty() ? nullptr : raw.data();
+    request.paramCount = static_cast<int>(raw.size());
+    // The table resolution belongs to the kernel; a plugin that emits one row per
+    // step reads it here instead of picking its own number.
+    request.stepMs = (stepMs > 0.0) ? stepMs : kDefaultStepMs;
+
+    SinkState state;
+    state.moves = &moves;
+    state.plugin = OwnerOf(Kind::Track, name);
+    WmSink sink{};
+    sink.user = &state;
+    sink.emit_move = &SinkMoveTrack;
+
+    wchar_t message[512] = L"";
+    WmError error{ message, static_cast<int>(std::size(message)) };
+
+    const int ok = entry->expand(entry->user, &request, &sink, &error);
+    if (ok == 0) {
+        why = message[0] != L'\0' ? std::wstring(message)
+                                  : L"语句 “" + std::wstring(name) +
+                                        L"” 的插件报告失败但没说原因";
+        moves.clear();
+        return false;
+    }
+    if (!state.trackProblem.empty()) {
+        why = state.trackProblem;
+        moves.clear();
+        return false;
+    }
+    if (moves.empty()) {
+        why = L"语句 “" + std::wstring(name) + L"” 的插件没有交出任何轨迹";
+        return false;
+    }
+    return true;
+}
+
+} // namespace wmove::plugins

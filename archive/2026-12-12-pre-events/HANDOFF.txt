@@ -1,0 +1,4257 @@
+========================================================
+读我：这个文件从 2026-12-05 起只管「开发流水 + 交接」
+========================================================
+
+分工（别再往这个文件里堆变更摘要）：
+
+- 对外变更（语法 / 行为 / 格式 / 插件 ABI）→ `CHANGELOG.md`
+- 语法参考 → `docs\SYNTAX.md`
+- 插件编写参考 → `docs\PLUGINS.md`
+- 报错参考 → `docs\ERRORS.md`
+- 示例谱面导览 → `charts\README.md`
+- 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
+
+当前状态：`.wmb` v14；插件 ABI 5；随构建产出的插件三个（`basic-shapes` 1.1、
+`path-move` 1.0、`easings` 1.0），另有一个编进程序的 `star-pack` 1.1；
+`--selftest` 全绿。git 远端 `origin` = github.com/Hikari-Tairitsu/WindowsMove，
+只推 `main`（Codeberg 仓已删）；镜像检出在
+`D:\Sort - Disk D\Works\Projects\Mine\Github\WindowsMove`，只 fetch + ff。
+
+下面是从 2026-11 起的全部历史。新的一节追加在文件最末。
+
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-12-04
+========================================================
+
+【一句话】
+WindowsMove 是一个 C++ / Win32 小工具：把任意一个真实窗口当成"动画模型"，
+用 txt 谱面按时间轴编排它的位置和尺寸，然后播放出来（不是播放视频，是搬真窗口）。
+
+代码位置：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove
+git 仓库：同一个目录（已 git init，remote 未配置），改完记得 commit。
+
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-11-28（编译中间文件一轮）
+========================================================
+
+【本轮新增：txt -> 编译表 -> 播放（两段式流水线）】
+动机：现场解析/求值在复杂谱面（orbit-demo 这种 190+ 段、每段带 <reference=N>）
+会拖帧；用户要求像 C++ 编译到机器码那样，中间加一层“只给播放器看的轨迹表”。
+
+做了什么：
+1) 新增 src/compiled.h / compiled.cpp：
+   - CompiledChart（durationMs/stepMs/loop/units/coords/moves/sizes/clocks/params/
+     targetTitle/windows/samples）、CompiledWindow（index/layer/hasRect/rect/
+     bindingTitle/bindingExact）；
+   - CompileChart(chart, stepMs)：按 stepMs=4ms 逐时间点把所有窗口采样一遍，
+     把 percent->px、beat->ms、clock 本地时间、group+tangent 缓动、<reference=N>
+     参考中心、animateParameter 结果全部烘平成表；
+   - SaveCompiled / LoadCompiled：手写小端二进制，magic "WMB1"(0x31424D57)、
+     version 1，读入校验魔数/版本/尺寸上限；
+   - SampleCompiled：二分/最近行 + 同 flag 线性插值；CompiledLayerOf 取层级。
+   文件头之后每窗口：index(i32)、layer(f64)、hasRect+rect(i32x4)、bindingExact、
+   bindingTitle(wstring)、行数，再跟每行 5 个 i32（flags,x,y,w,h）；
+   flags: 1=位置 2=尺寸 4=仅x 8=仅y。
+2) 播放器 player.h/player.cpp 改成双数据源：Start(const Chart*,...) 与
+   Start(const CompiledChart&,...) 两个重载（后者拷贝一份到 compiledStore_），
+   Begin/InitialRect/LayerOf/SampleAt 分派；层级重排对编译表同样生效。
+3) main.cpp：新增 --compile <txt> [out.wmb]、--check 认 .wmb 后缀（走
+   RunCheckCompiled 打印结构）、--diff <txt>（编译后逐 4ms 比对“直接采样 vs 查表”，
+   偏差 >1px 返回码 2）。--check 文本路径逻辑没动。
+4) ui.cpp：面板可直接载入 .wmb（合成一份最小 Chart 给信息区用，播放走表）；
+   载入 .txt 时也会先 CompileChart 到内存再播（文本仍是面板的权威显示）。
+5) build.bat 与 WindowsMove.vcxproj(.filters) 都加入了 compiled.cpp/.h（不加会链接失败）。
+
+【本轮修掉的三个真 bug（都在编译播放路径上）】
+a) player.h 的 Active() 原来只看 chart_，编译播放永远“未激活”，FrameTick 不
+   Tick、进度停在 0.00 —— 改成 chart_ || compiled_。
+b) Tick()/RealPositionMs() 开头 if(!chart_) return，编译播放同样被挡；改成
+   !chart_ && !compiled_，并抽出 AudioOffsetMs()（编译表无音频偏移，返回 0）。
+c) ui.cpp 的 StartPlay 用 g_chart.Empty() 拦截，编译表合成的 Chart 没有 moves，
+   会被判“还没有谱面” —— 改成 !g_compiledActive && g_chart.Empty()；
+   面板状态栏对 .wmb 单独显示“编译文件：N 窗口 / 步长 / 时长 / 循环”。
+
+【性能：顺手把采样快 200 倍】
+不修这个，--compile charts\orbit-demo.txt 要 26 秒（播放 8 秒的谱）。
+根因：每个带 <reference=N> 的段都会再去算一次参考窗口的完整采样，
+192 段 × 2000 时间点 × 3 窗口 → 近似 O(段数^2)。
+修法：chart.cpp 的 SampleChartDepth 加“同一瞬间备忘”（thread_local 小表，
+每次顶层查询（depth==0）清空，参考 recursion 命中缓存）。
+结果：orbit-demo 编译 0.11 s（快 240 倍），--diff 全 0.00 px；
+自测 84 条仍全过（教训：备忘若跨顶层查询复用，会在 selftest 里因临时 Chart
+对象地址复用而串味——所以必须在 depth==0 清空）。
+
+【本轮的验证记录】
+* Debug build.bat 通过；Release MSBuild 已重跑（见下）。
+* --selftest：84 条 [OK]，0 failure。
+* --check：charts 下 16 个 txt 全部 [OK] parsed。
+* --diff：16 个样例全部通过；15 个 0.00 px，animate-demo 最差 0.50 px（参数动画段插值）。
+* --compile + --check .wmb：orbit-demo 3 窗口 2002 行/窗口、117.5 KB（文本 13.8 KB）；
+  demo 1002 行、19.7 KB（文本 1.3 KB）。
+* 真机播放：.wmb 能起播、进度走、窗口跟随；trace 现在每帧都写（保持段也写），
+  行数≈帧数。txt 与 wmb 两次运行时间轴无法逐帧对齐（两次启动时刻不同），
+  所以“编译是否等价”以 --diff 的离线比对为准，不再靠 trace 对拍。
+* 面板：.wmb 载入后状态栏显示“编译文件”，.txt 载入后播放走内存表。
+
+【遗留 / 下次可以做的】
+* stepMs 目前写死 4ms（CompileChart 默认），没做成 --compile 的参数；
+  要更小体积可以加 --compile-step 或按谱面时长自适应。
+* .wmb 把 percent 与 reference 中心烘成了像素：换分辨率/缩放后旧文件过期，
+  文档已写，但程序没有记录生成时的虚拟屏幕尺寸，也没做校验。
+* 体积仍然是文本的 ~9 倍（每窗口每秒 250 行 × 20 字节）。若在意，可改成
+  “只有变化才写一行 + 时间戳 delta”的行表；播放端本来就是最近行+插值，改造成本不高。
+* 编译表 vs 文本的等价校验目前只有 --diff（位置 + 尺寸），没有覆盖层级、绑定标题；
+  层级/绑定在 --check .wmb 里能打出来，靠人工看。
+* ui 面板载入 .wmb 时信息区“移动段/尺寸段/计时器”显示 0（合成 Chart 没有段），
+  状态栏有编译文件信息，暂时够用。
+
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-11-28（面板“只编译”按钮）
+========================================================
+
+【本轮：面板加「编译为 .wmb」按钮】
+* ui.cpp 新增控件 id kIdCompile = 2005，按钮文字「编译为 .wmb」。
+* 布局动了两处：为了腾出这一行，播放/停止从“各占一整行”改成并排
+  （播放 16,96,96x30；停止 120,96,96x30），编译按钮在 16,130,200x30；
+  列表/绑定/倍速/状态栏坐标都没变，右侧信息区也没动（已截图确认无重叠）。
+* 行为：CompileCurrent() —— 把当前载入的 .txt 用 CompileChart(4ms) 编成
+  同目录同名的 .wmb（SaveCompiled），状态栏回报“N 个窗口 / M 行 / 步长 / 时长”。
+  没有谱面时提示先载入；当前载入的是 .wmb 时按钮直接置灰
+  （RefreshButtons 里按后缀判断），点了也会提示“编译文件不需要再编译”。
+* 与 CLI 的关系：按钮和 --compile 用的是同一个 CompileChart/SaveCompiled，
+  不存在两套产物；区别只是路径取“当前谱面同目录同名”。
+* 验证：脚本启动面板 --play charts\demo.txt → PostMessage WM_COMMAND 2004 停止
+  → 2005 编译，状态栏出现“已编译 demo.wmb：1 个窗口，1002 行（步长 4 ms），共 4.00 s”，
+  charts\demo.wmb 生成 20184 字节；截图确认按钮排布无遮挡。
+* 文档同步：SYNTAX.md 10.3/10.4 补了按钮与“按钮/命令行同源”的说明；PDF 重新生成 17 页。
+* Debug 构建通过、Release 重新生成、--selftest 全过（84 条）。
+
+【维护约定（重要）】
+每次对话结束后都必须回来同步更新这个 HANDOFF.txt：新增的语法、改过的
+文件、新的坑、当前自测状态，都写进来。这份文档的唯一目的，是让"对话丢了、
+换新会话接着干"时能立刻对齐。宁可多写两行，不要跳过。
+
+
+--------------------------------------------------------
+一、当前状态（2026-11-28 最新）
+--------------------------------------------------------
+* Debug 构建：build.bat 通过，产物 bin\WindowsMove.exe
+* Release 构建：MSBuild 通过，产物 bin\Release\WindowsMove.exe
+* 自测：--selftest 全部 [PASS]（0 failure），共 76 条 [OK]
+* 谱面校验：--check charts\ 下全部示例均通过（含 window-scope-demo.txt）
+* README.md 已精简为"项目定位 + 编译运行 + 最小谱面 + 文档索引"，并加了一节
+  灵感来源（谱面逻辑：Arcaea；程序功能：Rhythm Doctor）。语法细节一律在
+  SYNTAX.pdf / SYNTAX.md，不要再往 README 里塞。
+* 语法文档：SYNTAX.md（markdown）、SYNTAX.pdf（13 页 A4，浏览器打印生成）
+* 新增语法糖 controlState(t1, t2, position: (…), size: (…))：一条语句同时生成
+  一段 movePosition + 一段 controlSize，共用同一时间区间（2026-11-28）。
+  实现在 chart.cpp 的语句转换分支（fn == "controlstate"/"state"），
+  只认 position/size 两个关键字，至少给一个，position 偶数个>=4、size 恰好 4 个。
+  自测加了 1 条正向（200 ms -> x=576 w=576）+ 4 条报错用例。
+* addWindow(index: N, x:, y:, width:, height:, layer:)（2026-11-28）：
+  多窗口声明的登记。layer 是浮点 z 轴：layer 大在上；**layer 相同时 index 小的
+  在上**（早期版本写反成"index 大在上"，2026-11-28 已纠正代码注释与全部文档）。
+  只做解析 + 存储（Chart.windows / ChartWindow{index,line,x,y,width,height,layer}，
+  提供 WindowCount() / FindWindow(index)），还没有绑定真实窗口。解析在
+  ParseChartText 的独立 pass（addClock 之后、动作之前），动作循环里 continue 跳过。
+  自测 1 正 + 6 报错。
+* 新增窗口作用域标记 <clock=N, window=(A, B, …)>（2026-11-28，后续追加两条规则）：
+  · 不写 window → 默认窗口 index 0（0 可 addWindow 声明，也可不声明直接用）
+  · 块可嵌套：内侧没写的 clock/window 从外侧继承，内外都写取内侧
+  （嵌套之前写"块不能嵌套"，现已放开；组标记仍只能写在 } 后面）
+  表示接下来的操作打给这些窗口、用计时器 N。可只写 <window=(…)>（时钟默认 0）；
+  单条语句形式管下一行，`<…>{ … }` 形式管整个块；语句自己的标记优先于块级标记。
+  MoveSegment / SizeSegment 各多一个 windows 字段（空 = 未指定）。
+  解析：ClockMark{clock, hasClock, windows} + SplitMarkPart + ParseMark，
+  键名 clock/c/timer/t 与 window/windows/win/w，用第一个括号外的 = 或 : 分隔。
+  校验：编号必须已 addWindow 声明；addWindow/addClock/adjustClock/tangent 不允许
+  带 window 列表；尖括号里不认识的键报"目前只有 clock / window"。
+  --check 的段表在 group 后面多打印 `win=1,2`。
+  自测 1 正向（语句拿 (1,2)、块成员拿 (2)）+ 4 条报错。
+  示例谱面 charts\window-scope-demo.txt。
+* 新增 addClock 的 priority（2026-11-28）：
+  Clock.priority（double，默认 0，±100000，别名 prio/p）。SampleChart 现在先按
+  priority 升序 stable_sort 时钟再逐个采样，所以高优先级时钟后叠加、覆盖低优先级；
+  相同 priority 保持声明顺序（后声明仍胜出）。--check 的 clock 行会打印 priority（非 0 时）。
+  自测：priority 5 的时钟压住主计时器（250 ms 处 x=600），priority -5 被主盖住（x=200）；
+  addClock(number: 2, priority: high) 报错。示例 charts\clock-priority-demo.txt。
+* 新增 animateParameter(t1, t2, …)（2026-11-28）：通用参数动画
+  animateParameter(0, 800, x: (0.2, 0.8))                   窗口中心 x
+  animateParameter(0, 800, window: (2), width: (0.2, 0.4))  指定窗口的宽度
+  animateParameter(0, 2000, clock: 2, bpm: (120, 300))      子计时器 bpm
+  · window 与 clock 二选一；都不写 → 行首 <window=(…)> → 默认窗口 0
+  · x/y/width/height 各自独立，值写 (初值, 末值)；width/height 必须 > 0
+  · x/y 只动一个轴时，另一轴保持窗口当前位置（ChartSample 新增 hasX/hasY/x/y，
+    player.cpp 用当前窗口中心做基准，只覆盖谱面给了的那一轴）
+  · 参数只在区间内生效，区间外不说话（不像 move/size 会 hold 端点）
+  · 指向 clock 时只能改 bpm、必须写在顶层、主计时器不可改；和 adjustClock 共用
+    Clock.params 与重叠检查
+  · 可以带 =<group:N>（作为组成员共用组时间轴与缓动，u 会 clamp 到 0..1）
+  · 同一个 (窗口, 参数) 在同一计时器里不允许区间重叠
+  · 数据结构：Clock.winParams（WindowParamSegment{line,start, end, master*, group,
+    window, prop, from, to}），Chart::ParamAnimCount()；--check 会打印 params 计数
+    和每段 animateParameter 明细（含 win= / 参数名 / from -> to / group）
+  · 播放层目前只驱动绑定的那个窗口，window:2 之类的参数动画只记录、不实际生效
+  · 自测 1 正（x 单轴 250 ms = 960，500 ms 停）+ 7 条报错；示例 charts\animate-demo.txt
+* 改写 animateParameter 的寻址方式（2026-11-28 第二轮）：
+  animateParameter(t1, t2, object: window(0), parameter: x, value: (0.2, 0.8))
+  · object 支持 window(N) / window(1,2) / clock(N)；parameter 支持 x/y/width/height/bpm
+  · value: (from, to) 给初末值，也可以拆成 from: a, to: b；三者都省略时退回简写
+    x: (…) / window: (…) + x: (…) / clock: N + bpm: (…)（旧写法继续可用）
+  · object 与 window/clock 混写报错；parameter 与同名之外的属性键混写报错
+* 主窗口 = 0 号窗口（2026-11-28 第二轮）：
+  · 0 号现在按普通 addWindow 对待，初始状态写
+    addWindow(index: 0, x: 0.05, y: 0.075, width: 0.30, height: 0.25, layer: 0)
+  · addWindow 的 x/y 是左上角，animateParameter 的 x/y 是窗口中心，写 0 号初值时
+    记得把中心值减半个宽高
+  · WindowPlayer::Start 会把窗口先摆到 0 号声明的状态（尺寸也一起），再播第一帧；
+    不声明 0 号则沿用窗口当前状态
+  · 用 animateParameter 打 0 号却没声明 → 报错提示补 addWindow(index: 0, …)
+  · 自测 67 条全 PASS，新增窗口 0 相关正/负用例（object 写错、parameter 不认识、
+    object 与 window 混写、clock 缺 value、0 号未声明）
+* 多窗口语义修正 + 15 秒总览谱面（2026-11-28 第三轮）：
+  · 轨道重叠检查改为「按窗口」判断：同一个计时器里，不同窗口同时各动各的不再报
+    「时间段重叠」；同一窗口仍报错。TrackClash 用 windows 集合求交（空 = 0 号）
+  · SampleChart 新增 windowIndex 参数（默认 0）：每条 move/size/param 语句只对
+    自己点名的窗口说话，因此每个窗口有独立时间轴；--check 的时间表看的是 0 号
+  · 修掉一个真 bug：每个时钟体末尾都会把 center 同步进 x/y，导致后面只改 bpm 的
+    时钟把 animateParameter 写好的 x/y 覆盖回旧中心。现在用 wrotePosition 标记，
+    只有本时钟真的产出位置时才同步
+  · 新增 charts\showcase-15s.txt：15 秒把现有一整套语法串起来（addWindow 0 号、
+    priority、组 + tangent、controlState、抛物线、宽高、单轴 x/y、clock bpm、
+    作用域嵌套、组区间过冲）
+  · 新增 charts\README.md：所有示例的时长与用途表
+* 新增窗口绑定 bindWindow（2026-11-28 第四轮，本轮）：
+  bindWindow(index: N, target: "窗口标题" [, match: fuzzy|exact])
+  · 程序读完 txt 后先算「需要几个窗口」：NeededWindows() = addWindow 声明 ∪
+    bindings ∪ 所有 move/size 语句点到的 windows（空→0）∪ winParams 的 window，
+    排序去重；--check 摘要现在打印 binds : / needs : 两行
+  · 解析是独立 pass（紧跟 addWindow 之后）：WindowBinding{index,line,title,exact}，
+    Chart::bindings + FindBinding(int) + NeededWindows()
+  · 别名：target/title/name/window 都是标题；match 支持 fuzzy/contains/any（默认，
+    包含匹配）与 exact/equal/full（完全一致）；hwnd:/handle: 报「只按标题绑定，
+    hwnd 请在操作面板里手动绑」
+  · 只能写在顶层：不能挂 <window=(…)>、不能带 =<group:N>、index 0~255、
+    同一 index 重复报错并指前一行
+  · 动作循环(逐时钟语句那个大循环)里 bindWindow 必须直接 continue（跳过），
+    否则会被末尾兜底判「不认识的函数」——这条就是本轮最初唯一一条 selftest FAIL
+  · player.h/.cpp 重写成多窗口：WindowTarget{index,hwnd}；
+    Start(chart, targets, speedScale) 内部 std::vector<WindowState>（每窗各自
+    curW/curH/last*/hasApplied），ApplyTo 用 SampleChart(chart, ms, st.index)；
+    窗口被销毁就从列表里丢掉，全没了就 Stop()；BoundCount() 供面板显示
+  · trace 格式变了：ms,index,x,y,w,h,hasSize（没绑的 index 不会出现）
+  · ui.cpp：std::map<int,HWND> g_binds 手动绑定表（重载谱面时清空）、
+    CollectTargets()（手动绑定 > chart FindBinding 按标题 > 0 号回退 Target: 头 >
+    空）、BindingSummary() 信息面板显示「绑定：0→标题 1→(空)」；
+    新增按钮「绑定窗口」(kIdBind=2006)，点它取第一个未绑定 index 进拾取模式；
+    StartPlay 要求至少 1 个窗口，失败文案区分「没有任何窗口被绑定」/
+    「绑定的窗口已经不在」；删掉了 EnsureTarget()
+  · 自测新增：bindWindow 正向 1 条 + 7 条报错（缺 target / 空标题 / 重复 index /
+    index 300 / match strict / hwnd / 带 <window=(1)>）；
+    另加「两个真窗口各走各的」用例（create probe + probe2，同一谱面 0 号往右、
+    1 号往左下、2 号不绑，跑完断言方向和 BoundCount==2 → [OK] two windows
+    drove independently）
+  · --play 真机验证（临时谱 %TEMP%\run_bind.txt，0 号绑 MoveTarget、1 号绑
+    Notepad（fuzzy）、2 号故意不绑）：trace 351 行，index 只有 0/1，最后 3000 ms
+    时 0 号 (922,465) 461x259（带 size，hasSize=1）、1 号 (231,130)（bounceOut
+    落点），2 号一条不出。注意：绑定的窗口被反过来关掉/被杀时，trace 自然只剩
+    还活着的 index
+  · 新增示例 chartsind-demo.txt（0/1 号按标题绑、2 号故意空着）；
+    SYNTAX.md 新增 5.2 / 5.2.1 章（语法表、fuzzy/exact、报错、面板绑定、空窗口），
+    报错表补 9 行、trace 格式说明更新；SYNTAX.pdf 重出为 13 页
+  · 空窗口的细节（是否允许占位、要不要在面板里显示成虚线框）留待后续
+* 面板绑定改成「先选编号、再绑/解绑」（2026-11-28 第五轮，本轮）：
+  · 原来的「选择目标窗口」按钮（kIdPick）和 g_btnPick 已删；g_target 只剩
+    LoadChartFromFile 里按 Target: 头记录一下，不再参与播放
+  · 新增下拉列表 kIdList=2008（CBS_DROPDOWNLIST）：每个 needed index 一行，
+    「0 → MoveTarget」/「2 → (空)」，item data 存 index，
+    SelectedBindIndex() 从 CB_GETCURSEL + CB_GETITEMDATA 取回
+  · 「绑定选中…」(kIdBind=2006) → StartBind()：有选中就用选中编号，没有就退回
+    第一个空编号；拾取后 g_unbound.erase(idx) 并 RefreshBindingList()
+  · 「解绑选中」(kIdUnbind=2007) → UnbindSelected()：g_binds.erase +
+    g_unbound.insert + 刷新列表/信息区，状态栏提示「N 号已解绑：它是空窗口…」
+  · g_unbound（std::set<int>）在 CollectTargets 里排在最前面：命中的 index 直接
+    推一个 hwnd=null 的 target 并 continue，所以解绑能压过谱面的 bindWindow
+  · 载入/重载谱面时 g_binds 和 g_unbound 一起清空（手动绑定只属于当次会话）
+  · 布局：窗口 520x394，g_info 232,12,272x176（信息面板原来会把「进度」那行
+    截掉，已加高）、列表 16,192、绑定/解绑按钮 16/268,226、倍速标签 266、
+    滑条 288、状态栏 328
+  · 真机验证（截图 + SendMessage 2007 模拟点击）：点解绑 1 号后信息区变成
+    「0→MoveTarget 1→(空) 2→(空)」，列表行变「1 → (空)」，状态栏文案正确
+* 新增 <reference=N> 相对坐标（2026-11-28 第六轮，本轮，语义按用户定稿）：
+  <window=(1), reference=0>{ movePosition(...) }
+  · **语义 = 「参考窗口当前位置 + 偏移」**：坐标写成相对参考窗口中心的偏移，
+    (0,0) 正好是参考窗口此刻的中心；偏移单位跟 CoordUnits 走（percent 是屏幕
+    宽高的比例，不是参考窗口的比例；px 是像素）。已被用户明确纠正过一次：
+    第一版做成了「归一化到参考矩形」((0.5,0.5)=参考中心)，已废弃
+  · 尺寸不受参考影响：controlSize / animateParameter 的 width-height 仍是绝对值
+  · 参考取自参考窗口的**当前时刻**位置与尺寸（自己动/缩放，被参考者跟着动），
+    参考链上限 8 层
+  · 解析：ClockMark 加 reference/hasReference，ParseMark 认 reference / ref；
+    Item 尾部加 reference/hasReference；OpenBlock 加 reference（-1=绝对）；
+    pendingReference / pendingHasReference 管单行标记；Call 加 reference。
+    作用域规则同 clock / window（单行 / 块 / 嵌套继承 / 内层覆盖）
+  · 数据：MoveSegment / SizeSegment / WindowParamSegment 各加 int reference=-1
+  · 报错：参考窗口没声明；reference 出现在同一语句 window=(…) 里（"不能是这个
+    语句自己动的窗口"）；只写 <reference=0> 却动默认 0 号（"自己参考自己"）；
+    写在 addWindow/addClock/adjustClock/tangent/bindWindow 上（"只能给排动作的
+    语句用"）
+  · 采样：chart.cpp 匿名命名空间里的 ScreenBox / LocalFrame / FrameOf /
+    LocalToScreenX|Y|W|H。FrameOf 用 SampleChartDepth(chart,t,ref,depth) 取参考
+    窗口当下的中心+尺寸，缺项回落到 addWindow 声明；SampleChart 拆成
+    SampleChartDepth（带 depth）+ 公开 SampleChart(depth=0) 包装。
+    LocalToScreenX = 参考中心 + (x - vs.left)（percent，x 里已经含 vs.left）
+    / + x（px）；LocalToScreenW/H 目前直接返回原值（尺寸不跟参考）
+  · move 的三处（曲线、组 hold、普通 hold）、size 的三处、winParams 四个属性
+    全部接上映射
+  · --check 段表在有参考时追加 ref=N
+  · 自测：正向 1 条（1 号 reference=0 写死 (0,0)，0~2000 ms 每 500 ms 采样，
+    中心与 0 号重合 ±1px；同时断言 1 号尺寸是 0.5 屏宽高，证明尺寸没被缩放）
+    + 4 条报错；76 → 81 条全 PASS
+  · 示例 charts\reference-demo.txt（0 号母窗口漂移，1 号以它中心为原点游走，
+    2 号待在它右侧 0.14 屏宽处上下滑）；真机 --play trace 验证：4000 ms 时
+    0 号 (787,519,538x259) 中心 (1056,648)，1 号 (1171,670,154x65) 中心正好是
+    (1248,702) = 0 号中心 + (192,54)（0.10/0.05 屏宽高）
+* 新增示例 charts\orbit-demo.txt（2026-11-28，负坐标 / 环套环）：
+  0 号不动当锚点；1 号大窗口 <reference=0> 绕它公转 1 圈（半径 0.20/0.22 屏，
+  40 段直线拼圆）；2 号小窗口 <reference=1> 绕大窗口公转 3 圈（96 段，半径
+  0.245/0.215 屏正好贴着大窗口边缘）。偏移全程有正有负。
+  真机 trace（1↔MoveTarget、2↔Notepad）：大窗口中心 x 摆幅 615..1383 = 768px
+  = 2×0.20×1920 ✓；小窗口相对大窗口中心的偏移模长恒为 1（470/232 的椭圆）✓
+  注意：谱面里是逐段 movePosition 拼圆（每段一条语句），不是一条多控制点贝塞尔
+  ——多控制点会变成高阶贝塞尔，画不出圆。
+* 转速交给计时器（2026-11-28，第七轮）：
+  · 修 bug：beat 谱面的 Duration: 之前没按 BPM 换算，被当成毫秒 → 8 拍谱面
+    duration 只有 8ms，播放器每帧都判定"跑完"然后 loop 重来，窗口几乎不动
+    （chart.cpp 里 declaredDuration 现在 *= timeScale；selftest 加一条
+     "Duration 8 beats at 120 BPM = 4000 ms"）
+  · 概念定稿：周期性运动按拍写（一圈 = N 拍），真实速度 = clock.bpm / 基准 bpm，
+    段数只决定圆滑程度、不决定转速；adjustClock 可现场变速
+  · charts\orbit-demo.txt 重写为 beat 版：BPM 120、Duration 16、Loop on；
+    大窗 2 圈/16 拍（clock 1 bpm 120），小窗 6 圈/48 拍（clock 2 bpm 360，
+    本地时间快 3 倍 → 全局同样 16 拍）；第 4~12 拍 adjustClock(120→240) 让转速
+    翻倍。真机 trace：大窗 cx 摆幅 615..1383（半径 384 = 0.20 屏宽 ✓），
+    x 峰值间隔从 ~4000ms 缩到 2365ms（变速生效）
+  · SYNTAX.md 新增 6.4「转速交给计时器」；SYNTAX.pdf 重出（15 页）
+* 窗口层级真正落到桌面（2026-11-28，第八轮）：
+  · 之前 layer 只是解析、存着，播放时完全没执行 —— 所有窗口 z 序保持原样，
+    这就是「层级没实现」的根因
+  · player.h/.cpp：新增 StackOrder(chart, indices)（自底向上排序：
+    layer 升序，同层 index 降序 → 同层 index 小的在上面）与
+    WindowPlayer::ApplyZOrder(force)；WorldState 里缓存 zApplied_，顺序没变就
+    不重复 SetWindowPos
+  · 关键坑：SetWindowPos 的 hwndInsertAfter 是「插到这个窗口**下面**」，第一版
+    从下往上串链结果整条链反了（selftest 直接抓到 FAIL），改成从顶往下：
+    最上面的先 HWND_TOP，其余依次插到前一个后面（= 前一个的下方）
+  · 置顶窗口（WS_EX_TOPMOST）单独一条链，用 HWND_TOPMOST 起头；这样分层管不到
+    置顶窗口，但也不会把两档混在一起
+  · Start 多了 keepAbove 参数（默认 nullptr）：ui.cpp 把自己的面板 hwnd 传进去，
+    链的顶端插在面板之下 → 面板不会被动画窗口盖住（真机验证：MoveTarget 之上
+    依次是 WindowsMove 面板，再往上才是系统窗口）
+  · selftest 新增 2 条（82 → 84）：StackOrder 纯逻辑（layer 0/1/1/2.5 + 同层
+    index 5 3 0 7 → {5,3,0,7}）；真实窗口三层 probe/probe2/probe3 在 0<1<2 的
+    层里，走 GW_HWNDPREV 链断言 2 在 1 之上、1 在 0 之上
+  · SYNTAX.pdf 重出 16 页；SYNTAX.md 5 节补了层级执行规则、面板压在链顶、置顶窗口例外、重排时机
+* 2026-11-28 已迁入 git 仓库 D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，
+  旧目录 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove 已删除；远端
+  https://github.com/Hikari-Tairitsu/WindowsMove.git（main；2026-12-04 起用，Codeberg 仓已按对方规定删除）。
+* 本轮之前的一个坑：main.cpp 曾被 PowerShell 的 Get-Content/Set-Content
+  整文件重写，中文字符串全部变成"UTF-8 字节被 GBK 误解码"的乱码，
+  已用 python 反向还原（逐行 encode('gbk').decode('utf-8')）+ 手补 11 行，
+  现在文件是干净的 UTF-8（带 BOM）。详见"七、踩过的坑"。
+
+
+--------------------------------------------------------
+二、编译与运行
+--------------------------------------------------------
+Debug（最快，日常用这个）：
+  cd /d "D:\Sort - Disk D\Works\Projects\Mine\WindowsMove"
+  build.bat
+
+注意：在 PowerShell 里直接 call build.bat 常常失败，因为子进程 PATH 被裁剪，
+编译器/链接器找不到。用下面这条最稳：
+
+  & "$env:ComSpec" /c "set PATH=C:\Windows\system32;C:\Windows;%PATH% && call `"D:\Sort - Disk D\Works\Projects\Mine\WindowsMove\build.bat`""
+
+Release（MSBuild，常超过前台等待时间，用 run_in_background + TaskOutput）：
+  $env:PATH="C:\Windows\System32\Wbem;" + $env:PATH
+  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" `
+    WindowsMove.sln /p:Configuration=Release /p:Platform=x64 /v:minimal
+
+工具链：VS 2026 Community 18.12.1、v145 工具集、Windows SDK 10.0.26100.0
+编译开关：/EHsc /std:c++20 /utf-8 /W4 /WX
+  警告即错误：哪怕只是 C4456（局部变量重名）也会让构建失败。
+  遇到 C4456 就改个变量名（本轮就因为在自测里又用一个叫 c 的 Chart 中招）。
+
+重跑之前先杀进程（程序有单实例互斥）：
+  Get-Process WindowsMove,target_test -ErrorAction SilentlyContinue | Stop-Process -Force
+
+命令行：
+  WindowsMove.exe                      # 打开界面
+  WindowsMove.exe --play  charts\x.txt # 直接播放
+  WindowsMove.exe --check charts\x.txt # 只解析 + 采样 + 打印摘要，不动窗口
+  WindowsMove.exe --selftest           # 自测（会临时开一个隐藏探针窗口）
+  WindowsMove.exe --bench              # 测帧节奏（曾实测 median 16.65 ms ≈ 60 fps）
+  WindowsMove.exe --info
+
+调试播放轨迹：
+  set WINDOWS_MOVE_TRACE=D:\trace.csv
+  WindowsMove.exe --play charts\x.txt
+  # 逐帧一行：时间,x,y,w,h,是否带尺寸
+
+
+--------------------------------------------------------
+三、源码结构（src\）
+--------------------------------------------------------
+main.cpp        入口 / RunApp / RunCheck / RunSelfTest / RunBench / PrintChartSummary
+chart.h         数据结构：Chart / Clock / MoveSegment / SizeSegment / Group / GroupMod
+chart.cpp       解析、缓动、采样、计时器换算、组逻辑（绝大部分"知识"都在这里）
+player.cpp      按帧采样并驱动窗口（DwmFlush + QPC 逐帧）
+ui.cpp          控制面板（加载/重载/播放/停止/选窗口/倍速 + 热键）
+move_window.cpp 找到目标窗口、改位置尺寸、坐标换算（px / percent）
+legacy\         旧实现，不参与编译
+
+关键数据结构要点：
+* Chart.durationMs、Chart.clocks（clocks[0] 是主计时器）、Chart.groups
+* Clock{ number, line, startMs, endMs, lifeMs, bpm, params, moves, sizes }
+* Group{ number, line, mod, hasRange, startMs, endMs }   // startMs/endMs 在主时间轴上
+* MoveSegment / SizeSegment{ line, startMs, endMs,          // 本地（属于某个计时器）
+                             masterStartMs, masterEndMs,   // 换算到主时间轴
+                             group }
+* Chart::FindGroup(int) 返回 const Group*（采样时按组号查切线）
+* GroupMod 枚举：None + 10 家族 × (In/Out/InOut)，GroupModName() 给语法名
+
+
+--------------------------------------------------------
+四、谱面语法速查（完整版看 SYNTAX.md / SYNTAX.pdf）
+--------------------------------------------------------
+-- 头部指令（Key:Value，一行一条）--
+Target:   目标窗口标题
+Units:    ms | beat          （默认 ms）
+CoordUnits: px | percent     （默认 px）
+BPM:      每分钟拍数（beat 谱面用）
+AudioOffset: 毫秒偏移
+Loop:     on | off
+Duration: 总时长
+
+-- 动作 --
+animateParameter(t1, t2, object: window(0), parameter: x, value: (from, to))
+                    通用参数动画：object 是 window(N) 或 clock(N)，parameter 是
+                    x/y/width/height/bpm，value 是初末值；x/y 各自独立，只在区间内生效
+                    简写仍是 x: (from, to) / window: (…) / clock: N + bpm: (…)
+movePosition(t1, t2, x0, y0, x1, y1 [, cx, cy ...])   通用贝塞尔，点数>=2，多点可贴曲线
+controlSize(t1, t2, w0, h0, w1, h1)                  尺寸，起点/终点各一组，宽高必须成对
+controlState(t1, t2, position: (x0,y0,x1,y1[,..]), size: (w0,h0,w1,h1))
+                                                     语法糖：一句同时生成 move + size，
+                                                     共用同一区间；两个元素至少给一个
+                                                     别名 state，position 也可写 pos/move
+
+-- 窗口 --
+addWindow(index: N, x: ..., y: ..., width: ..., height: ..., layer: ...)
+   index 1..255 且唯一；x/y/width/height 按 CoordUnits；
+   index 0~255，0 是默认窗口（不声明也能用；不给 window 的语句全部打给它）。
+   layer 必填、浮点、可负，z 轴：layer 大在上，layer 相同则 index **小**的在上。
+   目前只登记（Chart.windows），不绑定真实窗口。
+
+<clock=N, window=(1, 2)>   下一条语句打给 1、2 号窗口（计时器 N）
+<window=(3)>{ ... }         块级窗口作用域，可只写 window（时钟=0）
+   · 不写 window = 默认窗口 0（不占 addWindow 编号，也不用声明）
+   · 其它 index 必须是 addWindow 声明过的；列表 0..255、非空
+   · 块可嵌套：内侧未写的 clock/window 继承外侧，写了的以内侧为准
+   · 语句自己的标记 > 所在块标记 > 更外层 > 默认 0；块内可再写一个覆盖某几行
+   · addWindow/addClock/adjustClock/tangent 不能带 window 列表
+   · 尖括号键只认 clock（c/timer/t）与 window（windows/win/w）
+   · MoveSegment/SizeSegment.windows；--check 段表打印 win=1,2
+
+-- 计时器 --
+addClock(number: N [, start: ms] [, duration: ms] [, bpm: B] [, priority: P])
+   N=1..64，0 是主计时器；P 默认 0、可负可小数（±100000），别名 prio / p
+   多个计时器盖住同一时刻时按 priority 从低到高依次作用，高的盖住低的；
+   相同 priority 沿用「后声明覆盖先声明」；主计时器 priority 固定 0
+<clock=N>  单条语句     —— 只对下一条语句生效
+<clock=N>{ ... } 语句块 —— 可嵌套（内侧继承外侧）
+adjustClock(... priority)?  不支持：priority 是静态属性，只写在 addClock 里
+adjustClock(t1, t2, number: N, bpm: (from, to))    只允许改 bpm；
+                                                      主计时器不能改；start/duration 不能改
+
+-- 操作组 --
+movePosition(...)=<group:1>                单条语句打组
+<clock=1>{ ... }=<group:2, 0, 900>         整块打组，尖括号里的后两个数 = 组的时间区间
+=<group:N, t1, t2>   t1/t2 是主时间轴（和 Duration 同单位）
+   · 写了区间 → 组内所有成员共用一条时间轴，tangent 缓动的是"组进度"
+   · 不写区间 → 自动取全体成员在主时间轴上的并集
+   · 同一个组两处写不同区间 → 报错并指出前一次行号
+   · 组区间比成员长 → 成员走完就停在端点，不外推
+   · 组区间恰好等于某段区间 → 该段允许 back/elastic 过冲到 0..1 之外
+   · t2 <= t1 → 报错
+
+-- 切线 --
+tangent(group: 1, mod: sine)       只能写在顶层，同一组只能调一次
+可选 mod（10 家族 × 3 方向，裸名 = inout）：
+  sine / quad / cubic / quart / quint / expo / circ / back / elastic / bounce
+  每个都能加 -in 或 -out；linear / none 等于匀速
+  别名：sin、ease / ease-in / ease-out / ease-in-out、quadratic、quartic、
+        quintic、exponential、circle
+  back / elastic 故意允许输出跑出 0..1 实现过冲；尺寸插值不再 clamp
+
+-- 报错 --
+解析失败会写 <谱名>.error.txt，并在 --check / 界面里显示"第 N 行：原因"。
+
+
+--------------------------------------------------------
+五、--check 摘要格式（写谱面时最有用）
+--------------------------------------------------------
+[OK] parsed charts\group-demo.txt
+moves   : 3   sizes: 2   clocks: 2
+groups  : 1(2,sine, 0-1600 ms) 2(2, 0-900 ms) 3(1, 2400-4000 ms)
+duration: 4.00 s
+time    : ms   coords: percent   loop: off
+offset  : 0 ms
+...
+后面是按计时器分的段表（每段标 group=N）和 9 个时间点的采样值。
+
+groups 一行：组号(成员数,切线名, 组区间)。
+
+
+--------------------------------------------------------
+六、自测覆盖（--selftest，76 条）
+--------------------------------------------------------
+线性/贝塞尔/尺寸/百分比坐标/beat 单位；各类报错带行号；计时器（bpm 换算、
+超出寿命截断）；操作组（语句级、块级、组号 0、挂在 addClock 上、挂在 { 上）；
+切线 sine 数值；cubic-out=331 / back-in=74 / elastic-out=465 / bounce-out=289
+（同一段 100→500 在 250 ms 处的 x）；显式组区间 0-2000 ms 在 500 ms 处
+x=217 / w=418（容差 0.5 ms，因为 ClockMasterAt 二分给 999.999...）；
+controlState（200 ms -> x=576 w=576，两段同区间）+ 4 条报错用例；
+addWindow（index 2 -> (192,216) 480x108 百分比换算、layer 2.5 原样保留）+ 6 条报错用例；
+窗口作用域（<clock=0, window=(1,2)> 单条语句拿 (1,2)，<window=(2)>{…} 块成员拿 (2)）
++ 4 条报错用例（未声明的编号、挂 addClock、列表非数字、尖括号未知键）；
+窗口作用域嵌套（外 (1) 内 (2) 覆盖、裸语句落到默认 0）；
+clock priority（priority 5 压住主计时器、-5 被主盖住）+ 1 条非数字报错；
+隐藏探针窗口真跑一遍（终点 (400,900)、600×400）。
+bindWindow（2 条 binding 的标题/exact、FindBinding(7)==nullptr、NeedsWindows={0,1}）
++ 7 条报错用例；两个真窗口同时驱动（0 号往右 0→816，1 号往左下 800→240，
+2 号未绑定完全不出现，BoundCount==2）。
+
+
+--------------------------------------------------------
+七、踩过的坑（务必传承）
+--------------------------------------------------------
+1) 编码：绝对不要用 PowerShell 的 Get-Content -Raw + Set-Content 改源码。
+   这台机上的 PowerShell 会按 ANSI/GBK 读无 BOM 的 UTF-8 文件，回写后
+   所有中文字符串变成乱码，还会吃掉个别引号。
+   → 批量改写请用 Edit/Write 工具，或 python 显式 encoding='utf-8'。
+   → 已被这样毁过一次，还原办法：逐行 s.encode('gbk').decode('utf-8')，
+     跑不通的行（GBK 里没映射的字节）手工补，通常是测试用的错误提示串。
+
+2) 相邻字符串字面量会自动拼接：写测试用例时，"多行谱面文本"后面紧跟
+   needle 时，如果前一行没写逗号，needle 会被拼进文本，引发 C2440
+   "无法从 const char[N] 转换为 const wchar_t*"。加逗号即可。
+
+3) 匿名命名空间：chart.cpp 开头是 namespace wmove { namespace { ... } }
+   一直到很后面才关。任何要在 main.cpp 用到的函数都不能定义在里面
+   （会 LNK2019）。现在的做法是内部实现叫 GroupModNameText，
+   匿名 ns 关掉后再写一个外部转发 GroupModName。
+
+4) /WX + /W4：变量重名（C4456）也会挂。自测里别复用 c 这种通用名。
+
+5) 单实例互斥：重跑前先 Stop-Process WindowsMove / target_test。
+
+6) PowerShell 子进程 PATH 被裁剪：call build.bat 必须显式 set PATH；
+   MSBuild 还要补 C:\Windows\System32\Wbem。
+
+7) 组区间的时间单位：<group:N, t1, t2> 写的是**主时间轴**，如果谱面是
+   beat 单位，内部会乘 timeScale 换成 ms。组收集发生在头部解析之前，
+   所以 scaling 是在头部解析完之后统一做的，别在收集阶段就乘。
+
+8) 过冲与组区间的冲突：组比成员长时不能放 u 跑出 0..1（会外推出荒唐值），
+   现在的判定是"该段在主时间轴上恰好等于组区间（容差 0.5 ms）"才放行。
+
+
+--------------------------------------------------------
+八、目录清单
+--------------------------------------------------------
+WindowsMove\
+  build.bat                    Debug 构建脚本
+  WindowsMove.sln / .vcxproj   MSBuild 工程
+  README.md                    简短说明（项目定位 + 编译运行 + 最小谱面 + 文档索引）；
+                               语法细节不写这里，一律指向 SYNTAX.pdf / SYNTAX.md
+  SYNTAX.md                    语法参考（markdown）
+  SYNTAX.pdf                   语法参考（A4 8 页，浏览器打印）
+  HANDOFF.txt                  本文件
+  .gitignore                   忽略 bin/ obj/ .vs/ *.obj .idea/ *.error.txt
+  src\                         源码（见第三节）
+  bin\WindowsMove.exe          Debug 产物
+  bin\Release\WindowsMove.exe  Release 产物
+  charts\
+    demo.txt                   基础示例
+    beat-demo.txt              beat 单位示例
+    percent-demo.txt           百分比坐标示例
+    clock-demo.txt             计时器示例
+    group-demo.txt             操作组示例（含 tangent）
+    easing-demo.txt            四段同距离不同手感：sine-out / back-out /
+                               bounce-out / elastic-out
+    parabola-demo.txt          平抛 + 摔扁：左上 -> 右下（二次贝塞尔当抛物线，
+                               0-1200 ms），落地后 1200-1360 ms 一组 cubic-out 里
+                               同时下沉 + 压扁 + 摊宽；Target 要自己改成目标标题
+    state-demo.txt             controlState 示例：一句同时改位置 + 尺寸，
+                               第二句只改尺寸（600-1000 ms，cubic-out）
+    window-demo.txt             addWindow 示例：三个窗口、layer 0/0/1.5
+window-scope-demo.txt       <clock=N, window=(…)> 示例：单条 / 块级 / 嵌套 / 默认 0
+animate-demo.txt            animateParameter 示例：object/parameter/value 写法、x / y 单轴、宽高、计时器 bpm
+showcase-15s.txt            15 秒语法总览：窗口 / 计时器 priority / 组 / 缓动 / 参数动画 / 作用域嵌套
+clock-priority-demo.txt     clock priority 示例：高优先级插段抢戏、负优先级被盖住
+
+
+--------------------------------------------------------
+九、还没做的 / 可以考虑的
+--------------------------------------------------------
+* 组的语义目前只做到"共用一条时间轴 + 统一缓动"，还没有 hold()/pose()
+  这类"状态"概念（把窗口摆到某处停住，而不是当成一段动画）。
+* 多计时器同时生效仍是"后声明覆盖先声明"，比较隐式；子计时器寿命结束时
+  会瞬间交还给别的计时器，可能出现跳变。可以考虑显式优先级或冲突报错。
+* beat 谱面里的 adjustClock 改 bpm，语义上更像"变速"，考虑加个别名 speed。
+* 贝塞尔只能"贴形状"，不能"过点"，也没有空间切线概念。
+* 整数像素取整会有轻微台阶感（真机 60 fps 时看不出来）。
+
+
+--------------------------------------------------------
+十、重新生成 PDF 的方法
+--------------------------------------------------------
+1) 用工作区脚本把 markdown 转成带打印样式的 HTML（A4、雅黑、代码等宽）：
+   python md2html.py SYNTAX.md <输出.html>
+2) 用 Chrome 无头打印：
+   "C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new
+     --disable-gpu --no-pdf-header-footer
+     --print-to-pdf="D:\...\SYNTAX.pdf" "<输出.html>"
+3) 校验：pypdf 查页数，pymupdf 渲 PNG 逐页目检。
+   （这台机没有 pdftoppm / mutool / gs / magick，只能用 pymupdf。）
+
+
+--------------------------------------------------------
+十一、git 工作流
+--------------------------------------------------------
+仓库就在项目目录里，远端只剩 GitHub：
+
+  origin  https://github.com/Hikari-Tairitsu/WindowsMove.git   （分支 main）
+
+2026-12-04：Codeberg 仓库已删除（对方规定不允许这类项目），此后只推 GitHub。
+`origin` 已经从 codeberg 的 SSH 地址改到 GitHub，`github` 这个备用 remote 指向同一个
+地址，推哪个都一样。本文档里其余提到 Codeberg 的地方都是当时的记录，不再生效。
+
+日常：
+
+  cd /d "D:\Sort - Disk D\Works\Projects\Mine\WindowsMove"
+  git status
+  git add -A
+  git commit -m "..."        # 中英文都行，说明改了什么语法/修了什么
+  git push origin main
+
+约定：
+* 提交前先编译 + --selftest，别把编译不过的状态提交上去
+* 二进制不进库（.gitignore 已忽略 bin/ obj/ .vs/ *.obj .idea/）
+* 语法行为变了，同一次提交里把 SYNTAX.md / README.md / HANDOFF.txt 一起更新
+* 凭据：走 Windows 的 GCM（credential.helper=manager）。2026-11-28 第一次 push
+  报过 "Credentials are incorrect or have expired"，重新 push 一次就好了
+  （GCM 会刷新）。如果一直失败，去 Windows 凭据管理器删掉
+  "GitHub - https://codeberg.org//Hikaritsu" 这条再 push，重新输一次账号密码。
+  cmdkey 的删除写法是 cmdkey /delete:<target>（冒号分隔，不是 /delete /target:）。
+* 历史：d191406 空仓库 Initial commit → 7137ffc 导入本项目 →
+  2fbe3c1 HANDOFF 迁移说明 → f31baaf 记录旧目录已删（已推到 origin）
+
+迁移说明：2026-11-28 从 D:\Sort - Disk D\Works\PPTs\Extend\WindowsMove
+复制到这个仓库目录，验证编译与自测通过后，旧目录已按要求删除。
+复制时排除了 .vs、obj、bin\Debug、*.obj 等构建中间产物。
+以后再改这个项目，只认本目录（D:\Sort - Disk D\Works\Projects\Mine\WindowsMove）。
+========================================================
+
+[2026-11-28] 面板：去掉「停止」，换成进度滑条（.wmb 随机访问）
+* 面板不再有「停止」按钮；「播放」恢复整行宽（16,96,200x30），
+  播放/暂停/继续三态不变。停止的语义只留在内部 StopAllInternal()。
+* 新增控件：进度标签（kIdProgress=2011 的 trackbar，0..1000 归一化）
+  与「进度：x / y s」静态文本；面板高度 394 → 430，列表/绑定/倍速/
+  状态栏整体下移（列表 224、绑定 258、倍速 296/318、状态栏 358）。
+* WindowPlayer::Seek(double ms)：钳到 [0,duration_]，暂停时改 pausedMs_，
+  播放时重定 startTick_ 后立刻 Apply(ms)。播放器同时服务 .txt/.wmb。
+* 拖动语义（ui.cpp SeekTo）：没播放 → StartPlay + Pause + Seek（预览一帧，
+  按钮变「继续」）；播放中 → 跳过去继续；暂停中 → 跳过去仍暂停；
+  拖到最左 = 回到开头。RefreshInfo 每 200ms 回写滑条，g_scrubbing
+  在 TB_THUMBTRACK 期间屏蔽回写，避免手指被拽回去。
+* 修掉一个真 bug：WindowPlayer::Stop() 只清 chart_、没清 compiled_，
+  所以播完 .wmb 后 Active() 永远为真、duration_ 变 0，Tick 每帧
+  “endclamp 0” 空转、进度显示 0.00、按钮卡在「暂停」。现已补
+  compiled_ = nullptr。
+* selftest 84 → 85 条（新增 seek：暂停→Seek(1500)→窗口中心 x≈700→
+  Resume 后位置不回 0）。Debug + Release 均通过；16 个样例 --check 全过，
+  --diff 仍全部 0.00 px。
+* 文档：SYNTAX.md 10.4 重写（三态表 + 进度滑条四种拖动场景），
+  SYNTAX.pdf 重出为 18 页。README 没有提到停止按钮，无需改。
+* 真机验证：demo.txt 播到 2.00 s 停下（窗口停在对应帧），继续 1.2 s 到
+  3.0 s；播放中拖到 25% 会立刻跳过去再往前走；拖到 0 = 回开头。
+  截图见 %TEMP%\panel_prog.png。
+
+调试插曲：本轮一度在 player.cpp / ui.cpp 里加过写 wmdbg.log 的临时日志，
+定位完已全部删除并重编；C 盘当时 0 可用空间，连工具的命令脚本都写不进
+（system_error=28），腾出空间后才继续。
+
+========================================================
+
+[2026-11-28] 环境：C 盘告急，临时产物改放 E 盘
+* C 盘只剩 ~1.45 GB（总 200 GB），中途曾 0 可用导致工具连命令脚本都写不进
+  （system_error=28）。D 盘 6.1 GB，E 盘 33.4 GB。
+* 新建 E:\DoubaoScratch\（tmp / chrome-pdf / shots / build 四个子目录），
+  以后的临时脚本、截图、Chrome headless 的 user-data-dir、中间 HTML 都放这里；
+  验收用的探针窗口 target_test.exe 也移到了 E:\DoubaoScratch\tmp\。
+* 代码与构建产物仍只在 D:\...\WindowsMove（bin、obj 不动）。
+* 出 PDF 时给 Chrome 加 --user-data-dir=E:\DoubaoScratch\chrome-pdf，
+  避免往 C 的 Chrome 配置里写缓存。
+
+========================================================
+
+[2026-11-28] charts 按主题重组目录
+* 新增 charts\basic、charts\clock、charts\window、charts\animate 四个子目录，
+  用 git mv 保留历史：
+  - basic：demo / group-demo / state-demo / percent-demo
+  - clock：beat-demo / clock-demo / clock-priority-demo
+  - window：window-demo / window-scope-demo / bind-demo / reference-demo
+  - animate：animate-demo / easing-demo / parabola-demo
+  - 根目录只留 showcase-15s.txt 与 orbit-demo.txt（“全家桶”）
+* 对应 .wmb 跟着 txt 一起挪（demo → basic、animate-demo → animate、
+  reference-demo → window）；.wmb 仍在 .gitignore 里，不进仓库。
+* charts\README.md 重写为“根目录 + 四个主题目录”的分节表；
+  README.md / SYNTAX.md 里所有示例路径同步改成新路径
+  （charts\basic\demo.txt 等），SYNTAX.pdf 重出仍是 18 页。
+* 验收：16 个 txt 递归 --check 全过；--diff 全部 ≤1 px（0 失败）。
+* 注意：以后批量验收要递归找谱面，例如
+  Get-ChildItem charts -Recurse -Filter *.txt | %{ bin\WindowsMove.exe --check $_.FullName }
+
+========================================================
+
+========================================================
+
+[2026-11-28] 新增 30 秒炫酷示例 showcase-30s.txt
+* 新文件 charts\showcase-30s.txt：需要 4 个窗口
+  （0 号 = Target「MoveA」，1/2/3 号 bindWindow 精确绑定 MoveB/MoveC/MoveD；
+  也可以开任意 4 个窗口后在面板里手动绑定 0~3）。
+* 时间线：0-1.2 s 主窗放大登场；0/200/400 ms 起三窗排队飞入（2.0 s 前落位）；
+  2.0-3.2 s 落位压扁回弹；3.2-5.8 s 主窗坠落 + 砸扁 + 弹回；
+  5.0-10.5 s 三窗椭圆公转整圈（每 90° 一段二次贝塞尔，控制点取两切线交点）；
+  10.5-13.5 s 炸散（expo-out）；13.5-16.5 s 收成一条竖线（共享 group 16/17）；
+  16.5-19.5 s 左右摆；19.5-22.5 s 收到同一点叠塔（layer 0/1/2/3 + 尺寸递减
+  0.44/0.34/0.24/0.14，主窗在最底层）；22.5-24.0 s 三窗 back-out 散开、主窗留台；
+  24.0-30.0 s 三窗 12 拍（每拍 500 ms）左右各弹 0.06 屏宽，主窗
+  controlSize 先胀后收，配 animateParameter 把三窗宽度 0.14↔0.20 拉两下。
+* 语法要点（写这份谱时被 parser 纠正过的）：
+  - `<window=(…)>` 必须单独成行，`{` 不能和 movePosition 挤在同一行，
+    否则报「不认识的函数 “{ movePosition”」。
+  - 多窗口运动必须逐个套 `<window=(i)>{…}`，不套就默认打 0 号窗口，
+    会撞「同一窗口上一段时段重叠」。
+  - `=<group:N, t1, t2>` 可以跨多个 window 块共享（group 16/17 各 4 个成员）。
+  - 子计时器块里写 0..12 会被当成 12 毫秒而不是 12 拍，30 s 版最后的弹跳
+    最终改成主时间轴绝对毫秒，没再用 clock=1（clock 用法留给 orbit-demo /
+    clock-demo 演示）。
+* 验收：--check 通过（76 moves / 21 sizes / 6 params / 39 groups / 4 windows，
+  30.00 s）；递归 --diff 全部 max deviation 0.00 px。
+* 真机验证：用 E:\DoubaoScratch\tmp\probe4.ps1 起 4 个窗体
+  （标题 MoveA~MoveD，深色背景），`--play="charts\showcase-30s.txt"`
+  播放（注意 Start-Process 传带空格路径时必须整体加引号，否则报
+  「打不开文件（错误码 2）」）。WINDOWS_MOVE_TRACE 轨迹抽查：
+  8 s 三窗在椭圆轨道上、21 s 叠塔刚开始（expo-in 慢启动）、22.5 s 四窗同心
+  (960,486) 尺寸 845/653/461/269、24-30 s 三窗 x 往返 ±115 px、主窗
+  999x455 收尾到 653x281。
+* charts\README.md 根目录表新增 showcase-30s 一行。
+
+========================================================
+
+[2026-11-28] 窗口来源第三种：自行生成（target: self）
+* 谱面语法：bindWindow(index: N, target: self)。self / own / generated /
+  “自行生成” / “自绘” 都等价，不加引号也认；标题留空，match 无意义。
+* 解析：WindowBinding 新增 bool self；target 里识别关键字，其余照旧。
+* 编译层：CompiledWindow 新增 bindingSelf，WMB 版本 1 → 2；
+  LoadCompiled 兼容旧 v1（version>=2 才读 self 字段）。
+* 播放器：WindowTarget 新增 selfHosted。Begin() 里遇到 selfHosted 就
+  CreateWindowExW 自建舞台窗（class WindowsMoveStage，WS_POPUP +
+  WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE，深色底、居中画编号，
+  WM_NCHITTEST=HTTRANSPARENT），初始矩形取 addWindow 声明，
+  没有声明就落在虚拟屏中心 200x120；Stop() 统一 DestroyWindow。
+  自建窗和真窗口一样吃 layer 层级、倍速、进度条、暂停/继续。
+* 面板：新增第三个按钮「自行生成」(id 2009)，绑/解绑/自行生成三个按钮
+  改成同一行：绑定选中(16,258,150)、解绑选中(174,258,150)、
+  自行生成(332,258,172)。g_self 集合；列表/信息区显示 (自行生成)。
+  优先级：面板解绑 > 面板自行生成 > 面板手动绑定 > 谱面 bindWindow >
+  Target 头（仅 0 号）> 空。载入谱面时 g_self 一并清空。
+  播放门槛改为“至少一个可播”（绑上的或自建的）。
+* 新示例 charts\window\self-demo.txt（5 s，三窗全 self，7 段位移 / 2 段尺寸 /
+  1 条 animateParameter）：不用开任何窗口，点播放直接演。
+* 验收：selftest 88 条全 OK（新增 bindWindow self 用例）；
+  17 个 txt 递归 --check 0 失败；递归 --diff 全 0.00 px；
+  self-demo 编译出 .wmb（v2）后再播放，面板仍显示 (自行生成)；
+  面板按钮实测：demo.txt（无 bindWindow）选中 0 号点「自行生成」后播放，
+  出现 1 个带编号的自建窗，状态“播放中…1 个窗口”。
+* 文档：SYNTAX.md 5.2 增加“三种窗口来源”表 + target: self 规则，
+  5.2.1 改名为“手动绑定 / 自行生成”；WMB 格式说明补 self 字段；
+  README.md 功能行、charts\README.md window 表同步；SYNTAX.pdf 重出 19 页
+  （比之前多一页，因为新增表格与说明）。
+
+========================================================
+
+[2026-11-28] 面板：倍速 / 进度 可以直接输入数值
+* 需求：滑条旁边各加一个输入框，填数字回车生效，和滑条/标签互相同步。
+  倍速范围 0.25x ~ 4.00x，进度按「秒」填。
+* 控件：kIdSpeedEdit=2012（58,293,64x24，左边静态「倍速」16,296,40），
+  kIdProgEdit=2013（232,190,120x24，右边静态「秒」358,196）。
+  进度条仍在 16,188,200x26；倍速条仍在 16,318,488x30（25-400 → 0.25-4.00x）。
+* 逻辑：CommitSpeedEdit 用 wcstod 解析，clamp 0.25-4.0 后 ApplySpeed；
+  CommitProgressEdit 解析秒数 → secClamped*1000/total → SeekTo（走与拖条
+  同一套三态规则）。非法输入回退当前值并提示，越界提示「已按 4.00x 播放」
+  / 「谱面只有 N s，已跳到结尾」。ApplySpeed 不再写静态标签，只同步输入框
+  与滑条。
+* 回车/Esc：编辑框用**链式窗口过程**（SetWindowLongPtrW 存旧 WNDPROC +
+  CallWindowProcW），不用 SetWindowSubclass —— 后者在本机没跑起来
+  （回车事件根本没进子类过程，现象是输入框文本回写成实时值、滑条不动）。
+  现版本：WM_SETFOCUS 置 g_speedTyping/g_progTyping 并 EM_SETSEL 全选，
+  WM_KILLFOCUS 清标志 + RefreshInfo（丢弃未提交文本），WM_KEYDOWN 的
+  VK_RETURN 走 CommitEdit，VK_ESCAPE 撤销，WM_CHAR 吞 CR/LF/ESC 防响铃，
+  WM_GETDLGCODE 返回 DLGC_WANTALLKEYS。
+* 防回写：RefreshInfo / ApplySpeed 里写输入框的分支改成看 g_*Typing 标志
+  （不能看 GetFocus()：跨线程脚本操作时焦点不在同一消息队列，判断会失真）。
+* 验收（真机，用 WM_CHAR 逐字灌入 + WM_KEYDOWN VK_RETURN，比 SetWindowText
+  可靠 —— 跨进程 SetWindowText 在这个控件上不落地，外部 GetWindowText 读到的
+  也是旧值）：速度填 2.50 回车 → 滑条 250（2.50x）；进度填 3.20 回车 →
+  进度条跳到 942/1000，说明提交真的走了。
+  构建 selftest [PASS] 0 失败（86 条 [OK]）；17 个 txt 递归 --check 0 失败；
+  递归 --diff 全 0 失败。
+* 文档：SYNTAX.md 10.4 补「进度/倍速输入框」表与规则；README.md 文档区
+  加一行面板说明；SYNTAX.pdf 重出（仍 19 页）。
+
+========================================================
+
+[2026-11-28] 自建舞台窗不再是一块灰方块
+* 起因：四窗谱里“深色底 + 居中一个数字”看着太单调，编号在
+  大幅缩放时也只是 28 px 固定字。
+* 新画法（src/player.cpp 的 PaintStage，全 GDI）：
+  - 竖向渐变底：顶 RGB(16,17,24) 混 10% 主题色 → 底 RGB(34,36,50)
+    混 4% 主题色；
+  - 顶部 3 px 主题色辉光（浓度 42%/30%/18%），四周 1 px 描边混 35%；
+  - 四个内嵌角标（长边 = 短边/9，限 10-44 px）；
+  - 居中超大编号：字号 = 短边 2/5，限 22-160 px，先用深色偏移 2 px
+    画一遍当阴影，再画 RGB(238,240,250)；
+  - 编号下方一条主题色短横线（宽度 = 字宽 + 字号/2）。
+* 主题色按 index 取模 8 循环：青 / 粉 / 琥珀 / 薄荷 / 紫 / 珊瑚 / 蓝 / 黄绿。
+* 性能/闪烁：整窗先画到 CreateCompatibleDC 的内存位图再 BitBlt
+  （舞台窗每帧都在动，直接往窗口画会闪）；WM_ERASEBKGND 仍返回 1。
+* 坑：短横线一开始用 hgt/2 + size/2 定位，DT_VCENTER 居中用的是
+  tmHeight 不是字形墨迹，结果横线正好穿过数字。改用 GetTextMetricsW
+  的 tmHeight/2 + descent 之后的位置，并在 rc.bottom-inset-8 处夹住。
+  另 std::min(int, LONG) 在 /W4 /WX 下不匹配，要显式 static_cast<int>。
+* 验收：selftest [PASS] 0 失败（86 条 OK）；17 个 txt 递归 --check 0 失败；
+  递归 --diff 0 失败；真机截图 E:\DoubaoScratch\shots\stage_style.png
+  （self-demo 三窗：0 青、1 粉、2 琥珀，角标/描边/超大编号都在）。
+* 文档：SYNTAX.md 5.2 补舞台窗外观说明（配色、字号缩放规则）；
+  SYNTAX.pdf 重出，仍 19 页。
+
+========================================================
+
+[2026-11-28] 显示对象第一版：addObject（往窗口里写文字）
+* 语法：addObject(index: N, window: W, x: / y: 或 position: (x, y),
+  width: / height: 或 size: (w, h), text: "…")
+  - index 必填，同一宿主窗口里唯一，按编号升序画（大的盖上面）；
+  - window 默认 0，宿主必须先 addWindow 声明，index 0..255；
+  - 坐标/尺寸基准是**宿主窗口的客户区**：CoordUnits:percent 时是客户区
+    宽高比例，px 时是从客户区左上角的像素；窗口被移动/缩放时文字跟着动、
+    字号按对象框高度重算（框高 72%，太宽先缩字号再省略号）；
+  - 只有自建舞台窗能画：绑定来的真窗口是别人的进程，对象被安静忽略。
+* 数据流：ChartObject（chart.h/.cpp，存原始 double + percent 标记）→
+  CompileChart 按窗口分组成 CompiledWindow::objects（按 index 排序）→
+  WMB 版本 2 → 3（每个窗口的轨迹行后面追加 objects 表：index/percent/
+  5 个 double/text），LoadCompiled 只在 version>=3 读，旧 v1/v2 照常兼容。
+* 播放器（player.cpp）：舞台窗的 GWLP_USERDATA 从「int index」换成
+  StageContent*（index + objects），WM_CREATE 存指针、WM_NCDESTROY delete；
+  Begin 里 objectsFor() 从 CompiledChart 或 Chart 取该窗口的对象，
+  新建舞台窗时连同对象一起传进去。有对象时不再画占位大编号，改画文字；
+  没有对象时还是编号 + 角标那套。
+* 解析器顺手改了两处：StripComment / SplitArgs 认识双引号，所以 text 里
+  的 # // 逗号不会被切断（bindWindow 标题一起受益）。
+* 坑（重要）：`<window=(0)>` 和一个单独的 `{` 行会让解析器报
+  「指令（Key:Value）只能写在顶层，不能挂在 <clock=N> 上」而且行号指向
+  `{`；把花括号挂在标记行上写成 `<window=(0)>{` 就正常。写谱时一律
+  按这个写法。
+* 示例：charts\window\object-demo.txt（8 s，两个自建窗，5 个对象：
+  标题 / 副标题 / 说明 / 编号 01 / 中文问候）。--check 显示
+  objects: 5；面板信息区新增「显示对象：N 个（画在自建窗口里）」。
+* 验收：selftest [PASS] 0 失败（87 条 OK，新增 addObject 解析+编译用例）；
+  18 个 txt 递归 --check 0 失败；递归 --diff 0 失败；object-demo 编译成
+  wmb v3 后 --check 正常（objects 5）；Release 构建 0 警告 0 错误；
+  真机截图 E:\DoubaoScratch\shots\object_demo.png。
+* 文档：SYNTAX.md 新增 5.4「显示对象：addObject」；README 文档行、
+  charts\README.md window 表同步；SYNTAX.pdf 重出（仍 19 页）。
+
+
+========================================================
+
+[2026-11-28] 对象升级：showObject 出场 + animateParameter(object: obj(N))
+* 语义变化（对象从「挂在窗口上的静态文字」变成「谱面的物件」）：
+  - ChartObject::index 改为**全谱唯一**（0..65535），window 从「宿主」
+    变成「默认显示窗口 / home」；按 index 升序画（大的盖上面）。
+  - 不写 showObject 的对象默认全程待在 home，所以老谱（object-demo）
+    行为不变，只是把 1 号窗里原来 index 0/1 的对象改成 3/4 避免重号。
+* 新语句 showObject(t1, t2, object: N [, window: W 或 (A,B,…)])：
+  - 排时间语句，区间左闭右开；可在顶层或 <clock=N> 里写（时间随计时器
+    换算），可用外层 <window=(…)> 当缺省目标；
+  - 同一对象多条 showObject 同一时刻取**并集**，空隙 = 不显示（舞台窗
+    回到占位大编号）；无任何 show 段的对象 = 全程 home（兼容旧谱）；
+  - 不能打 =<group:N>，不接受 <reference=N>（坐标本来就跟着显示窗口）；
+  - Clock 新增 std::vector<ObjectShowSegment> shows。
+* animateParameter 支持对象：object: obj(N)（别名 object/shape 也认）
+  - 只允许 parameter: x/y/width/height（slot 0..3）；拒绝 bpm 与
+    <reference=N>；值不转单位（percent 谱里就是比例）；
+  - 宽高必须 >0 且 <=20000，坐标 |v|<=100000；
+  - Clock 新增 std::vector<ObjectParamSegment> objParams（带 group），
+    统一 master 时间、按组取并集、按 object+prop+start 排序并查重叠
+    （报「animateParameter 对一个对象的同一参数时段重叠了」）。
+* 采样 API（chart.h/.cpp）：
+  - SampleObject(chart, t, obj) → ObjectGeometry；clock priority 从低到高
+    叠 objParams，group 缓动逻辑照抄 SampleChartDepth；
+  - ObjectWindowsAt(chart, t, obj)：无 show 段 → {home}；否则并集；
+  - ObjectsForWindow(chart, t, win) → std::vector<DrawnObject>（index 升序，
+    只算 home==win 或 show 命中 win 的）。旧的 ObjectsOf(window) 已删。
+  - Chart 增 ShowCount()、FindObject(index)；ParamAnimCount /
+    GroupMemberCount 计入 objParams；Empty / NeededWindows 更新。
+* 编译层（wmb v3 → **v4**）：CompiledObject 改成全局表项
+  （index/window/percent/基础 x/y/w/h/text + shows + samples），
+  CompiledChart 增 objectTable / shows 计数；删 CompiledWindow::objects。
+  - 只有被动画的对象才有采样行（rows = floor(duration/step)+1，末尾追加
+    精确 durationMs 行）；头部写 objects/shows 计数，窗口段后写全局对象表。
+  - LoadCompiled 支持 v1..v4；读 v3 时把旧「每窗口对象表」提升为全局项
+    （index = window*4096+旧 index、window=home、无 shows/samples）。
+  - 新增 ObjectsForWindow(compiled, ms, win)：可见性 + step 行线性插值
+    + index 排序。坑：Load 里内层 uint32_t shows 与头部 int32_t shows
+    同名触发 C4456（/WX 报错），内层改名 showCount。
+* 播放器（player.cpp）：
+  - StageContent 从 {index, objects} 改成 {index, DrawnObject 列表,
+    HBITMAP bg, bgW, bgH}；新增 ObjectsAt / HasObjects / ApplyObjects
+    （SameObjects 比较 index/text/percent + 1e-6 几何容差，变了才
+    InvalidateRect），在 WindowPlayer::Apply() 窗口移动之后调用；
+  - 绘制拆成「渐变背景画一次缓存成位图 → 逐帧 blit + 画文字」：
+    抽出 RenderStageBackground()，尺寸不变时直接 blit；WM_NCDESTROY
+    释放 bg。原因：FillVGradient 每行一次 CreateSolidBrush/FillRect，
+    60 Hz 全量重画撑不住。
+* 验收：selftest 13c 改查 cc.objectTable[0]，新增 13d（两个 self 窗 +
+  对象 + 两段 showObject + 对象 x 动画，断言 ShowCount/objParams/wmb
+  shows/samples 与 ObjectsForWindow 三个时刻）；--diff 增加对象比较
+  （同一 t 同一窗口直接采样 vs 编译表，数量/index/text/4 几何量，容差
+  1e-3 声明单位）并打印 objects : max deviation。
+  结果：selftest 88 条 OK / [PASS] 0 失败；递归 --check 0 失败；
+  递归 --diff 0 失败（20 个 txt）；object-show.wmb v4 编译 + --check
+  正常（objects 5 / shows 6）。
+* 示例：charts\window\object-show.txt（12 s，3 个 self 窗、5 个对象、
+  6 条 showObject、3 条对象参数动画）：标题不写 show 全程在 0 号；
+  ①0~3 s 只在 0；②0→1→0 换窗；③4~9 s window:(0,2) 同显两窗；
+  ④▶ 由 animateParameter 驱动 x 与 width；0 号窗 movePosition 往返、
+  1 号窗 controlSize 呼吸。
+  截图：E:\DoubaoScratch\shots\object_show_a.png（1.5 s，chart 路径）、
+  object_show_b.png（4.3 s）、object_wmb_a.png / object_wmb_b.png
+  （编译版 .wmb 播放，1.77 s / 4.58 s，确认 v4 读取与逐帧对象都对）。
+* 面板：信息行改成「显示对象：N 个　出场段：M」（shows 取
+  g_compiled.shows 或 g_chart.ShowCount()）。
+* 文档：SYNTAX.md 4.2 animateParameter 的 object 补 obj(N)（含规则与
+  错误表条目）、5.4 整段重写（全局 index / window=默认窗口 / 老谱兼容）、
+  新增 5.5 showObject、5.6 对象参数动画；第 9 章补对象相关报错；
+  README 文档行、charts\README.md window 表加 object-show.txt；
+  SYNTAX.pdf 重出 **20 页**（pypdf 校验，5.4~5.6 在第 8~10 页）。
+* 已知：showObject 空隙期间舞台窗回占位大编号（既定设计，未定是否留白）；
+  对象文字单行，未做多行/颜色/字号/对齐/旋转；对象只在 target:self
+  舞台窗可见，落在绑定真窗口上静默忽略。
+
+
+========================================================
+
+[2026-11-28] 坐标系语义 + 两条轨迹过渡 transform(overlay, offset) {A} {B}
+* 坐标系（承接上一轮尚未写入文档的部分）：
+  - 新增 <transform:(起点, 终点)>，和 <reference=N> 互斥；A/B 可各写
+    screen（虚拟屏左上角）/ (window,N)（该窗口当下中心）/ (object,N)（对象中心），
+    也认 window(N) 简写。A≠B 时原点随时间从 A 滑到 B，一条轨迹即可“从屏幕
+    飞进窗口”；固定坐标系写 (S,S)。只修饰 movePosition 与 animateParameter
+    的 x/y，尺寸/controlState/adjustClock 不接受。
+  - reference=N 现在等价于 transform:((window,N),(window,N))，旧谱不变。
+  - MoveSegment / WindowParamSegment / ObjectParamSegment 增
+    hasTransform/fromCoord/toCoord；采样时先算起点系统到终点系统的滑动原点。
+* 块级 transform：
+    transform(overlay: 0.4, offset: 0.5, group: 2)
+    { movePosition(...) <transform:(screen, screen)> }
+    { movePosition(...) <transform:((window,0),(window,0))> }
+  - 两个 {} 里各一条 movePosition，必须是同一批窗口、同一时间段；成员用
+    末尾 <window=(i), transform:(S,S)> 同时声明目标窗口和固定坐标系，块内
+    不得再套 <...>{ 块，也不得写 =<group:N>（组号在 transform 头里）。
+  - 组区间取 transform 的 group；不写 group 则取两条轨迹并集。区间内按
+    overlay/offset 求混合权重 w：交叠区 [offset-overlay/2, offset+overlay/2]，
+    区外 w=0/1；overlay=0 在 offset 处硬切，overlay=1 全程渐变。两条轨迹
+    各按自己的坐标系求值后按 w 插值。
+  - 成对轨迹不再进 clock->moves，避免被当成独立轨道重复播放；NeededWindows
+    与 Empty() 已把 transform 目标窗口/空谱条件算进来。
+  - 新增 GroupMod::TransformIn/Out/InOut（EaseProgress：t² / 1-(1-t)² /
+    t²(3-2t)），语法名 transform、transform-in、transform-out、
+    transform-in/out/inout、cross、crossfade。注意只有 transform 家族会改
+    混合权重，组上写 sine/cubic 等其他 mod 时混合仍线性。
+* 解析/采样修复：
+  - 首次实现 --check 报“两个 {} 块里都要有 movePosition”：校验原本在 action
+    解析循环之前，hasA/hasB 还没填；把校验与 push_back 移到 action 循环后。
+  - 组区间显示 0-1 ms、1000 ms 就跳到 B：成员 masterStartMs 用
+    ClockMasterAt 在解析期算，当时主时钟 endMs 还是 0；改为 clock 0 直接取
+    local 值，子钟才反解。修复后组 0-4000 ms，0/1000/2000/3000/4000 采样
+    依次为 (360,320)/(465,320)/(825,415)/(1110,520)/(1140,530)。
+* 事故与恢复（务必记住）：
+  - 为删临时 fwprintf，执行了
+    (Get-Content src\chart.cpp -Raw) -replace ... | Set-Content -Encoding UTF8。
+    本机 PowerShell 5.1 按 GB2312 解码 UTF-8，导致整个 chart.cpp 中文变乱码、
+    吞引号、编译报大量 C2001。
+  - 恢复路线：.NET Encoding.GetEncoding(936).GetString(utf8bytes) 精确复现
+    乱码 → 对当前乱码 GetBytes(936) 再 UTF-8 解码还原约 95% → 以
+    git show HEAD:src/chart.cpp 为参照，去非 ASCII 后模糊匹配回填 259 行 →
+    手工重写 95 行本轮新增文案 → 清掉被截断的 fwprintf 续行。
+  - 结果：build 通过，但约 82 行中文报错/注释不是原文，功能与测试不受影响；
+    以后要精修文案需人工对照 HEAD。教训不变：PS 5.1 下不要用
+    Get-Content -Raw | Set-Content 处理含中文的 UTF-8 源文件。
+* 验收：
+  - --selftest：91 条 [OK]，[PASS] 0 failure（含新增 13e transform blocks）。
+  - charts 递归 --check：21 个 txt 全 [OK]（新增 transform-demo.txt）。
+  - transform-demo --diff：3002 samples / 2 windows，位置与尺寸 max dev 0.00 px。
+  - 真机播放 tf.txt：2.68 s 截图 E:\DoubaoScratch\shots\transform_b.png 可见
+    1 号舞台窗已落到 window(1) 轨迹附近；2.4 s 的 transform_a.png 曾出现整屏
+    黑窗（疑似启动瞬间焦点/Explorer 异常，未复现，重跑截图可再确认）。
+* 文档/示例：
+  - SYNTAX.md 新增 5.3.1 坐标系、5.7 两条轨迹过渡，补 9 章报错表；
+  - charts\window\transform-demo.txt（6 s，0 号锚点漂移，1 号从屏幕坐标
+    过渡到相对 0 号中心）；charts\README.md 加一行；
+  - README.md 文档索引行补坐标系与 transform；
+  - SYNTAX.pdf 用 Python markdown（tables/fenced_code/sane_lists）重出，
+    pypdf 校验 23 页（原 20 页），目检第 8-12 页排版正常。
+* 状态：以上代码与文档均未 commit/push；下次接着干先 commit。
+
+
+========================================================
+
+[2026-11-28] 示例：阻尼振动 + transform 换系（damped-transform.txt）
+* 需求：窗口 x 轴匀速向右、y 轴阻尼振动，用新的块级 transform。
+* charts\window\damped-transform.txt（6 s，两窗 self）：
+  - 1 号是锚点窗口，和 0 号同速向右（0.22 -> 0.82 屏宽），y 自己在阻尼振动；
+  - 0 号目标窗口 x 匀速 0.10 -> 0.70 屏宽；y 用
+    0.5 + 0.12 * exp(-t/2200ms) * sin(5π t/6000)，2.5 个周期后基本停住；
+  - 阻尼正弦用 17 个贝塞尔控制点最小二乘拟合（最大误差 2.8e-6），
+    写成一条 movePosition；x 控制点线性，所以曲线 x 分量严格匀速；
+  - A 轨迹用 <transform:(screen, screen)>，B 轨迹用
+    <transform:((window,1),(window,1))>；B 的 x 偏移恒为 -0.12、y 偏移恒为 0，
+    直接继承锚点自己的振动。两条轨迹其实是同一条可见路径，transform 只负责在
+    overlay 0.25 / offset 0.5 附近把坐标系从屏幕换成「跟着 1 号走」，无跳变；
+  - 锚点自己的 movePosition 必须套 <window=(1)>{…}，否则默认打 0 号，
+    会让 B 轨迹的参考原点停着不动（本轮实际踩到，--check 采样 x 从 3 s 起
+    卡在 193 px；加作用域后恢复 192 -> 1344 匀速）。
+* 验收：--check pairs 1 / groups 2，0 号采样 x 192..1344 等步、y 依次
+  540/625/494/522/573/531/528/551/540（与解析式逐点吻合）；--diff 3002
+  样本、2 窗口，位置与尺寸 0.00 px；charts 递归 --check 0 失败。
+* charts\README.md window 表新增一行。
+
+
+========================================================
+
+[2026-11-28] 语法改写：块级 transform 改成尖括号 + }~>{（新语法）
+* 用户截图要求：<window=(1),transform=(screen,window(0))>{ ... }~>{ ... }
+  —— transform 修饰两个 {} 块，左块按 A 坐标系、右块按 B 坐标系，
+  用 }~>{ 连接；overlay / offset / group 也放进同一个尖括号。
+* 实现：
+  - src\chart.h：TransformSegment 增加 coordA / coordB；
+  - src\chart.cpp：ClockMark 增加 hasOverlay/overlay、hasOffset/offset、
+    hasGroup/group；ParseMark 支持 overlay（blend）、offset（at/pos）、
+    group（g），范围 0~1 / 0~1 / 1~64；新增 ItemKind::TransformMid，
+    trim 后精确等于 }~>{ 的行生成该项；
+  - TransformMid 分支：要求当前块是 transform=(A,B) 块且块内恰好一条语句；
+    建 pair（coordA = A、coordB = B），强制 A 成员 fromCoord=toCoord=coordA，
+    再开 B 块并强制 fromCoord=toCoord=coordB；结束 } 复用原 pair 校验；
+  - 旧 transform(overlay, offset, group) 头 + 两个 {} 写法保留兼容，
+    成员仍可用 <transform:(S,S)> 声明坐标系。
+* 示例：charts\window	ransform-demo.txt 改成
+  <window=(1), transform=(screen, window(0)), overlay: 0.45, offset: 0.55,
+  group: 3>{...}~>{...}；charts\window\damped-transform.txt 改成
+  <window=(0), transform=(screen, window(1)), overlay: 0.25, offset: 0.5,
+  group: 2>{...}~>{...}，块内不再写 <transform:(S,S)>。
+* 验收：--selftest 90 条 [OK]、[PASS] 0 failure（新增 13f 新语法用例，
+  断言 pairs=1、group=2、coordA=screen、coordB=window(1)，采样 0/2000/4000ms）；
+  charts 递归 --check 全部通过；两个示例 --diff 均 3002 samples / 2 windows，
+  位置与尺寸 0.00 px；build.bat 重编通过。
+* 文档：SYNTAX.md 5.7 重写为新语法（含参数表、混合公式、约束、旧写法兼容），
+  5.3.1 增加“块后接 }~>{ 即成对过渡”的说明；9 章报错表改为 }~>{ 相关；
+  charts\README.md transform-demo 行同步；SYNTAX.pdf 重出，pypdf 校验 23 页，
+  目检第 11-12 页 5.7 排版正常。
+* 已知小缺口：}~>{ 目前只认 trim 后精确等值，不接受 } ~> { 这种带空格变体。
+  A/B 两块成员写 =<group:N> 现在都会被拦，提示组号写在尖括号 group= 里。
+* 状态：已提交并推送 4e9bf29（47c25d4..4e9bf29 main -> main）。
+
+
+========================================================
+
+[2026-11-28] 组绑定语法改为方括号：=[group:N]
+* 用户要求：group 绑定的尖括号改成方括号，位置不变。
+  =<group:N> / =<group:N, t1, t2>  ->  =[group:N] / =[group:N, t1, t2]
+  仍写在单条语句末尾，或块收尾 } 的后面。
+* 实现：src\chart.cpp 的 TakeGroupSuffix 改为识别尾部 "=[ … ]"；
+  组号和区间解析、错误文案全部改为方括号写法；旧的 =<group:…> 仍兼容。
+  tangent(group: N, …) 不受影响，仍用圆括号。
+* 范围：charts 下 142 处组标记批量替换（showcase-15s/30s、group-demo、
+  reference-demo、damped-transform、window-scope-demo、parabola-demo、
+  state-demo 等）；src\main.cpp 的组自测字符串同步；SYNTAX.md 第 7 章、
+  各节提法、报错表和 charts\README.md 统一改为 =[group:N]。
+* 验收：--selftest 90 条 [OK]、[PASS] 0 failure；charts 递归 --check 全部通过；
+  transform-demo 与 damped-transform --diff 仍 3002 samples / 0.00 px；
+  旧 =<group:1> 临时谱 --check 通过，确认兼容分支未坏。
+* 文档：SYNTAX.pdf 重出，pypdf 校验 23 页，目检第 14 页第 7 章方括号示例正常。
+* 状态：已提交并推送 899809f（def6bbb..899809f main -> main）。
+
+
+========================================================
+
+[2026-11-28] 示例：object 的跨窗口渲染（object-cross-window.txt）
+* 用户澄清语义：window 和 object 像窗户与物件。object 本身不属于某个窗口，
+  showObject 决定它能从哪些窗口被看见；窗口只是取景框。用户强调 object 默认
+  应使用屏幕绝对坐标，窗口移动/缩放不应带着它走。
+* 新示例 charts\window\object-cross-window.txt（10 s，3 个 self 窗）：
+  - 一个 96% 屏宽、20% 屏高的长对象，内容
+    "跨窗口渲染 · 同一个对象 · 三扇窗户"；
+  - 对象末尾写 <transform:(screen, screen)>，percent 按屏幕宽高换算，
+    因此对象是屏幕绝对坐标的一份几何，不跟任何窗口走；
+  - showObject(0,4000) 只给 0/1 号窗，2 号窗这 4 s 看不到对象；
+    showObject(4000,10000) 三窗同显，于是同一长句被三扇窗各裁出一段；
+  - 三扇窗从 x≈0.18/0.50/0.82 一起向右平移 0.06 屏宽，切片随之扫过；
+  - --check：objects 1、shows 2、moves 3；--diff 7503 样本 / 3 窗口，
+    位置、尺寸、对象几何均 0.00 偏差；charts 递归 --check 0 失败。
+* 真机截图：E:\DoubaoScratch\shots\object-cross-strip.png（三扇窗各裁一段的
+  三格对照图）、object-cross.png（桌面截图）。三窗通过 PrintWindow 分别抓取，
+  确认左/中/右看到的是同一长句的不同切片，而不是每窗一份缩放副本。
+* 文档：SYNTAX.md 5.4 增“跨窗口渲染”说明（钉屏幕坐标时窗口只裁切、不换算不跟随），
+  5.5 补“屏幕坐标系对象不按客户区换算”；charts\README.md window 表新增本示例；
+  SYNTAX.pdf 重出 23 页，目检第 10 页说明正常。
+* 语义待办（重要）：当前实现里 addObject **不写 transform 时仍按 home 窗口
+  客户区换算**（chart.h 的 freeSpace 默认 false，SampleObjectDepth 用 FrameOf(home)）。
+  本示例为了明确“屏幕绝对坐标”显式写了 <transform:(screen, screen)>。
+  若要把“默认就是屏幕绝对坐标”落到代码，需要改 ChartObject 默认 / SampleObjectDepth，
+  并重做依赖窗口客户区的 object-demo、object-show（它们目前仍靠默认相对坐标）。
+* 状态：已提交并推送 55d4695（42c27f1..55d4695 main -> main）。
+
+
+========================================================
+
+[2026-11-29] object 默认改为屏幕绝对坐标；space:view 保留旧行为
+* 用户连续纠正：object 不属于某个窗口，showObject 列出的窗口只是取景框；
+  object 默认就应是屏幕绝对坐标。上一版靠显式 <transform:(screen, screen)>
+  不够；示例里窗口一起右移、切片跟着扫，仍会被看成 object 跟着窗口动。
+* 代码：src\chart.h 的 ChartObject::freeSpace 默认改为 true，注释改为
+  “一份屏幕几何 + 窗口只裁切”；src\chart.cpp 的 addObject 新增
+  space / frame / coord 参数（screen 默认、view 为旧的客户区模式），
+  space 与 <transform:(…)> 互斥，space:view 与 <reference=N> 互斥；
+  不写声明时强制 CoordSystem{}（Screen）；space:view 时 freeSpace=false，
+  继续走 FrameOf(home) 的客户区路径。
+* 旧示例：object-demo.txt / object-show.txt 共 10 条 addObject 末尾补
+  space: view，保持“窗口动、字跟着走 / 换窗”的旧视效。
+* object-cross-window.txt 重写：三扇窗固定在 x=0.10/0.42/0.74、y=0.44、
+  16%×12%，全程不动；一个 96%×20% 屏宽长对象，默认屏幕坐标；
+  showObject 0~4s 只给窗 0/1，4~10s 三窗同显；animateParameter 让对象
+  x 从 0.02 走到 -0.06。唯一运动来自对象，窗口静止。
+* 测试：main.cpp 13c 增加 space:view 对象，断言默认对象 freeSpace=true、
+  view 对象 false；13d 改为断言 space==1 且 x==0.2*虚拟屏宽（容差 2px）。
+  --selftest 90 条 [OK]、[PASS] 0 failure；charts 递归 --check 0 失败；
+  object-cross --diff 7503 samples / 3 窗、object-demo 4002 / 2 窗，
+  位置/尺寸/对象 0.00。
+* 文档：SYNTAX.md 5.4/5.5 改为“默认屏幕绝对坐标、窗口只裁切、
+  space:view 才是客户区模式”，参数表与报错表补 space；charts\README.md
+  三行对象示例说明更新；README.md 功能行同步；SYNTAX.pdf 重出 24 页，
+  目检第 9-10 页排版正常。
+* 截图：E:\DoubaoScratch\shots\object-cross-strip.png 在 5.6s 重截
+  （三窗分别 PrintWindow 后合成），确认三窗裁同一长句的不同片段，
+  窗口静止、对象已左移。
+* 状态：已提交并推送 044765e（05136b2..044765e main -> main）。
+
+
+
+========================================================
+
+[2026-11-29] 局部单位：任意一个数字都能带 ms/s/m/bt/px/pt
+* 用户诉求：全局 Units/CoordUnits 只是默认值，个别值仍然需要 ms 或 pixel；
+  引入 bt/ms/pt/px，并扩展 s/m；解析层换算，不改旧谱面默认行为。
+* 语法：数字后紧跟后缀，允许中间空格、大小写不敏感；ms 毫秒、s 秒、m 分钟
+  （60000ms）、bt 拍（60000/BPM，无 BPM 报错）、px 像素、pt（percent 比例，
+  0.5pt=50%，也接受 pct/percent/%）。无后缀仍跟全局单位。
+* 代码：chart.h 新增 InlineUnit；chart.cpp 新增 NumberLiteral/ParseLiteral、
+  LiteralToChartTime/LiteralToChartCoord（ParseNumber 后）。时间槽接受
+  ms/s/m/bt，坐标槽接受 px/pt；写错槽位报“单位只能写在时间/坐标槽”。
+  AudioOffset 单独走 MillisecondsValue(timeScale=1)，Units:beat 下裸数字
+  仍是毫秒，写 2s 才按秒。
+* 组区间 =[group:N, t1, t2] 标记解析时不知道 BPM/全局单位，Group 新增
+  startRaw/endRaw/startUnit/endUnit，头部读完 BPM 后再统一换算，并延迟
+  校验 end>start；支持 0bt..4bt 等。
+* 对象改为逐字段单位：ChartObject/DrawnObject/CompiledObject/ObjectGeometry
+  的单一 percent 拆成 xPercent/yPercent/wPercent/hPercent；
+  ObjectParamSegment 增加 percent（一段只动一个属性）。space:view 对象
+  允许 x/y/w/h 各自 px/pt 混写，但动画 from/to 必须沿用该字段单位，
+  ViewLiteral 拒绝 px<->pt；屏幕对象混写会折成屏幕坐标，flag 回到全局。
+* 编译格式 kVersion 5->6：对象表写 4-bit percentMask(x=1,y=2,w=4,h=8)；
+  读 v3/v4/v5 时把旧单 bit percent 展开到四字段。--play 旧
+  object-show.wmb(v4)、object-demo.wmb(v3) 正常；v5 无现成文件，仅代码路径。
+* 新示例 charts\units.txt（8 s）：Units:beat/BPM:120/CoordUnits:percent；
+  窗口 x:96px, y:0.22, width:640px, height:240px；view 对象
+  position:(24px,0.18pt), size:(592px,0.42pt)；对象 y 0.18pt->0.30pt；
+  movePosition 0ms/2s/6s；controlSize 640px->720px；组 0bt..4bt
+  （BPM=120 即 0..2000ms）。--check：params 1/moves 3/sizes 1/objects 1/
+  shows 1/groups 1(1, 0-2000ms)，640x240 at (96,238)，duration 8.00s。
+  --diff 2001 samples/1 窗，位置/尺寸/对象均 0.00。
+* 自测：--selftest 92 条 OK、0 failure；新增 13g（beat+percent 下 2s/500ms/
+  AudioOffset 500/100px/0.5pt/组 0ms..2s/对象混写）与 13h（ms+px 下 4bt、
+  0.1pt、1bt 终点 500ms）；charts 递归 --check 0 失败。
+* 文档：SYNTAX.md 新增 2.1 后缀表与限制，头部表、5.3/5.4/5.6、第 7 章组区间、
+  第 9 章报错同步；charts/README 增 units.txt；根 README 功能行补单位；
+  SYNTAX.pdf 25 页，第 2 页 2.1 表/代码已目检。
+* 待确认/边界：pt 按 percent（0.5=50%）解释，不是 typographic point；
+  space:view 的 px<->pt 动画被限制为同单位；多屏虚拟原点非 0 时坐标换算
+  仍按 vw/vh 比例，未显式加 VirtualScreenBounds.left/top（1280x720 单屏已过）。
+* 状态：已提交并推送 b862679（fdcd1b1..b862679 main -> main）。
+
+
+========================================================
+
+[2026-11-29] 对象归屏幕：addObject 的 window 改为可选
+* 用户纠正：addObject 不需要 window，object 属于屏幕坐标系，窗口只是
+  showObject 的取景框。units 示例原来写 window:0 + space:view，于是对象
+  跟着窗口动；期望是窗口自己动、文字留在原地，最后被窗口裁掉/移出。
+* 代码：ChartObject::window 默认 -1；addObject 省略 window 时不再要求
+  窗口存在，对象默认出现在所有舞台窗；写 window 仍作为旧式默认取景窗，
+  space:view 继续需要 window。ObjectWindowsAt 与编译表 ObjectsForWindow
+  在 window<0 时把缺省可见窗口展开为全部舞台窗，显式 showObject 仍按列表。
+* units.txt：对象改成纯屏幕坐标，去掉 window / space:view：
+  position:(24px, 0.15pt)、size:(592px, 0.094pt)；窗口 0 照常
+  movePosition/controlSize。1s 文字还在窗内，4s 窗口移开后文字留在原地、
+  只被裁掉，6s 完全离开；截图 E:\DoubaoScratch\shots\units-1s.png、
+  units-4s.png。
+* 测试：main.cpp 新增 13i（无 window 对象在两个舞台窗都可见，screen x=50，
+  DrawnObject.space=1）；--selftest 96 行、PASS 0 failure；charts 递归
+  --check 0 失败；units/object-demo/object-show/object-cross --diff 均
+  0.00 偏差；旧 object-show.wmb(v4)、object-demo.wmb(v3)、
+  object-cross-window.wmb 仍能 --play 加载。
+* 文档：SYNTAX.md 5.4 改为“对象属于屏幕、window 可选、省略时默认每个
+  舞台窗都出现”，5.5 缺省窗口规则同步；charts/README units 行更新；
+  SYNTAX.pdf 重出 25 页，目检第 2、10 页排版正常。
+* 状态：已提交并推送 b295ba2（3d9b583..b295ba2 main -> main）。
+* 当前边界：space:view 仍是“挂在窗口上”的旧模式且需要 window；默认
+  不写 window 的对象已经完全独立。若要求所有对象任何情况下都不跟窗口，
+  下一步是把 view 模式也改成固定取景框或直接移除。
+
+
+========================================================
+
+[2026-11-29] 层级关系确认：screen(-1) / window(0) / object
+* 用户确认的逻辑：window 可以看成特殊 object；screen 可以看成特殊
+  window；主窗口是 index 0；screen 是 index -1。
+* 可以固化的模型：
+  - screen(-1)：根视口，矩形固定为虚拟桌面，不可移动/缩放，不是
+    addWindow/bindWindow/showObject 的合法目标；
+  - window(0..255)：带原生表面/绑定的特殊 object，x/y 是中心，可移动、
+    可缩放、可层叠；index 0 是默认目标/主窗口；
+  - object(0..65535)：纯绘制矩形，x/y 是左上角，由 showObject 的窗口
+    当取景框裁切。
+* 当前实现里不能直接字面合并的三点：
+  1) 锚点不同：window 用中心，object 用左上，`(screen)` 绝对坐标也用
+     左上；若 screen 当 window(-1)，参考系原点要保持左上，不能简单套
+     window 的中心语义。
+  2) -1 现在是内部哨兵：call.reference=-1 表示“没写 reference”；
+     要支持 `<reference=-1>` / `window(-1)` 需要单独 hasReference 标志。
+  3) window 0..255 与 object 0..65535 索引重叠，`window(N)` 与
+     `object(N)` 必须保留类型前缀；window 已经能通过
+     animateParameter(object: window(N)) 当 object 来动画。
+* 待定实现：如果要把 screen=-1 落到语法，建议只在坐标引用里允许
+  `window(-1)`（等价 screen 矩形），不允许作为 movePosition/controlSize/
+  showObject 的目标；`<reference=-1>` 通过新增 hasReference 支持。
+* 本轮未改代码，仅记录设计结论。
+
+[2026-11-29] screen(-1) / window(-1) / 窗口 anchor 落地
+* 用户确认：window 是特殊 object，screen 是特殊 window；主窗口 index 0，screen
+  index -1；reference=screen 与 reference=-1 等价，坐标原点固定虚拟屏左上角；
+  transform 里 screen 与 window(-1) 等价；一般 window 增加可选 anchor，默认中心。
+* 实现方式：内部新增 kScreenRef=256（窗口号 0..255，不会冲突），不新增
+  Call.hasReference，避免把现有“-1 = 没写 reference”哨兵拆掉。
+* <reference=screen> / <reference=-1> 都解析成 256；FrameOf(256) 直接返回虚拟
+  桌面矩形，锚点 (0,0)，不再采样窗口。Move/Size/WindowParam/ObjectParam 的
+  reference 分支继续用 >=0 判断，256 自然走“有参考”；校验里 256 跳过
+  “窗口要声明 / 不能参考自己”两条。
+* <transform=(window(-1), screen)>：ParseCoordSystem 把 window(-1) 归一成
+  CoordKind::Screen，和 screen 完全同一条路径；window(-2) 及以下仍拒绝。
+* addWindow(..., anchor: …)：ChartWindow 新增 anchorX/anchorY（默认 0.5/0.5）。
+  支持 center / top-left / top / bottom / left / right / 四个角，或比例对
+  (0.25,0.75)（0~1，无 px/pt 后缀）。anchor 只改“被 reference=N /
+  (window,N) 参考时的原点”，不改 addWindow x/y 的初始左上角，也不改
+  movePosition 曲线点的中心含义；screen/window(-1) 永远左上角，没有 anchor。
+* FrameOf 增加 LocalFrame.ax/ay；普通窗口按 anchorX*w / anchorY*h 取参考点，
+  缺省中心；LocalToScreenX/Y 与 OriginOf(Window) 都改用 ax/ay。addObject 的
+  <reference=screen> 会把 obj.space 设为 Screen，不再伪造 window(256)。
+* 测试：main.cpp 新增 13j（reference=screen 与 -1 同值、坐标 (255,20) 落在
+  屏幕左上基准）、13k（transform window(-1) 与 screen 同路径；anchor top-left
+  参考 (100,100)，默认中心参考 (200,150)）；Bad 新增 anchor: diagonal 报错。
+  --selftest 97 条 [OK]、PASS 0 failure；charts 递归 --check 0 失败；
+  units/object-demo/object-show/object-cross --diff 仍 0.00；anchor 临时谱
+  --diff 2253 samples/3 窗，位置/尺寸 0.00。
+* 文档：SYNTAX.md 5 章补 anchor；5.1 补 reference=screen/-1 与“锚点”表述；
+  5.3 标题/表格/规则/负值说明同步；5.3.1 表格写 screen / window(-1)、窗口
+  锚点默认中心；9 章补 reference 范围与 anchor 报错；README 功能行补
+  screen/-1、window(-1)、anchor。SYNTAX.pdf 重出 25 页，2.1/5/5.3/5.3.1 目检。
+* 编译格式未改：anchor 和 screen 参考都在编译期烘成像素，.wmb 仍是 kVersion 6，
+  旧 v3/v4/v5 读取路径不变。
+* 边界：anchor 目前只作用于“参考原点”，没有改 movePosition / controlSize /
+  animateParameter 对窗口自身的坐标锚定；如果用户要 anchor 也改变动作曲线点
+  或缩放锚点，需要下一轮扩展（多窗口共享一条曲线时还要按窗口分别换算）。
+* 提交并推送：e8f227d（8944516..e8f227d main -> main）。
+
+[2026-11-29] 示例：窗口扫掠 + 右边固定向左展开
+* 新增 charts\window\sweep-reveal.txt（6 s，单舞台窗）：
+  - 对象固定在屏幕 (400,300) 900x400，不写 window/space:view；
+  - 窗口初始 260x400，中心 (230,500)，0~2500ms 中心走到 1210，右边缘
+    从 360 扫到 1340，掠过整个对象；
+  - 2500~3000ms 停在对象右边缘；3000~5000ms 右边缘固定 1340，宽度
+    260->960，中心 1210->860，左边缘 1080->380，向左展开到整对象；
+  - 5000~6000ms 保持全可见。
+* 验证：--check 2 moves / 1 size / 1 object / 1 show，初始 260x400 at
+  (100,300)，时长 6.00 s；--diff 1501 samples，位置/尺寸/对象 0.00；
+  charts 递归 --check 0 失败。
+* charts/README.md 的 window 表新增 sweep-reveal.txt 一行。
+* 提交并推送：c13ff88（b714966..c13ff88 main -> main）。
+
+
+[2026-11-29] 修复 sweep-reveal 的两个视觉问题
+* 问题 1：窗口扫过时对象不在窗口里。根因是播放器只在“对象列表变化”时重绘；
+  屏幕坐标对象的客户区位置会随窗口移动而变，但移动窗口本身不会让旧画面重绘，
+  窗口把启动时的空背景一直带着走，直到 3000ms 的拉伸触发 WM_SIZE 才重新画。
+  修复：Apply 里先 ApplyObjects 再 ApplyTo；窗口含 space=1 对象时，SetWindowPos
+  后 RedrawWindow(INVALIDATE|UPDATENOW|NOERASE) 同步重画，使对象始终钉在屏幕坐标。
+* 问题 2：拉伸抖动。4ms 编译采样把中心与宽高都存成整像素；右边缘固定时，
+  center 与 width 分别取整会让 right 在相邻帧之间 1589/1590 来回跳。修复：
+  - hasPosition && hasSize 时先取整 right/bottom，再由 right-w / bottom-h 反推 x/y；
+  - 对 1px 的 right/bottom 变化做两帧确认：只出现一帧就保持原边，连续两帧才接受，
+    真实运动大于 1px 直接通过。逐帧 trace 3000~5000ms 右边缘 0 次变化，左边缘单调。
+* 示例场景移到控制面板下方，避免扫掠被面板挡住：
+  - 对象 (650,580) 900x400；窗口初始 (350,580) 260x400，中心 (480,780)；
+  - 0~2500ms 中心 480->1460，右边缘 610->1590；
+  - 3000~5000ms 中心 1460->1110、宽 260->960，右边缘固定 1590，左边缘 1330->630；
+  - 5000~6000ms 保持。
+* 验证：--selftest PASS 0 failure；charts 递归 --check 0 失败；sweep --diff 1501
+  samples，位置/尺寸/对象 0.00；实机截图 0.47s 已见 “OBJEC” 在窗口内，2.91s 右边缘
+  固定、左侧切片显示对象右段。
+* 提交并推送：99adb06（player 重绘 + 场景下移）、8f235d6（1px 边缘稳定）。
+
+
+[2026-11-29] 修正抖动修复的位置：改回翻译/编译层，撤掉渲染层 settle
+* 用户指出：上一版在 player 里对 1px 边缘变化做“两帧确认”，会把谱面有意设计的
+  1px 抖动也一起吞掉。这个判断正确，8f235d6 的 Settle 已删除，WindowState 里的
+  pendingRight/pendingBottom/rightHold/bottomHold 也删除。
+* 定位到翻译层：SampleChart 在 Place 和尺寸段里先把中心/宽高 llround 成整数，
+  CompileChart 再按整数写 wmb，右边缘 = center + width/2 就带半像素误差。
+  旧 v6 的 sweep 行实测 right 在 1340.0 / 1339.5 / 1340.5 之间跳。
+* 修复：
+  - ChartSample 增加 hasExactCenter / exactCenterX/Y、hasExactSize / exactSizeW/H；
+    Place 与尺寸段在取整前填这些字段；wrotePosition 的 x/y 也优先用精确中心。
+  - CompileChart 用精确值写表；wmb 升到 v7，采样行改为 flags + 4 个 f64。
+  - LoadCompiled 读 v7 用 f64，v3~v6 仍按 i32 读入并转成 double；v6 旧文件不改
+    仍能播，但边缘精度仍是旧的，需重新编译才能消抖。
+  - SampleCompiled 带回精确中心/尺寸；player 有精确值时直接对 left/right/top/bottom
+    四边取整，不再对宽度取整后反推左边。v6 走旧路径。
+* 证据：
+  - v6 sweep 行 3004ms：center 1209 width 261 -> right 1339.5；3008ms width 263 ->
+    right 1340.5；v7 对应 3004ms center 1459.300 width 261.400 -> right 1590.000，
+    3008ms 1458.600/262.800 -> 1590.000，整个拉伸段 right 恒为 1590.000。
+  - 播放 v7 sweep 的逐帧 trace：3000~5000ms right changes 0；左边单调。
+  - 故意 1px 来回的测试谱（中心 230/231/229）播放后 x 值出现 99/100/101，
+    说明有意抖动没有被吞掉。
+* 验证：--selftest PASS 0 failure；charts 递归 --check 0 失败；sweep --diff 1501
+  samples，位置/尺寸/对象 0.00；旧 v6 wmb --check 仍通过；v7 wmb --check 通过。
+  SYNTAX.md 10.2 改为浮点行、v7 与 v3~v6 兼容，体积数字更新；SYNTAX.pdf 重出 25 页。
+* 提交：4960846（翻译层精确值 + wmb v7 + 撤 settle + 文档）。此前的 8f235d6
+  是被本提交取代的渲染层方案。
+
+
+[2026-11-29] 对象样式：addColor / addShape / transparent / degree（wmb v8）
+* 需求：给 addObject 补 shape、transparent、color、degree；颜色做成资源对象，
+  为后续渐变色留扩展位；圆 / 矩形等统一视为带特殊属性的 shape。
+* 资源层：
+  - 新增 addColor(index, value|hex|rgb|rgba|r/g/b, alpha)，生成 ChartColor
+    { index, line, r, g, b, a }，存 chart.colors；index 全谱唯一 0~65535。
+    value 支持 "#RRGGBB" / "#AARRGGBB"（alpha 在前）、常见颜色名、rgb()、
+    rgba()（第 4 分量 0~1 按比例，2~255 按字节）；r/g/b 必须三个一起写。
+  - 新增 addShape(index, type, radius)，生成 ChartShape
+    { index, line, kind, radius, radiusPercent }，存 chart.shapes。
+    type：rectangle/rect/square/box、round/circle/ellipse/oval、
+    rounded/roundrect/round_rectangle 等；radius 只对 rounded 有效。
+  - radius 裸数字按 CoordUnits（px 谱像素、percent 谱短边比例）；px 绝对像素，
+    pt / % 短边比例；对象级 radius 覆盖 addShape 半径，且只对 rounded 有效。
+* addObject：
+  - shape 可写 addShape 编号，也可直接写 rectangle / round / rounded 关键字；
+  - color 是填充色；没有 shape 时同时作为文字颜色；
+  - 新增 textColor 单独指定文字色；有填充时文字默认近白 RGB(232,235,246)，
+    否则彩色底上同色文字不可见（实机截图确认过）；
+  - transparent 0~1（0 不透明、1 全透明），最终 alpha = 颜色 alpha × (1-transparent)；
+    opacity 是反义别名（opacity = 1 - transparent）；
+  - degree 正值为顺时针，绕对象框中心旋转填充和文字；别名 angle/rotate/rotation；
+  - text 改为可选：只要同时有 shape 即可；纯形状对象合法，既无 text 又无 shape 报错。
+* 编译层 wmb v8：
+  - CompiledChart 增加 colors / shapes；CompiledObject 增加 color、textColor、
+    shapeKind、shapeRadius、shapeRadiusPercent、transparent、degree。
+  - 文件在窗口表之后写颜色表（index + 5 个 i32）和形状表
+    （index/kind i32、radius f64、percent i32），再写对象表；对象行在 space 后
+    依次写 color/textColor/shapeKind（i32）、shapeRadius（f64）、
+    radiusPercent（i32）、transparent/degree（f64），再是原有 x/y/w/h/text/shows/samples。
+  - LoadCompiled 仅 version>=8 读新表/新字段；v3~v7 仍按旧布局读，样式取默认值。
+* 播放器 player.cpp：
+  - 引入 GDI+（build.bat 链接 gdiplus.lib，EnsureGdiplus 静态启动）。
+  - DrawStageObjects 改为 GDI+：抗锯齿、SetClip(0,0,w,h)；Rectangle 用
+    FillRectangle，Round 用 FillEllipse，Rounded 用 GraphicsPath 四段 AddArc
+    （半径 clamp 到短边一半）；SolidBrush 的 alpha 用 colorA。
+  - 旋转：Translate(cx,cy) -> Rotate(degree) -> Translate(-cx,-cy)，形状和文字一起转。
+  - 文字用 Segoe UI、UnitPixel、居中/单行/省略；先无裁剪 MeasureString(PointF(0,0))
+    量宽，再按框宽收缩字号，最后 DrawString。
+  - DrawnObject 增加 shapeKind/shapeRadius/shapeRadiusPercent/colorR/G/B/A/
+    textR/G/B/A/degree；ObjectsForWindow 的 chart 与 compiled 两条路径都解析样式。
+  - SameObjects 比较新增样式字段，静态样式变化也会触发重绘。
+* 测试与验证：
+  - --selftest 新增 13c2：addColor 十六进制 + rgb/alpha + r/g/b 分量、
+    addShape rounded radius、纯形状对象无 text、textColor、transparent 0.25、
+    degree 30、对象 radius 覆盖；另测“radius 用在非 rounded 上被拒”、
+    “r/g/b 缺一个被拒”、v8 SaveCompiled/LoadCompiled 样式字段往返。
+    PASS 0 failure。
+  - charts 递归 --check：26 个 txt，0 失败。
+  - object-style.txt --diff 1501 samples：位置/尺寸 0.00、objects 0.0000；
+    --diff 现在同时比较 shapeKind/degree/radius/color/textColor，不只几何。
+  - object-style.txt --compile -> v8 wmb 约 53.6 KB，--check 显示 colors 4 shapes 3。
+  - 旧 v6/v7 wmb（sweep-reveal-v7.wmb、sweep-reveal.wmb）--check 仍通过。
+  - 实机截图 object-style-stage4.png 验证圆角矩形、椭圆、透明叠加、白色矩形
+    degree:-12、文字随形状旋转、纯形状对象。
+* 文档：
+  - SYNTAX.md 5.4 参数表新增 shape/color/textColor/transparent/degree/radius，
+    text 改为“无 shape 时必填”；新增 5.4.1 资源说明与完整示例；
+    10.2 补 v8 颜色表/形状表/对象字段；报错表补对应错误；SYNTAX.pdf 重出 27 页。
+  - README 功能行补 addColor/addShape；charts/README.md 新增 object-style.txt。
+* 已知边界：
+  - 样式目前静态；animateParameter 仍只支持 x/y/width/height，
+    颜色、透明度、角度还没有参数动画。
+  - 渐变尚未实现，仅保留“颜色资源 + 对象引用”的扩展位。
+  - 文字默认近白是有填充时的约定；纯文字对象仍用 color 作为文字色。
+* 提交并推送：da0e63d（4003233..da0e63d main -> main）。
+
+========================================================
+2026-11-29 animateParameter 点路径 / 对象 scale / wmb v9
+========================================================
+
+【一句话】
+animateParameter 现在能按“数组编号 + 点路径”驱动窗口和对象的全部可动数值属性；
+addObject 增加统一缩放 scale，形状可以独立设置宽高 / 半径；编译格式升到 v9。
+
+【本轮改动】
+* 路径解析（src/chart.cpp）：
+  - 新增 ParamTargetKind / ParamPath / ParseIndexedName / ParseParamPath。
+  - 编号统一用方括号，像访问数组：window[0].x、object[1].scale、clock[2].bpm。
+  - 支持 object.shape.radius、object.shape.width、object[1].shape.height 等点路径；
+    不带 [index] 的 object.shape.* 由 object: object[N] / obj(N) 指定对象。
+  - 旧写法 x: (...)、parameter: x、object: obj(N)、object: window(0) 全部保留。
+* 可动画属性（ObjectParamProp）：
+  - X / Y / Width / Height / Scale / Degree / Transparent /
+    ShapeWidth / ShapeHeight / ShapeRadius。
+  - color、textColor、shape.kind、text 不是连续数值，明确拒绝插值。
+  - 同一对象同一属性仍不允许区间重叠；跨属性可以并行。
+* addObject 新参数：
+  - scale / zoom：统一缩放，默认 1，范围 0~1000，围绕对象框中心，文字一起缩放。
+  - shapeWidth / shapeHeight（别名 shape_width/shapew、shape_height/shapeh）：
+    只覆盖填充形状尺寸，形状在对象框内居中，文字框不受影响。
+  - radius 现在 round 与 rounded 都可用；rectangle 写了会报错。
+* 绘制（src/player.cpp）：
+  - 形状盒与文字盒分离：文字按对象框排版，形状按 shapeBox 绘制。
+  - round + 显式 radius > 0 时按半径画正圆（百分比按短边比例，最大到短边一半）；
+    radius=0 时保持旧的内接椭圆行为。
+  - rounded 在 shapeBox 上画圆角矩形；rectangle 填充 shapeBox；旋转中心仍是对象框中心。
+  - SameObjects 比较新增形状盒、半径标志、shapeWidth/Height 和单位标记。
+* 编译格式 wmb v9（src/compiled.h / compiled.cpp）：
+  - kVersion 8 -> 9；CompiledObject 增加 scale、shapeWidth/Height、单位与 has 标志。
+  - CompiledObjectSample 增加 hasStyle、degree、transparent、shapeWidth/Height、shapeRadius。
+  - freeSpace / scale != 1 / 显式形状宽高的对象逐 4ms 采样样式；FillStyle 负责把
+    百分比形状宽高换算成像素。
+  - v3~v8 仍按旧布局读取，旧 wmb 可继续 --check / 播放。
+* 测试与示例：
+  - main.cpp 13c3 覆盖 window[0].x、object[0].scale、object.shape.radius、
+    object.degree、object.transparent、object[1].shape.width、shapeWidth/shapeHeight，
+    并检查 SampleObject 与 DrawnObject 的半径传播，v9 样式采样往返。
+  - 修正旧用例：rectangle 拒绝 radius；未知参数用例改用 object[0] + wobble。
+  - 新增 charts/window/object-path.txt，集中演示点路径、scale、形状宽高/半径。
+
+【验证】
+* build.bat 构建成功。
+* --selftest：PASS (0 failure(s))。
+* charts 递归 --check：27 个 txt，0 失败。
+* object-path.txt --diff：位置 0.00 px、尺寸 0.00 px、objects 0.0000。
+* 旧 v6/v7/v8 wmb（sweep-reveal-v7.wmb、sweep-reveal.wmb、object-style-v8.wmb）
+  --check 仍通过；path-test.wmb（v9）也通过。
+* 实机截图确认：1.6s 圆按动画半径变小，3.6s 因 path-test 基线 radius=0
+  回到内接椭圆，属于预期语义，不是半径失效。
+
+【文档】
+* SYNTAX.md：4.2 增加点路径与数组编号说明；5.4 增加 scale / shapeWidth / shapeHeight，
+  radius 改为 round/rounded；5.4.1 更新圆与圆角语义；5.6 重写对象动画属性表；
+  10.2 补 wmb v9 布局；报错表补路径/单位/不可插值错误。
+* SYNTAX.pdf 重出，29 页。
+* README.md、charts/README.md 补点路径、scale、object-path.txt。
+
+【已知边界】
+* scale 只有统一缩放，没有 scaleX / scaleY。
+* shapeWidth / shapeHeight 是对象级覆盖，形状在对象框内居中，不是独立定位。
+* round 的百分比半径按“短边比例”解释；文档与 player 已统一。
+* 新形状类型需要同时扩展 ObjectParamProp、校验表和 player 分支。
+
+【提交】
+* 6ff87de animateParameter: dot paths, object scale, shape size (wmb v9)
+
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-12-04（六组对象写法）
+========================================================
+
+【本轮：object 参数模型重做成六组，旧写法保留为 legacy】
+
+1) 两套解析器，靠文件头切换
+   - ChartSyntax { Legacy, Grouped }；ParseChartText / LoadChartFile 多一个
+     默认语法形参，文件里的 `Syntax:` 覆盖它：legacy / old / flat、
+     grouped / new / six。
+   - CLI：`--syntax legacy|grouped|new|six` 与 `--syntax=grouped`，
+     对 --play / --check / --compile / --diff 都生效。
+   - 面板：kIdSyntax = 2014 的下拉「旧写法 legacy / 六组写法 grouped」，
+     ui 里 CurrentSyntax() / SetDefaultSyntax() 把默认语法交给 LoadChartFile；
+     改下拉且当前是 .txt 会自动按新语法重载。
+   - 两套完全分开：grouped 下 addObject 只认六组，template 对象只认模板参数
+     （六组写进 override），不会和 legacy 的扁平参数混用。
+
+2) 六组语法（src/chart.cpp ParseGroupedObject）
+   addObject(index, size:(width,height,degree,scale,fixed),
+             position:(x,y,layer,anchor,center),
+             fill:(type none|color|img, color, path),
+             border:(type none|line, lineType, color, thick),
+             text:(align,margin,direction,content,font,color),
+             shape:(type,radius,width,height))
+   - anchor 默认 (0,0)、center 默认 (0.5,0.5)；缩放/旋转绕 center，
+     再平移补偿让 anchor 落在 position.x/y 上（CompileChart 里
+     co.x = o->x - anchorX*width）。文档里必须强调这两者不是一回事。
+   - layer 与窗口共用一套层级；同层按 index 升序画（后声明的在上）。
+     这条顺序是 legacy 的既有行为，改成降序会让旧谱面翻车，已回滚过。
+   - 模板：rect/rectangle、round/circle(radius .5)、rounded(radius .1)、
+     text/label；override 浅层合并，且 override 优先于模板顶层的简写
+     （实现是 overrideGroups 集合 + GroupOfTopKey/FindTop）。
+
+3) 颜色资源（ParseGroupedColorArgs / ApplyColorTemplate）
+   addColor(index, type: pure|gradient, rgb:"#RRGGBB", transparent:0..1)
+   addColor(index, type: gradient, gradientType: linear|radial|surround,
+            direction: 度, controlPoint:(x,y),
+            colorGroup((比例,"#RRGGBB",transparent), …))
+   - linear 的 direction：0° 左→右、顺时针正；radial/surround 用 controlPoint
+     相对被填充形状局部包围盒。
+   - 预设 colorTemplate：pure_white/black/gray/blue/red、sunset、ocean、
+     mono、rainbow；同样支持 override。
+   - ChartColor 增加 kind/gradientType/direction/controlX/controlY/stops；
+     ColorStop 字段是 ratio/r/g/b/a（不是 at/transparent，写 selftest 时踩过）。
+
+4) 渲染（src/player.cpp DrawStageObjects）
+   - fill none / color / img；img 走 LoadImageCached + SetClip(shapePath) 铺满。
+   - border 沿 shapePath 描边：solid/dashed/dotted/dash_dot/dash_dot_dot。
+   - 文字：FontFamily + FontStyleBold/Italic、UnitPixel、居中/左右/竖排、
+     margin 内缩、fontSize 百分比按对象高度。
+   - 渐变两个坑（都已修）：
+     a. LinearGradientBrush 默认 WrapModeTile，斜向渐变会在区间外镜像重复，
+        出现一道硬边；改成 RectF + angle 构造 + SetInterpolationColors 之后
+        SetWrapMode(WrapModeClamp)。
+     b. PathGradientBrush 的比例 1 在中心、0 在边界，直接喂 colorGroup 会让
+        径向渐变反色（中心深、边缘白）；颜色和位置要一起倒过来。
+
+5) 图片路径（LoadChartFile）
+   - 相对谱面目录解析，GetFullPathNameW 绝对化；绝对路径允许但不建议。
+   - 缺失 / 是目录：stderr 打 `[WARN] 图片不存在: <绝对路径>`（按路径只打一次），
+     不致命，fill 降级为空，其余照画。
+   - 中文 stderr 只能用 ToUtf8 + fwrite + fflush，wprintf/wcerr 在重定向下会丢字。
+
+6) 编译表 v10（src/compiled.cpp）
+   - 颜色表追加渐变字段；对象表追加 style block（layer/anchor/center/
+     fillKind/imagePath/border*/font*/align/direction/margins）。
+   - v10 之前的 .wmb 仍按缺省样式读入；charts 里 object-style.wmb 是历史中间
+     格式残留，基线上就读不了，不是本轮回归。
+
+【验证】
+* build.bat 构建成功（VS 2022 + vcpkg 的 GDI+）。
+* --selftest：PASS (0 failure(s))，含新增 13d2 grouped 用例
+  （六组解析、sunset、linear 色标、模板+override、layer/anchor/center、
+  dashed 边框、字体、编译后 x=0.4 的 anchor 补偿）。
+* charts 递归 --check：28 个 txt（含新增 object-grouped.txt），0 失败。
+* charts 递归 --diff：5 个失败（showcase-30s、units、object-cross-window、
+  self-demo、sweep-reveal），与 e36a27d 基线 worktree 的输出完全一致，属既有问题。
+* 20 个 .wmb 中 19 个可读；唯一失败的 object-style.wmb 基线同样失败。
+* 截图验收（1728x907）：linear 90 / radial / surround 三种渐变方向与色心正确、
+  图片按圆角裁剪、五种线型、旋转 16° 且 center(0.2,0.2) 支点正确、layer 叠放正确。
+
+【文档】
+* SYNTAX.md：头部指令表加 `Syntax:`；新增 5.4.2 六组写法（六组字段表、
+  anchor/center、layer、图片与警告、线型、字体、模板+override、颜色资源与
+  colorTemplate 预设表）；10.2 补 v10 布局；10.3 补 `--syntax`；10.4 补面板下拉。
+* SYNTAX.pdf 重出，32 页（mk_syntax_html.py + Edge headless --no-pdf-header-footer
+  + pypdf 查页数）。
+* README.md、charts/README.md 补两套写法与 object-grouped.txt。
+* 新增 charts/window/object-grouped.txt + charts/window/images/bg.png。
+
+【已知边界 / 待定】
+* grouped 目前不是默认语法（默认 legacy）；要不要改成默认还没定。
+* fixed:true 只在“只写一个尺寸”时复制另一个，宽高都写时不按比例推导。
+* surround 首尾不同色不校验也不警告，接缝会有一道硬边（文档里写了“建议同色”）。
+* shape 子参数只有 type/radius/width/height，没有独立定位。
+* border.color 允许引用渐变，但文档只按纯色说明。
+* animateParameter 还没扩到新样式字段（fontSize、border.thick 之类）。
+
+【提交】
+* 本轮改动：chart.h/chart.cpp、compiled.h/compiled.cpp、player.cpp、
+  ui.h/ui.cpp、main.cpp、SYNTAX.md/pdf、README.md、charts/README.md、
+  charts/window/object-grouped.txt、charts/window/images/bg.png。
+
+========================================================
+WindowsMove 交接文档  (HANDOFF)
+最后更新：2026-12-04（六组成为唯一写法，旧代码全部归档）
+========================================================
+
+【本轮：删掉 legacy，六组是唯一写法】
+
+上一轮是「两套解析器并存 + 文件头切换」。本轮的要求是彻底切过去，且**不要**
+留新的关键字或开关：没有 `Syntax:` 头、没有 `--syntax`、没有面板下拉。
+
+1) 归档（先做，保证随时能回退）
+   - 仓库外：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove-archive\
+     WindowsMove-ca032ee-2026-12-04.zip（1,635,163 B，git archive HEAD）。
+   - 本地 tag：archive-pre-grouped → ca032ee（未推远端）。
+   - 仓库内：archive\2026-12-04-pre-grouped\{ README.md, src\, charts\,
+     SYNTAX.md }，60 个文件 / 2.30 MB，不参与构建。
+   - charts\ 下 27 份旧写法示例全部搬进 archive；charts\ 现在只剩
+     basic\hello.txt、window\object-grouped.txt、window\images\bg.png、
+     README.md。
+   - 回旧代码：git worktree add ..\WindowsMove-pre-grouped archive-pre-grouped
+
+2) 解析器（src/chart.cpp / chart.h）
+   - 删 enum class ChartSyntax、Chart.syntax、ParseChartText/LoadChartFile 的
+     syntax 形参、`Syntax:` 头解析。
+   - 删 legacy 三条分支：addColor 的 value / rgb / r,g,b / alpha 写法、
+     addShape 整块、addObject 的扁平参数本体（约 400 行）。
+   - addColor 只剩 ParseGroupedColorArgs；addObject 直接调 ParseGroupedObject。
+   - addshape 不再是「已解析声明」，写了会走「不认识的函数」。
+   - FillKind::Legacy 删除，ChartObject::fillKind 默认 None；ChartObject::
+     shapeIndex 删除。ChartShape / Chart.shapes / FindShape / CompiledShape /
+     v10 shape 表**保留但恒为空**（少动编译格式），注释已说明。
+   - 修掉一个被 shape 组 width 暴露的老 bug：模板扁平参数的 hasSW 原本同时
+     代表「shape 宽度」和「radius 快捷值」，导致 shape:(type:rect,width:…)
+     被误当成写了 radius 而报「radius 只对 rounded / round 有效」。现在
+     radius 有自己的 hasRadiusTop 标志。
+   - 模板里 `color: N` 的兜底恢复：fillKind = hasFillType ? … : (hasFillColor
+     ? Color : None)，否则纯模板 + color 会丢填充。
+
+3) 渲染（src/player.cpp / src/chart.cpp）
+   - DrawnObject 删 legacy 颜色字段（colorR/G/B/A、textR/G/B/A），只留
+     fillPaint / textPaint（默认白 255,255,255,255），alpha 已含 transparent。
+   - player.cpp：删 grouped/legacy 双分支与 legacyBrush/legacyTextBrush；
+     填充按 fillKind == Image（SetClip + DrawImage）或 Color（Surround 走
+     FillSurround，其余 MakePaintBrush）；文字统一 textPaint。
+   - SameObjects 改为 SamePaint 比较（kind / rgba / 方向 / 控制点 / stops），
+     --diff 因此仍能抓到样式偏差。
+   - chart.cpp 的 ObjectsForWindow(Chart&,…) 也改成同一套 makePaint 组装，
+     顺手补上 border / font / 方向 / 内边距（原来只有编译路径设这些字段）。
+
+4) 编译层（src/compiled.cpp）
+   - ObjectsForWindow 去掉 legacy 颜色与 `fillKind >= 0` 条件，改为
+     fillKind == Color && color >= 0 时 makePaint；textPaint 仍是
+     「textColor 优先 → 继承填充 → 默认白」。
+   - 表布局没动，仍是 v10；v3~v9 的读取路径保留（旧 .wmb 已随示例归档）。
+
+5) 面板（src/ui.cpp / ui.h）
+   - 删 kIdSyntax、g_syntax、g_defaultSyntax、CurrentSyntax()、
+     SetDefaultSyntax、WM_COMMAND 分支、「对象写法」标签与下拉。
+   - 下方控件整体上移 34px；窗口 client 520x462 → 520x424。
+   - 载入走 LoadChartFile(path, parsed, error)。
+
+6) 命令行 / 自测（src/main.cpp）
+   - 删 cliSyntax、`--syntax` / `--syntax=` 分支、app::SetDefaultSyntax；
+     RunCompile/RunCheck/RunDiff 去 syntax 形参。
+   - selftest 全部改成六组写法：13c、13c2、badRadius、badColor（改成
+     `type: pure` 缺 rgb 的断言）、13c3 点路径、13d、13e 单位用例、
+     13i 无 window 对象、animateParameter 错误表；13d2 删 `Syntax: grouped`
+     与 `gc.syntax ==` 断言。断言口径改成 fillPaint/textPaint/shapes.empty()。
+
+【验证】
+* build.bat：成功。
+* --selftest：PASS (0 failure(s))。
+* --check charts\window\object-grouped.txt：OK，objects 8 / colors 6 /
+  shapes 0。
+* --diff 同文件：position / size / objects 全 0.00。
+* 旧写法反例：--check archive\...\charts\window\object-style.txt →
+  `[FAIL] 第 13 行：addColor：addColor 不支持参数 “value”`（符合预期）。
+* archive 里 27 份谱面在新解析器下：20 份通过、9 份报错（object-*、units、
+  sweep-reveal），已在 charts\README.md 写明。
+* 截图验收 1728x907：sunset 卡、radial 白心、rainbow 环绕、图片卡、旋转 16°
+  卡、竖排双点划线、模板+override 卡，与上一轮 grp4 结果一致。
+* 面板截图验收：520x424 下所有控件不重叠、不越界（最右 504、最下 418）。
+
+【文档】
+* SYNTAX.md 整篇改成六组唯一写法：删头部 `Syntax:` 行、重写 5.4（六组字段表
+  + 约定 + 空间约定）、5.4.1 对象模板、5.4.2 颜色资源；10.2 注明 shape 表恒空；
+  10.3 删 `--syntax`；10.4 删面板下拉；第 9 节报错表按六组重写。
+* SYNTAX.pdf 重出，30 页（32 → 30）。
+* README.md：删「两套对象写法」，改成「六组对象写法」；示例路径指向
+  charts\basic\hello.txt（原 demo.txt 已归档）。
+* charts\README.md 重写（曾被误删）：现役谱面表 + 旧示例说明 + 回旧代码的方法。
+* 新增 charts\basic\hello.txt（只有 movePosition/controlSize 的最小谱面）。
+
+【已知边界 / 待定】
+* ChartShape / Chart.shapes / FindShape / CompiledShape 与 v10 的 shape 表
+  恒为空，留着是为了少动编译格式；要不要彻底删等下一轮定。
+* 编译表仍叫 v10、仍保留 v3~v9 读取路径，但不再产生 legacy 缺省对象。
+* transparent 已经是颜色属性，对象级 `transparent` 字段仍在结构体里（供
+  动画和采样用），文档不再把它当对象参数写。
+* surround 首尾不同色仍不校验；border.color 允许渐变但文档按纯色说明。
+* animateParameter 还没扩到 fontSize / border.thick 之类的新样式字段。
+
+【提交】
+* 待提交：src/*（chart.h/cpp、compiled.cpp、player.cpp、ui.h/cpp、main.cpp）、
+  archive/2026-12-04-pre-grouped/、charts/（新 hello.txt + 重写 README +
+  object-grouped.txt 删 Syntax 行）、SYNTAX.md/pdf、README.md、HANDOFF.txt。
+
+--------------------------------------------------------
+2026-12-04 起：代码重构阶段（逐步推进）
+--------------------------------------------------------
+* 基线：714a108（六组唯一写法），tag baseline-sixgroup，已推远端。
+* 备份：WindowsMove-714a108-2026-12-04-sixgroup.zip
+  与 WindowsMove-ca032ee-2026-12-04.zip 同放在
+  D:\Sort - Disk D\Works\Projects\Mine\WindowsMove-archive\
+  仓库内另有一份 archive\2026-12-04-pre-grouped\（pre-grouped 快照）。
+* 约定：重构按步骤推进，每步编译 + --selftest 过关后再提交；
+  需要回退时 git checkout 714a108 或切到 TAG baseline-sixgroup。
+
+--------------------------------------------------------
+2026-12-04 重构第 1 步：平台层落地（所有 Win32 从核心层剥离）
+--------------------------------------------------------
+【目录】
+* src\platform\types.h      中立几何/颜色：Point{int x,y}、Size{int cx,cy}、
+                            Rect{left,top,right,bottom}（Width/Height/Empty/
+                            TopLeft/Extent/Offset/==）、Rgba{r,g,b,a} + MakeRgba。
+                            此层禁止 include 任何平台头。
+* src\platform\window.h     窗口与显示器：WindowId(=uintptr_t)、kNoWindow、
+                            Monitor{rect,work,primary,native}、Monitors()、
+                            VirtualScreenRect()、WindowInfo{id,title,className,
+                            pid,frame}、TopLevelWindows()、Alive/Frame/
+                            ClientRectOnScreen/SetFrame/SetPosition/
+                            RestoreIfMaximized/IsTopmost/PlaceBelow/BringToFront/
+                            Focus/MonitorIndexOf/MoveToAdjacentMonitor/
+                            MoveToMonitorIndex/CenterOnMonitor/SnapToSide/
+                            ToggleMaximize、FromNativeHandle/ToNativeHandle。
+* src\platform\system.h     Init()/Shutdown()、NowSeconds/NowTicks/SleepMs、
+                            WaitForFrame()（有合成器时等下一帧）、ExecutableDir、
+                            LocalTimeStamp、ToUtf8/ToWide。
+* src\platform\file.h       ReadAllBytes（含 8 MB 上限）、DecodeText（UTF-16LE
+                            BOM → UTF-8 → ANSI 回退）、WriteUtf8File（可带 BOM）、
+                            RemoveFile/FileExists/DirectoryExists/AbsolutePath/
+                            JoinPath。
+* src\platform\win32\       唯一的 Win32 实现目录：window_win32.cpp、
+                            system_win32.cpp、file_win32.cpp。
+* 旧 src\move_window.h/.cpp 已删除（逻辑原样搬进 window_win32.cpp）。
+
+【核心层已去 Win32】
+* chart.h：不再 include <windows.h>，改用 platform/types.h；
+  MoveSegment::points、SizeSegment::from/to、ChartSample::center/size 全部换成
+  platform::Point/Size；ChartWindow::x/y 从 LONG 改成 int。
+* chart.cpp：删除 ReadAllBytes/DecodeText/WriteBytes 三处 Win32 实现，改为调用
+  platform::*；错误报告时间戳改用 platform::LocalTimeStamp()；图片路径改用
+  platform::AbsolutePath/JoinPath/FileExists；--check 成功时 platform::RemoveFile
+  清旧的 .error.txt。全文再无 CreateFileW/GetFullPathNameW/GetLocalTime。
+* compiled.h：不再 include <windows.h>；CompiledWindow::rect 为 platform::Rect。
+  compiled.cpp：LONG→int。
+* player.h：InitialRect(int, platform::Rect&)。
+* 命名注意：Win32 宏会把 `FindWindow` 展开成 `FindWindowA`、`DeleteFile` 展开成
+  `DeleteFileW`，所以 Chart::FindWindow / CompiledChart::FindWindow 统一改名为
+  WindowAt()，平台层删除函数叫 RemoveFile()。以后起名避开这两个词。
+
+【构建】
+* build.bat 加 /I"%~dp0src"，源文件表删 move_window.cpp，加
+  platform\win32\{system,window,file}_win32.cpp。
+
+【验证】
+* build 通过（/W4 /WX 无警告）。
+* --selftest：0 failure（含 z-order 真实窗口堆叠、双窗口驱动用例，说明新的
+  window 后端行为与旧的 move_window 一致）。
+* --check charts\basic\hello.txt、charts\window\object-grouped.txt 全 OK。
+* 提交 c469975「platform: split the OS layer out of the core」。
+
+【还没做的（下一步）】
+1. canvas 抽象：platform/canvas.h（Paint/Shape/TextStyle/Canvas 虚接口）+
+   platform/win32/canvas_win32.cpp，把 player.cpp 里约 600 行 GDI+ 自绘
+   （渐变/圆角/文字自动缩放/图片缓存/DIB 背景）整体搬到后端，player 只留布局数学。
+2. stage 窗口：platform/window.h 增加 StageWindow 抽象（创建/销毁/显示/重绘/
+   Z 序），player 的 WndProc、CreateWindowExW、SetWindowPos(HWND_TOPMOST)、
+   GetWindowRect 全部移入后端。
+3. 面板与入口：ui.cpp / main.cpp 归到 src\platform\win32\（或改名 ui_win32.cpp /
+   main_win32.cpp），只保留 HWND↔WindowId 的边界转换；main 里的 DPI/timeBeginPeriod/
+   DwmFlush 改调 platform::Init()/WaitForFrame()。
+4. 收尾：SYNTAX.md 无涉及；README 加一节「分层结构」；确认 archive/ 里的旧源码
+   与 baseline-sixgroup 仍可回退。
+
+================================================================================
+重构第 2 步：canvas + stage 抽象（编译器和播放器彻底不碰 Win32）
+时间：2026-12-04
+================================================================================
+
+【目标】
+用户追加约束：「编译器和播放器本身不能依赖于 windows API」。第 1 步已把
+window/system/file 抽走，但 player.cpp 里还直接引用 HWND/HDC/GDI+，另外
+stage 窗口的 WndProc、CreateWindowExW、SetWindowPos 也都写死在播放器里。
+
+【新增文件】
+* src\platform\canvas.h —— 与 OS 无关的绘制接口：
+    Box{x,y,w,h}（double）、GradStop{ratio,color}、
+    PaintKind{Solid,Linear,Radial,Surround}、
+    Paint{kind,color,directionDeg,centerX,centerY,stops}、
+    ShapeKind{None,Rectangle,Ellipse,Rounded}、
+    Shape{kind,box,radius,radiusPercent,radiusSet}、
+    LineStyle{Solid,Dashed,Dotted,DashDot,DashDotDot}、
+    StrokeStyle{paint,widthPx,line}、TextAlign{Left,Center,Right}、
+    TextStyle{family,sizePx,autoFit,bold,italic,align,vertical,
+              marginLeft/Top/Right/Bottom,box}，
+    Canvas 纯虚接口：Width/Height/Save/Restore/Rotate/Fill/Stroke/
+                      DrawImage/DrawText。
+  这套类型描述的是「画什么」，不出现任何句柄、DC、位图。
+* src\platform\stage.h —— StagePainter（PaintContent(Canvas&, Point clientOrigin)、
+  HasContent()、RepaintsOnMove()）+ Stage（Create(索引, 初始 frame, 标题, painter)、
+  Id()、ClientOrigin()、Show()、Repaint()、RepaintNow()）。
+  播放器只认这个抽象：给我一个画布 + 客户区原点，我把这一窗的对象画上去。
+* src\platform\win32\canvas_win32.h/.cpp —— GDI+ 后端。对外只有一个入口
+  WrapDc(void* nativeDc, int w, int h) -> unique_ptr<Canvas>。内部包括：
+  GdiplusStartup（从 player.cpp 搬来）、矩形/椭圆/圆角路径（四段 Arc）、
+  线性渐变（LinearGradientBrush + SetInterpolationColors + WrapModeClamp）、
+  径向渐变（PathGradientBrush，颜色/位置表要倒序）、Surround 的 180 段 pie 扫描、
+  虚线 Pen（DashStyle 四档）、图片缓存 LoadImageCached（缺失时 [WARN]）、
+  字体回退 Segoe UI、DrawText 的 NoWrap/NoClip/垂直排版/尾部省略号/
+  自动缩字（MeasureString × 0.96，下限 6px）。
+* src\platform\win32\stage_win32.cpp —— 整个 stage 窗口后端：
+    kStageClass = L"WindowsMoveStage"、StageData{index,hwnd,painter,bg,bgW,bgH}、
+    AccentFor 8 色板、FillVGradient / RenderStageBackground（渐变 + 顶部 3px 光晕 +
+    FrameRect + 四角括号）/ RenderPlaceholder（超大编号 + 阴影 + accent 短横线）、
+    PaintStage（兼容 DC + 背景位图缓存 + WrapDc → painter->PaintContent，
+    没有内容时画占位编号）、StageProc（WM_CREATE 挂 GWLP_USERDATA、
+    WM_NCDESTROY 释放背景、WM_ERASEBKGND 返回 1、WM_PAINT、
+    WM_NCHITTEST 返回 HTTRANSPARENT）、EnsureStageClass、StageImpl
+    （WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE + WS_POPUP|WS_CLIPCHILDREN，
+    析构时 DestroyWindow）。
+
+【改写】
+* src\player.h —— 不再 include <windows.h>。
+  WindowTarget{int index; platform::WindowId hwnd; bool selfHosted;}；
+  Start(...) 的 keepAbove 改成 platform::WindowId；
+  WindowState 里放 unique_ptr<StageHost> 和 unique_ptr<platform::Stage>
+  （host 声明在 stage 之前，保证先销毁 stage 再销毁 painter）；
+  显式声明 WindowPlayer()/~WindowPlayer() 并 delete 拷贝 —— 指向不完整类型的
+  unique_ptr 会触发 C2338（can't delete an incomplete type），必须到 .cpp 里
+  写 = default。时钟改成 double startSeconds_。
+* src\player.cpp —— 全量重写。WindowPlayer::StageHost : platform::StagePainter
+  只做布局数学（space==1 用屏幕坐标减 clientOrigin，否则按百分比/像素换算，
+  shape box 居中，Round+radiusSet 换算成以中心为心的 2r 方框椭圆），
+  然后调 canvas 的 Save/Rotate/Fill/Stroke/DrawImage/DrawText；
+  ToPaint/ToLineStyle/ToShapeKind 是纯数据转换。
+  时间统一 platform::NowSeconds()；Z 序用 platform::IsTopmost/PlaceBelow；
+  Begin 用 platform::RestoreIfMaximized/Frame/SetFrame + platform::Stage::Create；
+  ApplyObjects 走 st.host->objects + st.stage->Repaint()；
+  ApplyTo 用 platform::Frame/SetFrame/SetPosition，移动后若 RepaintsOnMove()
+  就 RepaintNow()；TraceFrame 用 platform::EnvironmentVariable + std::ofstream。
+* src\ui.cpp —— 加 Native() 辅助做 WindowId→HWND；t.hwnd 用
+  platform::kNoWindow / platform::FromNativeHandle(h)；Start 传
+  platform::FromNativeHandle(g_hwnd)。
+* src\main.cpp —— selftest 里 5 处 player.Start 的 targets 改成
+  {{0, platform::FromNativeHandle(probe)}} 形式。
+* build.bat —— 追加 canvas_win32.cpp、stage_win32.cpp。
+
+【验证】
+* build 通过（/W4 /WX 无警告），[OK] built bin\WindowsMove.exe。
+* --selftest：0 failure（z-order 真实窗口堆叠、双窗口独立驱动都过）。
+* --check charts\basic\hello.txt、charts\window\object-grouped.txt 全 OK。
+* 渲染等价性（关键）：用 --play=charts\window\object-grouped.txt 跑起来，
+  按类名 WindowsMoveStage 找到舞台窗口，PrintWindow(PW_RENDERFULLCONTENT)
+  抓 1728×907 图，与重构前的基线图 final1-0-0.png 逐像素比对：
+    1567296 像素，差异(>9) 0 个，maxdelta 0，meandelta 0。
+  即渐变方向、圆角半径、径向白心、surround 彩虹、图片填充、旋转 16° 的
+  渐变色卡、竖排双点划线、模板+override 红卡，全部与重构前完全一致。
+  抓图脚本要留意：pwsh 进程必须先 SetProcessDPIAware()，否则 GetWindowRect
+  返回 1152×605（150% DPI 虚拟化），抓出来的图只有左上角一块，会误判成
+  「渲染错位」。脚本 & 启动参数用 -WorkingDirectory + 相对谱面路径，
+  绝不要把带空格的绝对路径塞进 -ArgumentList。
+
+【当前分层】
+    src\platform\*.h              纯接口（types/window/system/file/canvas/stage）
+    src\platform\win32\*_win32.cpp 唯一的 OS 实现
+    src\chart.*, compiled.*, player.*  零 Win32（只 include platform 头）
+    src\ui.*, main.cpp            仍是 Win32 前端，只在边界做 HWND↔WindowId
+
+【还没做的（下一步）】
+1. ui.cpp / main.cpp 归到 src\platform\win32\（ui_win32.cpp / main_win32.cpp），
+   main 里的 EnableDpiAwareness、timeBeginPeriod/EndPeriod、
+   CompositionEnabled/WaitForDisplay 改调 platform::Init()/Shutdown()/
+   WaitForFrame()（system_win32.cpp 里实现已有，还没接线）。
+2. 平台层目录粒度、形状表（ChartShape/Chart.shapes/FindShape 恒为空）是否删除、
+   编译表是否升版本号 —— 待用户定。
+3. 第 1、2 步的提交已推送（cc24bbb..5ec475e，含 c469975 / 6873405 / 5ec475e）。
+
+================================================================================
+重构第 3 步：前端下沉（入口/面板/自测都不再碰 Win32）
+时间：2026-12-04
+================================================================================
+
+【目标】
+让「src 根目录下的文件一律与操作系统无关」这条规则成立：除了
+src\platform\win32\ 之外，任何 .cpp/.h 里出现 <windows.h> 都是错误。
+
+【目录（重构后）】
+    src\main.cpp                       ~120 行：命令行解析 + 模式分派
+    src\cli.cpp / cli.h                --info/--compile/--check/--diff/--bench
+    src\selftest.cpp / selftest.h      自测（含真实窗口用例，但不碰 Win32）
+    src\app.h                          前端入口声明：app::Run(chartFile)
+    src\chart.* compiled.* player.*    核心，零 Win32
+    src\platform\*.h                   纯接口
+        types window system file canvas stage probe
+    src\platform\win32\
+        system_win32.cpp  window_win32.cpp  file_win32.cpp
+        canvas_win32.cpp  stage_win32.cpp   probe_win32.cpp
+        app_win32.cpp     消息循环 + 全局热键 + 隐藏控制台
+        ui_win32.cpp/.h   原 src\ui.cpp / ui.h（面板）
+    src\legacy\                        旧实验代码（animator/overlay/path），
+                                       不参与编译，保留未动
+
+【3a 前端搬迁 + 入口瘦身】
+* git mv src\ui.cpp -> src\platform\win32\ui_win32.cpp，
+  src\ui.h  -> src\platform\win32\ui_win32.h（只改 include 路径）。
+* 新增 src\app.h：namespace app { int Run(const std::wstring& chartFile); }
+  实现在 src\platform\win32\app_win32.cpp（原 main.cpp 的 RunApp + 热键表 +
+  单实例互斥 + 隐藏控制台 + GetMessage/PeekMessage 循环）。Win32 头文件只在
+  这个 .cpp 里。
+* src\cli.h/.cpp：PrintMonitors / PrintChartSummary / WithExtension /
+  IsCompiledFile / RunCompile / RunCheckCompiled / RunDiff / RunCheck /
+  RunBench 从 main.cpp 原样搬出，包进 namespace cli。
+* src\selftest.h/.cpp：RunSelfTest（原 2000 行）单独成文件。
+* src\main.cpp 重写：platform::Init() → platform::CommandLineArgs() →
+  分派 cli::* / RunSelfTest / app::Run → platform::Shutdown()。
+  文件内已无 windows.h、GetCommandLineW、timeBeginPeriod、DwmFlush。
+
+【新增平台接口（3a）】
+* system.h：WriteStdout(const std::wstring&) —— 原 PrintW 的实现原样搬进
+  system_win32.cpp（GetConsoleOutputCP 失败回退 CP_ACP，fputs）；
+  CommandLineArgs() —— CommandLineToArgvW 在 system_win32.cpp，main 只拿
+  vector<wstring>。
+* file.h：FileSizeBytes(path)（原 RunCompile 里手写的 WIN32_FILE_ATTRIBUTE_DATA
+  改成调这个）、TempDirectory()（原自测里的 GetTempPathW）。
+* 启动接线：main 里的 EnableDpiAwareness + timeBeginPeriod(1) 改由
+  platform::Init() 负责（system_win32.cpp 早已实现），DwmFlush 那段改由
+  app_win32 的循环调 platform::WaitForFrame()。
+
+【3b 自测探针下沉】
+* 新增 platform\probe.h + platform\win32\probe_win32.cpp：
+    CreateProbeWindow(title, Rect)  从不 ShowWindow 的顶层窗口，不抢焦点
+    DestroyProbeWindow(WindowId)
+    ZOrderIndex(WindowId)           从最底层数起的 z 序名次（0 = 窗口没了）
+  实现里 RegisterClassExW 只做一次（ERROR_CLASS_ALREADY_EXISTS 视为成功）。
+* selftest.cpp 的改动：WNDCLASSEXW/RegisterClassExW/CreateWindowExW/DestroyWindow
+  → CreateProbeWindow/DestroyProbeWindow；GetWindowRect → platform::Frame；
+  GetWindow(GW_HWNDPREV) 链 → ZOrderIndex 比较；GetSystemMetrics(SM_CX..) →
+  platform::VirtualScreenRect().Width()/Height()；Sleep(n) → platform::SleepMs(n)；
+  GetTempPathW → platform::TempDirectory；DeleteFileW → platform::RemoveFile；
+  printf 的 %ld 相应改成 %d（platform::Rect 是 int 字段，%ld 会触发 C4477）。
+  文件里现在只有 <cstdio>/<string>/<vector> 这些标准头。
+
+【build.bat】
+源文件表：main.cpp + cli.cpp + selftest.cpp + platform\win32\{system,window,
+file,canvas,stage,probe,app,ui}_win32.cpp + chart/compiled/player.cpp。
+/I"%~dp0src" 让所有 include 都从 src 根写起。
+
+【验证】
+* build 通过（/W4 /WX 无警告）。
+* --selftest：0 failure。关键输出与重构前一致：
+    probe starts at (200,150) 400x300
+    after playback: (100,700) 600x400  centre (400,900)
+    [OK] z-order: real windows stacked 0 < 1 < 2 by layer
+    [OK] two windows drove independently: #0 right 499 -> 816, #1 left+down 800 -> 240
+* --check 两份谱面 OK；--diff 最大偏差 0.00 px / 0.0000；--info 正常；
+  --compile charts\basic\hello.txt 产出 35.4 KB .wmb。
+* --bench 200 帧：median 16.94 ms（59.0 fps），与重构前同一量级。
+* 渲染等价性：--play=object-grouped.txt 抓 WindowsMoveStage 1728×907，
+  与基线 final1-0-0.png 采样比对（每 3 像素取一点，174528 点）差异 0。
+
+【提交】
+* 6c2300d frontend: move the win32 panel under platform/win32, split the entry point
+* 3b59015 selftest: drive probe windows through the platform layer
+
+【legacy 已归档】
+* src\legacy\（animator/overlay/path/pathfile + path-demo.txt.old，共 9 个文件）
+  整体 git mv 到 archive\2026-12-04-legacy-win32\，不再留在源码树里。
+  它们不参与编译，也没有任何 .cpp/.h 引用。
+* 于是 src\ 现在只有：main / cli / selftest / app.h / chart / compiled / player
+  + platform\（接口）+ platform\win32\（唯一后端）。
+* 归档后重新 build 通过，--selftest 0 failure。
+
+【还没做的】
+2. 形状表（ChartShape / Chart.shapes / FindShape）恒为空，是否彻底删除 —— 待定。
+3. 编译表是否升版本号 —— 待定。
+4. core 是否下沉到 src\core\ —— 纯路径调整，等真的开 mac 分支再做。
+
+================================================================================
+七、开发机环境变更（2026-12-04 晚，C 盘清理）
+================================================================================
+
+背景：C 盘 200 GB 基本用尽（可用 0 GB），白名单级清理只回收 0.29 GB，
+按用户指示卸载 Haskell 与 MySQL 两套工具链。
+
+1) Haskell（ghcup 全家桶）
+   - 位置 C:\ghcup，5.35 GB（ghc 9.12.2 3.45 GB / bin 1.61 GB / msys64 0.28 GB）。
+   - 无 MSI 卸载项、PATH 中无 ghcup 条目；用官方 `ghcup nuke`（0.1.50.2）彻底移除，
+     日志确认移除 GHC 9.12.2、Cabal 3.16.0.0、HLS 2.12.0.0、msys64，目录已不存在。
+
+2) MySQL 8.0（Oracle MSI 全家桶，7 个组件）
+   - 停服务 MySQL80 → `msiexec /x {GUID} /qn /norestart` 逐个卸载：
+     Server 8.0 / Workbench 8.0 CE / Shell / Router 8.0 / Examples and Samples /
+     Documents / MySQL Installer，全部 exit=0，注册表 Uninstall 项剩 0，服务已消失。
+   - 残留目录 C:\Program Files\MySQL、C:\Program Files (x86)\MySQL 已删除。
+   - 数据目录 C:\ProgramData\MySQL（207 MB）一并清除：内里只有系统库
+     （mysql / performance_schema / sys）与 MySQL 自带示例库 sakila、world，
+     无自建数据库，故按“删干净”处理。
+   - 注意：本机此后没有本地 MySQL 服务，涉及数据库的实验需另起实例或换方案。
+
+3) 结果
+   - C 盘可用 0.4 GB → 10.1 GB（ghcup 5.35 GB + MySQL 约 3.0 GB + 数据目录 0.2 GB + 白名单 0.29 GB）。
+   - 仍在 C 盘、未动的用户大文件（仅报告）：QQ nt_msg.db 2.8 GB、group_msg_fts.db 0.7 GB。
+
+================================================================================
+八、谱面语言前端（2026-12-04 晚）
+================================================================================
+
+1) 谱面后缀定为 .wmc
+   - charts\basic\hello.txt -> hello.wmc，charts\window\object-grouped.txt -> object-grouped.wmc（git mv）。
+   - .txt 仍然能读（过渡期兼容，文档不再示例）。
+   - ui_win32 的载入对话框过滤改为 "谱面 (*.wmc;*.txt)"，状态栏文案同步改成 .wmc。
+
+2) 新增前端层 src\preproc.{h,cpp}（namespace wmove::preproc，纯 C++，不碰 Win32）
+   - 职责：把 #module / #include / #define / using 解析掉，扁平化成一份文本交给 ParseChartText。
+   - 输出 Result { text, origins, included, objects }：origins 让报错仍指向作者写的文件和行
+     （chart.cpp 里的 g_lineOrigins 查表改写 AtLine），objects 留给对象层实例化用。
+   - 库搜索路径：#include <核心名> 依次查 <exe>\lib、<谱面目录>\lib、%WINDOWS_MOVE_PATH%；
+     #include "文件" 先查当前文件所在目录。按绝对路径去重（include-once），有循环包含检测。
+   - build.bat 在建完 exe 后把 lib\ 复制到 bin\lib，库跟着二进制走。
+
+3) #define 的语义（用户澄清过，不是 C++ 宏）
+   - #define 名字=生成函数(参数…) 定义的是"模块里的一个对象"，生成函数（addColor / addWindow /
+     addObject …）决定它是什么。它属于模块，不属于任何谱面。
+   - index 由真正要编译的谱面分配；color[0] / window[1] 这套编号只活在谱面里，库文件不写 index。
+   - 支持多行（括号未闭合就续到下一行），库因此可以写可读的六组参数。
+   - 前端只做"名字解析"：把 core::purple 规范化（别名、using 都算），不做文本展开。
+   - 被 include 的文件只允许 #module / #include / #define / using，写谱面语句直接报错
+     （README 已写明）。
+
+4) using 的三种形式和作用范围
+   - using namespace core;   整模块进作用域
+   - using core::purple;     只进一个名字
+   - using core as c;        模块别名（之后写 c::purple）
+   - 作用范围同 C++：{} 块内有效，"{" 入栈、"}" 出栈、}~>{ 出栈再入栈，单行 { … } 也是独立作用域。
+   - 注意：using 是语言关键字，写成不带 # 的 using；#using 也被接受（内部走同一个解析）。
+
+5) 回归结果
+   - build.bat /W4 /WX 干净通过；--selftest 0 failure，并新增两条前端用例
+     （多行 #define 从被包含模块读出 2 个对象；c::purple 规范化成 core::purple）。
+   - --check 三份谱面（hello.wmc / object-grouped.wmc / demo\modules.wmc）全过；
+     --diff object-grouped.wmc 最大偏差 0.00 px / 0.0000，渲染未变。
+
+【还没做的】
+- 对象层还没消费 preproc::Result::objects：目前 core::purple 这类引用还没在谱面里落地成
+  真实 chart 索引。这是"以 OOP 重写对象层"的第一件事：模块对象 → 谱面内分配的编号。
+- 内置模板（rect / round / rounded）还没下沉到 lib\core.wmc；等对象层定了类边界再搬。
+- build.bat 里"除 platform\win32 外禁止 <windows.h>"的自动校验还没加。
+
+================================================================================
+九、模块对象落地到谱面编号（2026-12-04 晚，紧接着第八节）
+================================================================================
+
+1) 现在能用什么
+   - 谱面里写 color: purple（using 之后）或 color: core::purple，编译器第一次遇到就
+     把库里那条 addColor 实例化：分配一个谱面内的编号（= 现有 colors 最大值 + 1），
+     用注入 index 的方式跑一遍原有 addColor 参数解析，然后塞进 chart.colors。
+   - 同一张谱面里再提到同一个对象，直接复用第一次的编号（Chart::moduleSlots）。
+   - fill.color / fill 扁平 color / border.color / text.color 四处都走同一条解析
+     （ResolveColorRef），数字仍然优先，行为不变。
+   - 生成函数不匹配会明确报错：“core::card” 是 addObject 生成的对象，不能当颜色用。
+
+2) 实现位置
+   - chart.h：Chart 新增 moduleSlots（"core::purple" -> 颜色编号）。
+   - chart.cpp：g_modules 指向 preproc::Result（ParseChartSource / LoadChartFile 进出时置空），
+     ResolveColorRef 在 ParseGroupedColorArgs 之后定义、在 ParseGroupedObject 之前前置声明。
+   - 这是"对象层"的第一块：模块只定义对象，编号归谱面。
+
+3) 验证
+   - --selftest 新增一条：core::purple 借用成 slot 1，两次提到只用一份颜色（colors=2）。
+   - charts\demo\modules.wmc 现在真的用上库里的颜色：--check 通过（colors 3），
+     --play 截图 E:\DoubaoScratch\shots\modules-0.png（1536x864）可见紫色卡片 + sunset 渐变。
+   - 老谱面 --diff 仍 0.00 px / 0.0000。
+
+【还没做的】
+- addWindow / addObject 生成的模块对象还没接（只有颜色接上了）。窗口和对象要处理
+  互相引用（对象挂在 window 上、对象之间引用颜色），等对象层重写时一起做。
+- 模块对象目前只能"被引用时"实例化，还没有"把库里的对象全量导入"的写法。
+
+================================================================================
+十、shape 变成真正的对象（2026-12-04 深夜，紧接着第九节）
+================================================================================
+
+1) 语法
+   addShape(index: N, type: rectangle | round | rounded [, radius: R])
+   addObject(…, shape: 0)         谱面自己的形状，编号归谱面
+   addObject(…, shape: core::pill) 库里 #define 的形状，首次提到才分配编号
+   addObject(…, shape: (type: round))   行内写法保留，一次性形状不用声明
+   对象自己写 radius: 会盖掉形状带来的半径。
+
+2) 实现
+   - chart.h：ChartShape 重新启用（不再是"恒空"），Chart 新增 moduleShapes，
+     ChartObject 新增 shapeIndex（借的是哪个 addShape）。
+   - chart.cpp：ParseShapeArgs 是唯一的形状解析器（谱面声明与模块实例化共用）；
+     ResolveShapeRef 处理编号 / 模块对象 / 槽位复用；ParseGroupedObject 里
+     MergeGroup 旁边加了 ApplyShapeValue，shape: 后面是 ( 就走组，否则走引用，
+     override 里也能写 shape。
+   - 继承来的半径会置 hasShapeRadius，否则 compiled 层 shapeRadiusSet 是 false，
+     绘制时圆角会被忽略（这个坑踩过一次：pill 渲染成直角方块）。
+   - preproc.cpp：Qualify 增加 homeModule 参数，模块内部定义的参数里的裸名字
+     解析到本模块（core::tile），#define 的参数在定义处就规范化。
+
+3) 库与示例
+   - lib\core.wmc：新增 tile / pill / disc 三个形状，card 改用 shape: tile。
+   - charts\demo\modules.wmc：本地 addShape(0) + 库里 pill + 行内三种用法各一。
+   - charts\README.md：新增"形状也是对象"一节。
+
+4) 验证
+   - --selftest 0 failure，新增三条：addShape 共享 + 行内仍行内、core::tile 借成
+     一个槽位用两次、shape: 9 未声明会报错。
+   - charts\demo\modules.wmc --check：objects 4 / colors 4 / shapes 2。
+   - 老谱面 --diff 仍 0.00 px。
+   - 截图 E:\DoubaoScratch\shots\shapes-0.png（1536x864）：左卡圆角来自本地
+     addShape(0)、中间胶囊来自 core::pill、右侧行内 radius 0.02。
+
+【还没做的】
+- addObject 的 template 参数还不能写成模块对象（template: core::card）。
+- 模块的 addWindow 对象仍未接；窗口没有 template / 引用机制。
+
+================================================================================
+十一、生成函数改名：add* -> create*（2026-12-05 凌晨）
+================================================================================
+
+1) 新名字（功能一个没变，只换了名）
+   createColor   createObject   createShape   createWindow   createClock
+   语句名与生成函数名一致：谱面里 createObject(...) 是声明，库里
+   #define card=createObject(...) 是模块对象。下划线变体也还在：
+   create_color / create_object / create_shape / create_window / create_clock。
+   旧的 add* 全部移除，也不再接受单独的 add（原 addClock 的简写）。
+
+2) 迁移方式
+   - 源码、库、谱面、SYNTAX.md、charts\README.md 里的 add* 已全量替换。
+   - 报错带提示：谱面写 addColor 会报 “addColor” 改名了，现在写 createColor；
+     库文件里 #define x=addColor(...) 会报“生成函数改名了：…不再是 add 开头”。
+   - archive\ 里的旧谱面没有动，它们本来就已不在 --check 范围内。
+
+3) 验证
+   - build.bat /W4 /WX 通过，--selftest 0 failure。
+   - 三份谱面 --check 全过；object-grouped / modules 的 --diff 仍 0.00 px。
+   - 截图 E:\DoubaoScratch\shots\rename-0.png（1728x907）与改名前一致。
+
+【还没做的】
+- SYNTAX.pdf 没有跟着重生成（仓库里没有生成脚本），它现在还是 add* 版本的旧文档，
+  SYNTAX.md 已经更新，需要时用原来的排版流程重导一次。
+
+================================================================================
+十二、appVersion\demo1：旧程序的发布副本
+================================================================================
+
+- 新目录 appVersion\demo1\，放的是 48554c7（语言重写之前那一版）编出来的 exe：
+  WindowsMove-demo1.exe（1,460,224 字节），另带 charts\basic\hello.txt、
+  charts\window\object-grouped.txt、charts\window\images\bg.png 和一份 README。
+- 构建方式：git worktree add E:\DoubaoScratch\tmp\demo1-src 48554c7 --detach，
+  在那棵树上跑 build.bat；worktree 用完可以 git worktree remove 掉。
+- 验证：--selftest 0 failure；--check 两份谱面都通过（在 demo1 目录下用相对路径跑）。
+- .gitignore 加了 !appVersion/**/*.exe，让这个 exe 能进仓库（其余 *.exe 仍忽略）。
+- 这一版没有模块系统，生成函数还是 add*，谱面是 .txt。
+
+================================================================================
+十三、任意形状：顶点表 / 路径命令 / 生成函数插件（第 76c553a）
+================================================================================
+
+1) 语言层（三种写法，一种内部表示）
+   type: polygon, points: ((x,y), ...)            顶点表，至少 3 点，自动闭合
+   type: path, path: "M0,0 L1,0 Q0.5,1 0,0.6 Z"     命令流，第二个 M 就是挖洞
+   type: star / ngon / arrow / cross …              生成函数（插件）
+   坐标一律是形状盒子的比例（0,0 左上 / 1,1 右下），所以缩放、做尺寸动画时
+   轮廓自动跟着拉伸。三种写法都能写在 createShape、库的 #define、以及对象里
+   行内 shape: (…) 三处；行内写任意轮廓时会自动生成一条无名形状进形状表。
+
+2) 内部表示
+   platform::ShapeKind::Path + PathOp{cmd, p[3]}（Move/Line/Quad/Cubic/Close）。
+   canvas_win32 的 BuildShapePath 把 op 翻成 GDI+ 路径，所以 Fill / Stroke /
+   DrawImage 的裁剪一行都没改。多子路径 = 洞（GDI+ alternate 规则）。
+
+3) 生成函数是插件（用户点名要的形式）
+   src\shapegen.h    接口：Param / Request（Take / TakeFraction / TakeCount /
+                     Get / TakeWord）、Builder、Register、Build、Types、Registrar。
+   src\shapegen.cpp  只有注册表与参数工具，不认识任何具体形状。
+   src\shapegen_gallery.cpp  内置 star / ngon / arrow / cross 的几何与注册。
+   编译器一侧（chart.cpp 的 BuildShapeOutline）只做「基础三种以外就交给注册表」；
+   没注册的名字报错并列出全部可用名字。把 gallery 从 build.bat 删掉，这些名字
+   就从语言的词表里消失——插件边界是真的。
+
+4) .wmb v11
+   形状表每条记录后追加：op 数 + 每条 (int cmd, 3 × (f64 x, f64 y))；
+   对象行末尾追加 shapeSlot（借用的形状编号，-1 = 普通三种）。轮廓只存一份。
+   v3~v10 仍能读，路径为空。compiled.h 的 CompiledShape 有 path，
+   CompiledObject 有 shapeSlot；播放器 DrawnObject 有 shapePath（每帧按盒子缩放）。
+
+5) 库与示例
+   lib\core.wmc 新增 triangle / diamond / ring / star5 / hexagon / arrow / plus。
+   charts\demo\shapes-any.wmc 是新演示：三种写法 + 行内 + 描边，共 9 个对象。
+   SYNTAX.md 新增 5.4.3（命令表、洞、参数表、插件写法），10.2 补 v11 说明；
+   charts\README.md 新增「任意形状」一节。
+
+6) 验证
+   build.bat /W4 /WX 通过；--selftest 0 failure（新增 3 条：三种写法 + v11 往返 +
+   坏 path / 未知生成函数的报错）；charts\ 下全部 .wmc --check 通过；
+   shapes-any / modules 的 --diff 都是 0.00 px。
+   截图 E:\DoubaoScratch\shots\anyshape-0.png（1536x864）：三角形、带洞菱形、
+   五角星、六边形、箭头、十字、行内多边形、描边星形都正确。
+
+【顺带修的】
+- --diff 现在会说清哪个字段不一样（why 行），不再只丢一个 1000000。
+  同时发现并修掉一个早已存在的比较误报：hasShapeWidth 为假时两侧的
+  shapeWidthPercent 缺省值不同，以前只是没有谱面踩到。
+
+【还没做的】
+- 圆弧命令 A/a 未实现（只到 Q / C，贝塞尔够用）；填充规则固定 alternate，
+  没有 nonzero 选项。
+- 生成函数的参数目前是静态的：还不能把 points / inner 交给 animateParameter。
+- SYNTAX.pdf 仍是旧版（仓库无生成脚本），SYNTAX.md 已是最新。
+- 模块的 createWindow / createObject 实例化、createObject 的 template 写模块
+  对象、内置模板下沉到库、build.bat 里的 <windows.h> 检查，都还没动。
+
+================================================================================
+十四、GitHub 仓（2026-12-04 起是唯一远端）
+================================================================================
+
+【2026-12-04 变更】
+- Codeberg 仓库已删除（对方规定不允许这类项目）。主仓 `origin` 已从 codeberg 的 SSH
+  地址改到 https://github.com/Hikari-Tairitsu/WindowsMove.git，之后只推 GitHub。
+- 下面写"主仓 / 镜像"的段落是当时的记录，现在两个 remote 指向同一个 GitHub 地址，
+  推哪个都一样；Github\WindowsMove 那个目录仍可以当纯检出用。
+
+【两个仓的关系】
+- 主仓：D:\Sort - Disk D\Works\Projects\Mine\WindowsMove，remote origin =
+  https://github.com/Hikari-Tairitsu/WindowsMove.git（HTTPS）。提交、写文档、改代码都在这边做。
+- 镜像：D:\Sort - Disk D\Works\Projects\Mine\Github\WindowsMove，
+  remote origin = https://github.com/Hikari-Tairitsu/WindowsMove.git（HTTPS）。
+- 两边是同一条历史，镜像就是普通快进推送，不需要再合并、也不需要再 force。
+
+【这次怎么做的】
+- GitHub 侧原来只有一个 Initial commit 3318bcc，里面就两行英文 README
+  （"This small tool can animate windows."）。两仓历史无关，所以快进推不了。
+- 没有走 merge（会把占位提交塞进 Codeberg 的历史），而是：
+  1) 先把那句英文简介存档到 WindowsMove-archive\github-skeleton-README.md；
+  2) 在主仓加 remote github；
+  3) git push --force-with-lease=main:3318bcc... github main，用主仓历史整体替换。
+  现在 GitHub 上 3318bcc 已经不在任何分支上，等价于丢弃。
+- 以 3318bcc 作为 lease 值而不是裸 --force，是为了万一远端被人改过就拒绝执行。
+
+【以后推的姿势】
+- 只推一个远端：`git push origin main`（origin 就是 GitHub）。github 这个备用 remote
+  指向同一地址，推它等价，不必两边都推。
+- 不确定远端到哪了就用 `git ls-remote origin main` 对比哈希，别凭感觉。
+
+【凭据（踩过）】
+- 没装 gh；GitHub 的 SSH 22 端口在这台机器上被拒（Connection refused），
+  ssh.github.com:443 能连上但没在 GitHub 上登记公钥（Permission denied）。
+  所以镜像仓走的是 HTTPS + Git Credential Manager 2.7.3，凭据已经在系统里。
+- 不要在命令里把 GCM_CREDENTIAL_STORE 设成空字符串，GCM 会直接报
+  "No credential store has been selected" 然后失败；不设就用默认的 wincredman。
+- 自动化调用时带 GIT_TERMINAL_PROMPT=0，避免它去等一个不存在的 tty。
+
+【Github\WindowsMove 那个目录的地位】
+- 它现在是一个普通的 origin/main 检出，内容与主仓一致，别在里面写代码。
+- 它落后了就这样对齐：git fetch origin && git reset --hard origin/main。
+
+【还没做的】
+- 没有 CI / Release：GitHub 上没有 Actions，也没有挂 release 产物；
+  appVersion\demo1 的 exe 是跟着仓库走的（.gitignore 里开了例外）。
+- README 是同一份中文文档，没有为英文读者单独写一份。
+
+================================================================================
+十五、两种播放模式：program / table（第 804d80b）
+================================================================================
+
+【一句话】
+播放器不再分「文本路径 / 表路径」两套代码，而是持有一个 FrameSource；模式就是
+这个接口的两个实现，差别只在「数字从哪来」。
+
+【接口】
+src\framesource.h  (新)
+  FrameSource        纯虚：ModeName / DurationMs / Looping / AudioOffsetMs /
+                     LayerOf / InitialRect / HasObjects / Sample / ObjectsAt，
+                     外加一个非虚的 Stack()（层级排序，两模式共用）。
+  ChartSource        program 模式：持有 const Chart*，每帧现算。
+  TableSource        table 模式：持有 const CompiledChart*，查表 + 插值。
+  ObjectStyle        对象的静态一半（文字、填充/边框/字体样式、编号、层级）。
+  ObjectFrame        对象的每帧一半（几何 + 可动画的样式值 + 轮廓指针）。
+  PaintLookup        颜色编号 -> ColorPaint（alpha 已乘 transparent）。
+  AssembleDrawnObject(style, frame, paint)  唯一一处「声明 -> 可绘制对象」。
+  SortDrawn()        层级升序 + 同层按编号，两模式共用。
+
+src\framesource.cpp (新)  AssembleDrawnObject / SortDrawn / FrameSource::Stack /
+                          两个 source 的 Sample、ObjectsAt、InitialRect、LayerOf。
+
+【改到的地方】
+- player.h / player.cpp：chart_ + compiled_ 两个指针换成
+  std::unique_ptr<FrameSource> source_；compiledStore_ 保留（表模式要自己存一份）。
+  Start(const Chart*) 建 ChartSource，Start(const CompiledChart&) 建 TableSource。
+  ApplyZOrder 直接 source_->Stack()，StackOrder(const Chart&) 现在是一行委托。
+- chart.cpp 的 ObjectsForWindow：抽出 30 行样式搬运，几何/轮廓/着色交给
+  AssembleDrawnObject；保留自己的可见性判断与 SampleObject 求值。
+- compiled.cpp 的 ObjectsForWindow：同一套，改为先做采样插值再调同一个装配函数。
+  这份 130 行的重复代码现在是「采样 40 行 + 装配调用 1 行」。
+- ui_win32.cpp：载入 .wmc 不再预编译，g_compiledActive = false，播放走 program。
+  状态栏多一句「播放走 program 模式（每帧求值，改文本重载即生效）」。
+- cli.cpp 的 --diff：改为构造 ChartSource / TableSource 对撞，打印
+  modes 行与 table 行（时长、循环是否一致），不一致直接返回 2。
+- selftest.cpp：新增一条 modes：逐 13 ms 扫全程，比位置、比每个对象的
+  x/y/w/h/编号/文字/fillPaint.a、比轮廓 op 数，还比 Stack({1,0}) 的顺序。
+
+【验证】
+- build.bat /W4 /WX 干净（新文件已进 build.bat 源文件列表）。
+- --selftest：0 failure，新条目输出
+  [OK] modes: program and table agree (0.00 px, 0.0000 units, order 0,1)
+- charts\ 下 4 份 .wmc 全部 --check 通过。
+- --diff：shapes-any / modules 都是 position 0.00 px、size 0.00 px、
+  objects 0.0000，modes 行显示 duration 一致、loop off/off。
+- 截图 E:\DoubaoScratch\shots\progmode-0.png（1536x864）：program 模式下八个
+  任意形状与上一轮 table 模式的 anyshape-0.png 逐个一致。
+
+【行为变化（要记住）】
+- 面板载入 .wmc 后不再「先现编一份表再播」，而是每帧求值。改文本点「重载」
+  立刻生效，中间没有编译这一步。
+- .wmb 的行为没变，仍是 table 模式。
+- 代价：program 模式下每帧成本 = 对象数 × 窗口数的求值 + 每个对象一次可见性
+  扫描。现在的示例谱面（9 个对象）没有感觉，但 190 段那种重谱面还没量过；
+  要量就加一条 --bench 的对象版本，别靠肉眼。
+
+【下一步（和用户对过的顺序）】
+1. v12：CompiledShape 加 std::vector<ShapeKey> track（时间 + op 表 + 拓扑哈希），
+   编译期按固定步长烘焙生成函数的参数动画，相邻 key 去重；播放时拓扑一致就
+   逐点插值，不一致就阶跃。
+2. shapegen.h 的 Param 加 ParamKind{Continuous, Discrete}，让 --check 提前报
+   「points 是离散参数，动画会阶跃」，而不是等看到形状在跳。
+3. 三种播放档的第三档（解析播放 / 热重载）还没做。现在的「重载」按钮是它的
+   低配版；真要做得让 LiveSource 持有 Chart 指针并在文件变动时重建。
+
+================================================================================
+十六、v12：形状参数轨道（2026-12-04）
+================================================================================
+
+【起因】用户的理念与这一步的位置
+- 编译器要泛用、插件保易用、接口保扩展性。判据是那句「把这段代码删掉，语言还
+  能不能表达任意形状」——形状生成器是插件（shapegen.h 只注册/调用），语言本身
+  不认识 star，这一点在 v11 已经做到了。
+- 但 v11 把生成函数的参数在解析期就烘成了 path：ChartShape 只有 kind/radius/path，
+  没有保存生成函数名与参数，所以参数无法动画。v12 补的就是这块，同时守住
+  「table 档播放期不碰插件」这条线——参数由编译期烘成轨道，不是把插件挪到播放期。
+- 用户明确否决过「把插件挪到播放期」：「后者完全违背了编译的目的」。
+
+【改了什么】
+- chart.h
+  · ChartShape 增加 generator（生成函数名）与 genParams（参数原文 name→text），
+    于是同一个形状可以在任意参数值上重建轮廓。
+  · ObjectParamProp 增加 ShapeGen；ObjectParamSegment 增加 genParam（是哪个参数）。
+  · ObjectGeometry 增加 genParams（这一帧的生成参数值），与 x/y/scale 同一条
+    求值路径、同一个「后声明的时钟覆盖先声明的」规则。
+  · 新增 ShapeOutlineAt(shape, params, out, why)：拿参数值重建轮廓；静态轮廓
+    （path / points）直接返回 shape.path。
+- chart.cpp
+  · BuildShapeOutline 现在把 generator/genParams 记进 ChartShape（签名从 out 改成
+    ChartShape&）。
+  · animateParameter 的扩展点分支新增 shape.<参数名>：要求对象是生成函数形状、
+    该形状只被一个对象引用（否则报「被 N 个对象共用」）、起止值都要能被生成函数
+    接受；再用「拿试探值重建一次，轮廓必须有变化」判定参数名真的被生成函数读过，
+    否则报「生成函数 star 没用到参数 “innr”」。
+  · 排序/重叠检查把 genParam 也算进 key，所以同一对象的 shaft 与 head 可以同时跑，
+    而同一参数仍然不许重叠。
+  · SampleObjectDepth 的 switch 增加 ShapeGen 分支（写进 out.genParams）。
+  · ObjectsForWindow（program 档）每帧调 ShapeOutlineAt，轮廓拷进 DrawnObject。
+- compiled.h / compiled.cpp
+  · ShapeKey{timeMs, topology, hardCut, ops}；CompiledShape 增加 track；kVersion 11→12。
+  · 烘焙 BakeShapeTrack：按 4 ms 走一遍整条时间轴（>4096 行就自动放稀），
+    相邻帧轮廓相同就合并；参数不在生效区间时按「谱面写的轮廓」记账（否则动画
+    结束后会一直停在最后一帧）。
+  · 状态换档（拓扑变 / 区间开始结束）用二分找精确时刻，插一个 hardCut 关键帧：
+    播放时该键之前保持上一档，到点再跳，和 program 档同一瞬间换。
+  · SampleShapeTrack：同拓扑逐点 lerp，不同拓扑或 hardCut 就保持上一档。
+  · 保存/加载照老办法小端手写；v11 及更早的文件 track 为空，行为不变。
+- cli.cpp
+  · --diff 增加 outline 行：逐对象比 shapePath 的 op 数与每个点，容差 2e-3；
+    op 数/cmd 不同直接判「shapePath 不同」并返回 2。以前只比位置/尺寸，形状动画
+    这类差异会被漏掉。
+- selftest.cpp
+  · 新增 shape track 一条：star.inner 连续动画 + ngon.sides 离散动画；断言
+    SampleObject 报出了参数、轨道关键帧 > 8 且拓扑稳定、整数参数确实换档、
+    两档轮廓逐点差 0.00000、.wmb 往返后轨道长度不变。
+  · animBad 增加 3 条：非生成函数形状、共用形状、参数名写错。
+- charts\demo\shape-morph.wmc：六种形状同时变形（星芒胖瘦、多边形跳边数、
+  箭头/十字变粗、五角星跳尖数、六边形自转）。
+
+【两个设计决定，值得记住】
+1. 离散还是连续，不用新枚举，看字面量：参数在谱面上写成整数（points: 5、sides: 6）
+   就按整数取整，写小数（inner: 0.42）就连续插值。原先想给 shapegen::Param 加
+   ParamKind{Continuous,Discrete}，但那样等于让编译器（或插件注册表）再维护一张
+   「谁是整数」的表；现在这个信息由生成函数自己的 TakeCount / TakeFraction 表达，
+   编译器不多知道一个字。半个五角星不是形状，这句话在谱面上就是「别写 5.5」。
+2. table 档不是「把插件搬到播放期」，而是「把函数值提前算好」：轨道里存的是路径，
+   播放时只做查表 + 插值。所以 .wmb 仍然可以在没有插件的机器上播；plugin 只影响
+   编译期。代价是文件变大（形变动画每秒约 250 帧路径），换来的是发布端零求值。
+
+【验证】
+- build.bat /W4 /WX 干净。
+- --selftest 0 failure，新增输出：
+  [OK] shape track: 251 keys baked, outline steps, 0.00000 apart, roundtrip
+- charts\ 下 5 份 .wmc 全部 --check 通过；--diff 全部 exit 0：
+  shape-morph outline 0.0002、其余 0.0000，position/size 全 0.00 px。
+- 截图 E:\DoubaoScratch\shots\morph-a-0.png（约 t=0.4 s）与 morph-c-0.png
+  （约 t=2.5 s）：多边形从 4 边长到 7 边、紫色星从 6 尖长到 9 尖、十字与箭头变粗、
+  六边形自转，两次抓图互不相同，说明形状确实在动。
+
+【留给后面】
+- 段与段之间值不接续时（0.42→0.10 之后紧接着 0.30→0.42）在段内会有一次跳变，
+  这一跳在 table 档会被 4 ms 的键距均摊掉一点；真要做干净，得在参数值层面判
+  连续性，而不是只看轮廓拓扑。
+- --diff 的 2e-3 容差是为了容纳 interpolation 与现算的细微差；如果以后形状轨道
+  改成更高阶插值，这个数要重新量。
+- 三档播放的第三档（解析播放 / 热重载 LiveSource）仍未做。
+- shapegen 的 Param 里 TakeFraction/TakeCount 还没有「参数种类」的自描述，
+  --check 也就还没有「这个参数是离散的」这种提前提示；现在靠 .wmb 轨道里的
+  拓扑变化事后看。
+【.wmb 里形状段存了什么（v12 实测）】
+SaveCompiled 的布局（src\compiled.cpp）：u32 形状数；每条记录
+  i32 index / i32 kind / f64 radius / i32 radiusPercent /
+  u32 path 数 + 每条 (i32 cmd + 3×f64)            ← v11 的静态轮廓
+  u32 轨道帧数 + 每帧 (f64 timeMs / u64 topology / i32 hardCut /
+                       u32 op 数 + 每条 (i32 cmd + 3×f64))   ← v12
+- 一个 op = 52 字节（4 字节 cmd + 3 点 × 16 字节），一帧的头 = 24 字节。
+  5 尖星 11 op，一帧 596 字节。
+- 不存生成函数名、不存参数名、不存参数值——存的是算完的轮廓。所以 table 档
+  播 .wmb 时不需要那个插件，换机器、缺 dll 都能播。
+- 对象表只存 i32 shapeSlot 指向形状表；radius 仍是符号值（可能是盒子的比例），
+  由画的时候再乘。
+实测 charts\demo\shape-morph.wmc：6 个形状，轨道共 2616 帧 / 31132 op，
+  形状段末尾在 1721176 字节处，其中 1681648 字节是轨道（约 1.6 MB），整文件
+  2179940 字节；把同一谱面里所有 object.shape.* 删掉再编，只有 117532 字节，18 倍差。
+- shape 0（star.inner 连续）602 帧；shape 1（ngon.sides 3→8）只有 7 帧、6 个
+  hardCut——整数参数不占空间，这就是离散参数的好处。
+- shape 5（ngon 6 边，只动 degree）轨道 0 帧，只留静态 path。
+【形状插值：候选算法（讨论，未实现）】
+问题：给定 A、B 两条轮廓（顶点数可能不同、可能有孔），让 A 平滑变成 B。
+结论：难点不在插值，在「对应」。四类做法，按实现成本排序。
+
+1) 统一重采样 + 相位对齐 + 顶点线性插值
+   - 先把两条轮廓都拍平成折线（贝塞尔按容差细分），再按弧长重采样到 N 点，
+     尖角要先插重复点当特征点，否则方形的角会沿边滑走。
+   - 绕向统一（有向面积符号），镜像形状再试一次反射。
+   - 用复数表示 z = x + iy，循环相关 c_k = Σ z_A[j]·conj(z_B[j+k])，
+     k* = argmax|c_k| 给出最佳循环错位，arg(c_k*) 给出最佳整体旋转角，一次到位。
+   - 然后 z(t) = (1-t)z_A[j] + t·e^{iθ}z_B[j+k*]。
+   - 重要性质：这个插值对 t 是线性的，所以 .wmb 只需要存两端关键帧 + 缓动曲线，
+     不用逐帧烘焙（对比现在的 ARAP/参数轨道是密集表）。N=64 时一帧 3.3 KB，
+     60 fps 两秒要 400 KB，存两端就是 6.6 KB。
+   - 重采样之后「拓扑」这个概念消失了：帧间 op 数与 cmd 序列恒定，
+     hardCut 只剩「加/减孔」这种真结构变化才需要。
+   - 局限：线性插值会让面积中途缩水、凹形会擦过自交（alternate 填充规则下会
+     看出假孔）。
+
+2) 极坐标 r(θ)：星形形状的极简解
+   - 绕质心取 256 个角度采样半径，直接插值半径函数，再还原成折线。
+   - 几十行，对 star/ngon/十字这类「从中心能看到全部边界」的形状质量很好；
+     非星形（凹到看不见中心）会穿帮。
+
+3) ARAP（Alexa 2000, as-rigid-as-possible shape interpolation）
+   - 内部三角化，每个三角形先求最优旋转（协方差矩阵极分解），再最小二乘解
+     顶点位置；预分解一次，每帧只回代。解决「直边塌陷/整体旋转」。
+   - 对 t 非线性，必须烘焙；适合做高质量图标变形。
+
+4) 有符号距离场 + marching squares（水平集）
+   - A、B 各自栅格化成 SDF，按 t 混合，再抽零等值线还原折线；Chaikin 平滑。
+   - 唯一能天然处理「孔洞出现/消失、一个形状裂成两个」的做法，完全不需要对应。
+   - 代价：段数多（几百 op/帧）、体积大、细小特征会被抹平；适合「完全不同的
+     两个形状」这种极端情况，作为兜底。
+
+工程落点（如果要实现）：算法放 src\shapemorph.cpp，编译器只调
+MorphOutlines(a, b, t, out)；语法上不适合塞进生成函数（参数是数字，
+而这里要两个形状引用），建议 createShape(type: morph, from: 0, to: 1) +
+animateParameter(... object.shape.blend ...)，blend 是 0..1 的连续参数。
+建议顺序：先做 1（能覆盖绝大多数图标），再看 2 是否够用，3/4 视质量要求。
+【形状插值：难度与效果评估（补充上一节）】
+关键澄清：只有 SDF 那类完全不需要对应；1/2/3 都是「先有对应，再谈插值质量」，
+ARAP 也不例外——它需要 A、B 共用同一套三角网格，所以照样得先做 #1 的对齐。
+- #1 重采样+对齐：核心约 200 行（拍平 30、弧长重采样 40、尖角特征点 20、
+  绕向/反射 15、循环相关 25、孔配对 40、输出 20），加测试半天到一天。
+  质量：图标类（star/ngon/cross/arrow 互换）已经很接近手工动画；坏在
+  面积中途缩水、凹形擦过自交。
+- #2 极坐标：约 120 行，两小时；但中心点必须在形状内，凹形会穿帮；
+  而且它其实是 #1 的一个特例，通用性更差，不建议单做一条路。
+- #3 ARAP：约 350-450 行（耳切三角化 120 + 孔桥接 60 + 2D 极分解 40 +
+  64×64 稠密 Cholesky 与回代 100），并且必须先有 #1；两三天。
+  质量：旋转/关节类动作（十字→箭头）最像人手；对纯缩放类没有额外收益。
+- #4 SDF + marching squares：约 350 行（扫描线栅格化 100 + Felzenszwalb 距离
+  变换 60 + marching squares 120 + 连链成环 60），正交、不依赖对应，一两天。
+  质量：有机「液态」过渡，孔洞凭空出现也行；但尖角被抹圆，UI/文字类会难看。
+  体积警告：256² 网格抽出的轮廓 150-400 op/帧，4 ms 键距三秒就是十几 MB，
+  必须配 RDP 简化（约 30 行）到 60 op 并把键距放到 16 ms，才降到几百 KB。
+结论：先做 #1；#2 跳过；#3 只在需要「转动/关节」时才加；#4 留给完全不同
+形状或带孔的兜底，并且要先解决体积。
+
+================================================================================
+十七、v13：形状互变（morph）（2026-12-05）
+================================================================================
+
+【起因】用户拍板
+「形状变换仍然用 animateParameter 进行，可选 type，即变换方式，先加 1，4，
+默认优先使用优先级高的」。也就是上面那节评估里的 #1（重采样+对齐+顶点插值）
+和 #4（SDF + marching squares）都要，默认用 #1，#1 用不了时才用 #4。
+
+【语法（已实现）】
+createShape(index: N, type: morph, from: A, to: B [, blend: 0])
+animateParameter(t1, t2, object: obj(N), parameter: object.shape.blend,
+                 value: (0, 1) [, type: align | field])
+- from / to 是形状编号，必须已经声明（写在 morph 前面），必须是能落成路径
+  轮廓的形状（path / points / 生成函数）；rect / round 这种基本形状不行。
+- blend 0 = from、1 = to，两端直接返回谱面写的那个轮廓（不是重采样近似），
+  所以静止态与动画首尾零偏差。createShape 里写 blend: 0.5 就是静止在半途。
+- type 可省略：省略 = auto，能 align 就 align，不能就退 field。写死则校验。
+- type 只能出现在 morph 的 blend 上；同一形状两段动画写了不同 type 报错；
+  blend 越界、from == to 都报错。
+
+【新增文件】
+- src\shapemorph.h / .cpp（约 640 行）：
+  Method{Auto,Align,Field}、ParseMethod（align/linear/vertex/pair、
+  field/sdf/distance/blob）、MethodName、Alignable、Resolve、Build(…, FieldCache*)。
+  align 一路：Flatten → 每子路径一条闭合多边形 → 按 |面积| 配对 →
+  Resample 到 96 点（尖角钉成锚点，非角按弧长分点）→ 绕向归一 →
+  BestShift（O(N²) 求循环位移，只求位移不做旋转，保证 blend=1 精确等于 B）→
+  逐点 lerp → EmitPolygon。
+  field 一路：96→128 网格（kGrid=128，pad 0.04）→ PolySdf 精确点到多边形边距离
+  + 偶数-奇数判内外 → 按 t 混合 → TraceLoops（marching squares，2/4 交点分情况，
+  中心值解鞍点）→ 每环 Chaikin×2 → RayStart 定起点 → ResampleFrom 48 点
+  （固定点数，避免逐帧 op 数抖动）→ 按 |面积| 降序排环（外形在前、洞在后）。
+
+【关键修补（都是踩出来的，别再踩回去）】
+1. CanonicalStart（取最右顶点）必须扔掉。相邻两帧的「最右顶点」会从角落
+   跳到另一个角落，点序整体转一位，逐点插值就会整圈乱转：align 路径一直是
+   0.00000，field 路径当时 0.0804。改用 RayStart：从形心沿 +x 射线与轮廓
+   的交点起算弧长，这个点随形状连续移动。
+2. 别再栅格化 + 距离变换。像素距离场是分段常数的，轮廓落在阶梯上，混合量
+   变一点点就整格跳一次，相邻帧差一格（0.0087 量级）。改成 PolySdf 直接算
+   到多边形边的精确距离，这一项直接掉到 0.0005。
+3. 轨迹要能补帧。field 的轮廓在网格上是分段光滑的，粗步长（16 ms）之间可能
+   差 0.004，所以 BakeShapeTrack 之后加 RefineTrack：逐区间取中点、超过 5e-4
+   就插进去，最多四层。加了它就敢把 field 步长放到 16 ms（体积和时间都省）。
+4. 每个 cut 之前补一个 hi-0.5 ms 的关键帧。table 档跨 cut 是「保持上一帧再
+   跳」，若上一帧在 16 ms 之前，形状会明显先冻住；补一帧后保持期只有半毫秒。
+5. 场方法要缓存距离场。FieldCache 挂在 ShapeMorph 上（shared_ptr），按
+   a/b 的 op 数 + 网格参数认领：4 秒 demo 的 --diff 从 34 s 降到 6 s，
+   --compile 从 21 s 降到 3 s。
+
+【改了什么（其他文件）】
+- build.bat：源文件列表加 src\shapemorph.cpp。
+- chart.h：引入 shapemorph.h；struct ShapeMorph{on, from, to, method, a, b,
+  mutable cache}；ChartShape::morph；Chart::FindShape 非 const 重载。
+- chart.cpp：ShapeOutlineAt 的 morph 分支放在最前（先读 createShape 写的
+  blend，再让动画覆盖）；ParseShapeArgs 加 from/to/blend 三个独立槽 + morph
+  分支；ResolveMorph（查 from/to、复制两份轮廓、建缓存）；三处调用点接入；
+  animateParameter 支持 type|method 与 object.shape.blend；程序档画对象时
+  「有生成函数就重建轮廓」——原来只在有动画参数时才重建，会把写死的
+  blend 当成 0。
+- compiled.cpp：OutlineAtTime 一律调 ShapeOutlineAt（同上理由）；KeyDeviation、
+  SimplifyTrack、RefineTrack、cut 前补帧、field 步长 16 ms。
+- selftest.cpp：shape track 断言放宽（简化后星形 inner 只剩 2 键）；
+  新增 shape blend 用例：align 端点严格等于 A/B、align 点数恒定、field 会
+  换拓扑、两档轮廓 0.00000 / 0.00056、四条负例（越界 / 两种 type /
+  给普通参数写 type / from == to）。
+
+【实测数字】
+- --selftest：0 failure；shape blend: align 97 点 × 4 键，field 换 142 次拓扑，
+  0.00000 / 0.00056 分开。
+- charts\demo\shape-blend.wmc（4 s，三个 morph）：--check 通过，--diff
+  0.0006 通过；编译 3.1 s，.wmb 631 KB，其中 align 两段各 ~22 KB、
+  field 一段 407 KB（102 键，7 个 cut）。
+- 全谱面回归：hello / modules / shape-morph / shapes-any / object-grouped
+  全部 --check 与 --diff 通过（最大 outline 0.0002）。
+
+【已知取舍（写进 SYNTAX.md 了）】
+- field 抹圆尖角：尖角处距离场不可导，网格 + Chaikin 只能近似，星形尖端
+  差 ~0.0005。要尖角就别用 field。
+- field 每个环固定 48 点、体积大一个量级；align 两键。
+- field 的 blend 越接近 1，尖端形成越快，靠 RefineTrack 补帧；再密就上
+  4 ms 步长，代价是体积翻倍。
+- morph 的形状只能被一个对象引用这条 v12 约束，morph 沿用（改 blend 会连累
+  别的对象）。
+
+【下一步（如果继续）】
+- program 档动画结束会回到谱面写的值（v12 语义），morph 也一样：想停在终点
+  就把 blend 写在 createShape 上，或让 Duration 与动画对齐。
+- #3 ARAP 仍未做：只有需要「转动 / 关节」的动作才值得加，前提是先有 #1 的
+  对应（已经有了，BuildAlign 就是）。
+- 截图：grab4.ps1 这次抓到的三张是同一位图（md5 一样）。当时以为是
+  PrintWindow 缓存，其实是播放器压根没重绘（见下一节）。
+
+【第二轮测试补记（2026-12-05，同一天）】
+- 造了一张 stress.wmc：四个 morph 并排（star→ngon、cross→arrow 带
+  blend: 0.35 静止值、带洞方块→9 边形走 field、六边形→三角星 align 且
+  blend: 1 静止），Loop:on，来回各 1.2 s。--check / --diff 全过：
+  outline 0.0004，2.4 s 的谱面 --diff 4.2 s、--compile 2.2 s、
+  .wmb 537 KB（align 三段 21-26 KB，field 一段 268 KB）。
+- 七条负例逐条打了真实报错：type 拼错、from 是 rect、from 未声明、
+  blend 越界、给普通参数写 type、同一形状两种 type、morph 被两个对象共用
+  —— 全部 exit 1 且指到行。
+- 顺手把两条报错写得更有用：type 的提示带上别名（align（linear）），
+  from / to 没有轮廓时点名是哪一侧、并说明 rect / round 不行。
+- SYNTAX.pdf 仍是 add* 时代的旧版，没跟着改。
+
+【第三轮：shape-blend 播不动，是播放器的判断漏了轮廓（2026-12-05）】
+
+起因：用户回报 shape-blend 确实失败了。--check / --diff / --selftest 全绿，
+但 stage 上从头到尾是同一张图（rest 状态：星、十字、菱形环）。
+
+根因：player.cpp 的 SameObjects 逐字段比 DrawnObject，唯独没有比
+shapePath。morph 的形状 kind 一直是 Path、半径 / 宽高 / 颜色都不变，只有
+轮廓点在动，于是播放器认为「这一帧没变化」，直接 continue，不 Repaint。
+任何「轮廓变但字段不变」的动画都栽在这一条上：morph 是第一个。
+
+修法（e2035b9）：加 SamePath（比 cmd 与 3 个控制点），拼进 SameObjects。
+
+复现与验收：grab7.ps1（改成 CopyFromScreen：先把 stage 提到前台、贴到
+左上角，再截屏幕，PrintWindow 拿的一直是旧位图）。修前 g7-0..4 五张 md5
+完全相同（1FEDF31E…），修后 g8-0 立刻不同。
+
+修好之后能看，但只算「能看」——把 blend 从 0 到 1 排成八格截了一张
+diag-frames.wmc（三行：star5→ngon7、cross→arrow、带洞方块→ngon6）：
+
+- star5→ngon7：可接受。五个尖角逐步收回成七边形，中间几格外轮廓有点
+  哆嗦（96 点里尖端对不齐整）。
+- cross→arrow：难看。十字 12 个角、箭头 7 个角，刚性平移对不齐，两只竖臂
+  往右折、中间鼓出一个包，0.5 附近像条鱼。
+- 带洞方块→ngon6（field）：孔在 blend 0.3 左右就闭合了，之后一直是实心。
+  这不是 bug，是 SDF 线性混合的算术结果（孔中心处 (1-t)(-0.22)+t(0.5)=0
+  解出 t≈0.3）。
+
+结论：语义怎么改都不会让 cross→arrow 变好看，缺的是「角对角」的对应。
+下一步要么把 BestShift 换成角点单调 DP 匹配，要么按用户新提的
+animateParameter 广义参数语义重做入口（见下）。
+
+
+【用户拍板（2026-12-05，四条，全部落地）】
+1. BestShift 换成角点单调 DP 匹配。
+2. 形状值里只写一两个参数时，其余继承 identity（对象自己的形状那份）。
+3. 不保留 createShape(type: morph, …)。
+4. identity 所有参数组都能用（含 position / size）。
+
+【角点 DP（ff60117，已提交推送）】
+shapemorph.cpp 里新增 Loop / Frac / MakeLoop / EvalKnots / MatchCorners /
+Correspond：两端先按 RayStart 旋到同一弧长起点，记下周长与角点位置；
+角点之间做 needleman-wunsch 式单调对齐（kSkipCost = 0.015，成本 =
+|Δu| + 0.6·Dist），跳过也用 knot 反查得到精确落点，最后按 kResample = 96
+均布采样逐点插值。没有角点的一侧（圆、光滑团）仍走 Resample。
+效果：cross→arrow 的「鱼形鼓包」消失、竖臂能折叠；底部仍有一条约
+0.5–0.75 区间的「腿」（十字下臂对到箭头 (0.66,1) 那个尖角），是对应关系
+本身的残余，继续调参收益递减，暂时留着。
+
+【v14 语义改造（本轮，未提交前先记）】
+数据模型（chart.h）：
+- ObjectParamProp 加 ShapeGroup；ObjectParamSegment 加 stateA / stateB /
+  method / cache；Chart 加 shapeStates；ObjectGeometry 加 morphOn /
+  morphA / morphB / morphT / morphMethod / morphCache。
+- 新增 ObjectOutlineAt(chart, g, shape, out, why)：morphOn 时取两端
+  shapeStates 的 path 调 shapemorph::Build，否则回落 ShapeOutlineAt
+  （generator / path）。
+
+解析（chart.cpp）：
+- createShape 删掉 from / to / blend 三个槽与 type: morph 分支，改成报
+  「createShape 不再接受 from/to/blend」「createShape 不再有 type: morph」。
+- animateParameter 的 value 先按 (a, b) 原样存一份文本；数字读不出来不再
+  当场报错，等知道 parameter 是哪一组再说。
+- parameter: object.shape 组：ParseShapeStateSpec 认 identity（self /
+  current / 原样）/ shape[N] / 内联 cross(arm: 0.3) 三种端；同类型的内联
+  状态沿用对象自己那份额外参数，类型不同就用该类型默认值；两端都落成
+  path 存进 chart.shapeStates，段里只留两个下标 + 共用一份 FieldCache。
+- identity 也接在位置 / 尺寸上：解析期换成 createObject 里写的那个值，
+  所以两端单位（percent / px）必须一致，混写会报错。
+- 一个形状只能被一个对象变形（轨道按形状存），共用就报错让另开一份。
+
+求值 / 编译：
+- SampleObjectDepth 加 ShapeGroup 分支：morphT = 段的 u（不是数值 lerp）。
+- 程序档画轮廓改走 ObjectOutlineAt。
+- compiled.cpp 的 ShapeTrackOwner 改成返回 ShapeTrackInfo（owner /
+  morph / stateA / stateB / method）；没有 generator 但带 morph 的形状
+  也要烘轨道；method 不是 Align 时步长抬到 16 ms。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure：shape blend: align 101 points x 4 keys, field 39
+  keys x 142 steps, 0.00000 / 0.00043 apart, 7 negatives refused。
+  七条负例：两端同一形状、shape[9] 未声明、两对象共用一个形状、给普通参数
+  写 type、identity 用在 scale、createShape(type: morph)、内联形状上写
+  object.shape。
+- 全量谱面 --check / --diff 全过：shape-blend outline 0.0006 @3236 ms、
+  shape-morph 0.0002、其余 0.0000。
+- diag-frames2.wmc（三行 × 八列，每列一条独立 createShape，用不同段落长度
+  让 1000 ms 时 u = 0.125…1）：截图 v14b-0.png 三行都对；--diff 0.0007。
+
+【identity = 运行到此刻的值（2026-12-05，用户拍板第 ⑤ 条）】
+
+口径：`identity` 取的是「执行到这条 animateParameter 那一刻」对象的值，不是
+createObject 里写的声明值。实现全在解析期，播放期一点没动（用户明确否掉
+「挪到播放期求值」）：
+
+- chart.h：ObjectParamSegment 加 fromIdentity / toIdentity（只作留痕与调试，
+  值已在解析期落成数字 / 轮廓）。
+- chart.cpp：IdentityScalarAt(clock, object, prop, atMs, ...) 往回扫同一个
+  clock 里仍在运行的段（startMs <= atMs <= endMs，inclusive-end 正好取到前一段
+  的终点），没有就回落到声明值；前一段自己也用 identity 时递归（skip 指针防
+  自匹配，深度上限 8）；两端单位不一致报错。
+- IdentityShapeAt：前一段是 ShapeGroup 时要求 u >= 0.999，否则报「前一段变形
+  到这时还没走完」；前一段是 ShapeGen 时把参数在该时刻的值写回 genParams 再
+  烘焙轮廓。
+- ResolveShapeState 签名加 clock / objectIndex / atMs，两处调用点都传段起点；
+  位置 / 尺寸组的 identity 也走 IdentityScalarAt。
+
+连带改动：
+- charts\demo\shape-blend.wmc 的回程从 (ngon, identity) 改成 (ngon, shape[0])：
+  新口径下 1.6 s 那一刻 identity 已经是七边形，会撞「两端是同一个形状」。
+- SYNTAX.md 5.4.4 与 charts\README.md 按新口径重写：回程要显式写 shape[N]，
+  identity 要求前一段已经走完。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure，新增 identity chain 一条：链式第二段从前一段终点起步
+  （轮廓逐点比对 1e-9）、隔一段空档后 identity 回落声明值（y 段 from = 0.1）、
+  标量链式 from = 0.5；负例增到 8 条（新增「前一段还没走完就用 identity」）。
+- 全量谱面 --check / --diff 全过：shape-blend outline 0.0006 @3236 ms、
+  shape-morph 0.0002、其余 0.0000（lib\core.wmc check=1 是库文件，预期）。
+- 截图：1650 ms 三格已经是第一段的终点（七边形 / 箭头 / 六边形），证明回程
+  确实从终点起步；700 ms 三格都在变形中。
+
+【收尾：单位口径 + 去掉 ShapeMorph 残留（2026-12-05）】
+
+单位：查证后确认「两端单位不一致」根本不可达，代码里没有留换算分支。
+- ViewLiteral 早就规定 space:view 下一个字段终身只用一个单位（pt 是客户区
+  比例，px 是客户区像素，两者都按客户区换算，不能互插），写错直接 return false。
+- identity 报的就是该字段声明的单位，前一段动画也只能沿用同一单位，所以
+  fromPercent 恒等于 toPercent。
+- 于是删掉了「两端要写同一种单位」这条死分支，并在解析处写清这条不变量；
+  真正会撞单位的是字面量，报错改成指出双方：
+  「space:view 下这个字段在 createObject 里写的是 pt，动画里只能继续用 pt
+   （px 与 pt 按客户区换算，不能互插；这一段写的是 px）」。
+- 为什么要报错而不是换算：客户区尺寸只有绘制时才有，编译期做换算会把本机的
+  窗口大小烘进 .wmb，同一个文件换台机器就播得不一样——这和「编译期定死」
+  的取向相反。
+
+ShapeMorph：chart.h 里 struct ShapeMorph 与 ChartShape::morph 已无写入者
+（v14 起形状本身不再带变形），连同那段 v13 注释一起删掉，改成一句「形状不
+带变形，混合活在轨道里」。chart.cpp / compiled.cpp 引用的是 ObjectGeometry
+的 morph* 与 ShapeTrackInfo，不受影响。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure；identity chain 那条加了第四项：pt 字段写 px 被拒且
+  报错里带「不能互插」。
+- 全量谱面 --check / --diff 全过，数字与上一轮一致（shape-blend 0.0006、
+  shape-morph 0.0002、其余 0.0000）。
+- 手工核对了合法写法：space:view 对象 y 声明 0.1（pt），
+  value: (identity, 0.6pt) 编译通过、--diff 全 0。
+
+【仍待办】
+- cross→arrow 底部那条腿、field 的孔在 u≈0.3 闭合，都是已知取舍。
+- stress.wmc / bad-*.wmc / diag-frames.wmc（E:\DoubaoScratch\tmp）还是
+  v13 语法，跑起来会报 createShape 不再有 type: morph；要复用得重写。
+- SYNTAX.pdf 仍是 add* 时代旧版（SYNTAX.md 已改到 v14）。
+================================================================
+2026-12-05  语言层：# 只做指令 + #plugin 清单进 .wmb
+================================================================
+
+用户拍板的规则（原话要点）：
+- 谱面与模块开头必须声明用了什么插件；.wmb 必须记录用了什么插件。
+- 插件要向程序注册，可选启用，不用的插件不加载。
+- 插件可以介入编译与渲染流程，像游戏 mod；内核保持泛用（长方形能变五角
+  星），不需要变换时走专用快路径。
+- 「这种约定和预处理性质的一律以 # 开头」；「注释只认 c/c++ 风格」。
+
+落地（提交 885b92e，已推送）：
+- 新增 src\comments.h / comments.cpp：CommentScanner，// 到行尾、/* */
+  跨行、引号内不动；chart 与 preproc 共用同一个扫描器实例（状态跨行）。
+- # 不再是注释。未认领的 # 一律硬错误：
+  「未知的 # 指令 "#xxx"；可用的是 #module / #include / #define /
+   #plugin / #using，注释请用 // 或 /* */」。
+- 新增 src\plugin.h：PluginRequirement{name, version, file, line}，版本
+  原文保留（1.2 / 1.2+ / >=1.0 都收，语义留给将来的加载器判）。
+- preproc 新增 #plugin：必须在任何语句之前，逗号分隔（只在括号外切），
+  名字(版本) 形式，重名报错。名字以字母开头，可含字母数字 _ - .，
+  所以 glow、star-pack、studio.glow 都合法。
+- chart.h 的 Chart 加 plugins；ParseChartText 从 g_modules 抄过来，所以
+  ParseChartSource 出来的 Chart 自带清单。
+- 七份 .wmc 的 # 注释批量改成 //（charts\basic\hello、demo\modules、
+  demo\shape-blend、demo\shape-morph、demo\shapes-any、
+  window\object-grouped、lib\core），备份在 E:\DoubaoScratch\tmp\bak-*.wmc。
+
+.wmb 记清单（v12 → v13）：
+- compiled.h 新增 CompiledPlugin{name, version, abi, fingerprint}，
+  CompiledChart::plugins；CompileChart 从 chart.plugins 抄过来（abi 先留 0，
+  fingerprint 先留空，等插件真的能加载再填）。
+- Save 在对象表之后写 count + 每条 (name, version, abi, fingerprint)；
+  Load 在 version >= 13 时读回来，老文件按空清单处理。
+- --compile 与 --check(.wmb) 都会多打一行
+  「plugins : 2 declared glow(1.2) star-pack」。
+- 为什么清单进文件而不是运行时读文本：编译的意义就是脱离文本，播放器只
+  看 .wmb 就得知道该加载谁。
+
+验证（2026-12-05，本轮）：
+- build 干净（/W4 /WX 无 warning）。
+- --selftest 0 failure，新增两条：
+  [OK] directives: # 不是注释、/* */ 跨行、#plugin 建清单、四种错被拒
+  [OK] plugin manifest: .wmb v13 带着声明过的插件往返
+- 手工跑 #plugin glow(1.2), star-pack + hello.wmc → --compile 打出
+  「plugins : 2 declared glow(1.2) star-pack」，--check 该 .wmb 也打同一行。
+- charts 下六个谱面 --check / --diff 全 0（lib\core.wmc 是模块，单独
+  --check 仍按老规矩报「谱面里没有任何 movePosition…」，一直如此）。
+
+踩坑记录：
+- selftest 里 #plugin star-pack 一开始报「插件名要是标识符」，根因是
+  star - pack 的 '-' 不是标识符字符；改成独立的 IsPluginName 允许 _ - .。
+- directives 用例一开始 manifest 0 / quoted # 0，原因不是解析器：谱面里
+  一个对象都没有，ParseChartText 在「没有任何 movePosition / controlSize /
+  animateParameter / createObject」处就 return false 了。补一个 createObject
+  即通过。顺带发现 printf("%ls") 在重定向到文件时中文会整段丢掉，所以那条
+  失败信息看起来是空括号——以后看 selftest 的空括号先怀疑编码，不要怀疑
+  错误没设置。
+
+【下一步：插件系统本体（尚未动工）】
+- 纯 C 契约 plugin.h（对外那层）：WmValue / WmSink / WmExpandFn /
+  wmove_plugin_abi / wmove_plugin_register。
+- 宿主：plugin_host + src\platform\win32\plugin_win32.cpp（LoadLibraryEx
+  只能出现在 win32 目录里）。
+- 注册表：内置实现与插件项同一张表，扩展点 shape./template./style./
+  statement./render.；render 只给程序档，且必须同时提供 bake，否则编译拒绝。
+- 加载策略：只加载被 #plugin 声明过的插件；plugins.txt 索引 + 每份 .wmb
+  的清单对账，缺插件就拒绝播放而不是静默降级。
+- 对象 style 组（shadow / glow 等效果层）还没写；设计仍是「效果层是闭集
+  词汇（偏移剪影 / 光环 / 叠加）+ 注册表」，数值进 ChartObject 与
+  CompiledObject，播放器只用 Canvas::Fill/Stroke。
+
+【仍待办】
+- 插件清单里版本表达式（1.2+ / >=1.0 / 精确）的语义还没和用户敲定。
+- Target: / Units: / Duration: 这些既有头部键要不要也改成 # 形式，用户
+  没表态（本轮只改了注释与新增 #plugin）。
+- SYNTAX.md 1.1 已写 #/注释/#plugin；README 与 charts\README 同步了；
+  SYNTAX.pdf 仍是旧版。
+
+----------------------------------------------------------------
+2026-12-05  插件版本号：一种语法，三个含义
+----------------------------------------------------------------
+
+用户拍板："按你建议"，即
+- 省略 = 任意版本
+- (1.2) = 精确 1.2
+- (1.2+) = 1.2 或更新
+- ">=" 这类前缀式不收，一个括号只放一种语法。
+
+落地：
+- src\plugin.h 新增 PluginVersion{parts, atLeast, any}、
+  ParsePluginVersion、PluginVersionSatisfied、DescribePluginVersion。
+- 新增 src\plugin.cpp（纯逻辑，无平台依赖），已加进 build.bat。
+- 比较按位对齐，缺的位按 0，所以 1.2 == 1.2.0、1 == 1.0。
+  "任意版本"不能满足 "1.2 或更新"（have.any 对 atLeast 返回 false）——
+  没写版本就是没承诺。
+- preproc 的 #plugin 分支当场校验版本：写坏了的报
+  「插件 "glow" 的版本 ">=1.0" 看不懂；只能写 1.2 或 1.2+（+ 表示不低于）」，
+  错误落在写它的那一行，而不是加载时。
+- SYNTAX.md 1.1 的版本条目改成这三行说明 + 反例。
+
+验证（2026-12-05）：
+- build 干净；--selftest 0 failure，新增
+  [OK] plugin version: 1.2 exact, 1.2+ or newer, empty means any, >= and
+       stray dots refused
+  （覆盖 1..2 / +1 / 1.2++ / 1.2. / 1.2-beta / "(1.2)" 六种坏写法，
+  以及 1.2 对 1.2.0 / 1.3 / 1.1、1.2+ 对 2.0 / 任意、任意对全部）
+- 六个谱面 --check / --diff 仍全 0；#plugin glow(1.2), star-pack 编译后
+  --compile 仍打「plugins : 2 declared glow(1.2) star-pack」。
+- 踩坑：新块里先声明了 const bool bad，又写了 wmove::Chart bad，同一作用域
+  重名，C2373；改名 versionChart。
+
+================================================================
+2026-12-05  插件本体 v1：C 契约 + 宿主 + 编译期烘焙
+================================================================
+
+用户新增的原则（原话）："我们需要给插件提供足够的支持，不过对于插件添加的
+新功能，插件本身也需要保证完备性，在插件没有很好兼容内核的情况下插件本身
+必须做好工作。"
+
+这句话落成了三条硬约定：
+- 内核只承诺三件事：只加载被声明的插件；插件烘焙出的东西以纯数据形式进
+  .wmb 并能脱离插件回放；不能表达的东西不猜、不悄悄丢。
+- 插件对完备性负责：自己的功能若比内核词汇更丰富，插件自己降维成路径命令
+  与数字；降不了就报错，不许静默降级。
+- 于是 expand（编译期烘焙）对每一个扩展点都是必需的，render 只是程序模式
+  下的绘制钩子，不能替代烘焙；声明了 render 却没有 expand 的插件直接拒收。
+
+落地：
+- include\wmove_plugin.h —— 纯 C 契约（WMOVE_PLUGIN_ABI 1）：
+  WmParam / WmRequest / WmSink（move_to / line_to / quad_to / cubic_to /
+  close_path / emit_number）/ WmError（定长缓冲区，插件写中文一句话）/
+  WmEntry（name, kind, user, expand, render）/ WmPluginInfo（abi, name,
+  version, entries, entryCount）/ WmRegisterFn，
+  外加 WMOVE_PLUGIN_EXPORT 与 wmove_plugin_register 的导出约定。
+  头文件里写明：这是给 DLL 用的，不能出现任何会随版本变形的 C++ 类型。
+- src\plugins.h / plugins.cpp —— 宿主：
+  AddBuiltin(WmPluginInfo&, why) 做契约校验（ABI、空名、重复、未知 kind、
+  render 无 render、expand 缺失、未知扩展点重复）；
+  Activate(needs, why) 按谱面清单点亮，未知名字报「没有安装」，版本不够报
+  「要的是 X，装的是 Y」；Deactivate；Find(kind, name) 只在已点亮里找；
+  ShapeProvided(name) 用来区分“没这个形状”和“这个形状要插件”；
+  BuildShape 把 WmParam 喂给插件、把 sink 收成 PathOp。
+- src\builtin_plugins.cpp —— 内置插件 star-pack 1.0，提供 shape.pentagram
+  （spikes 3..64、inner 0..1），完全照 C 契约写，不放任何 std:: 容器进回调；
+  这正是将来挪进 DLL 的模板。
+- shapegen 加了 Fallback 钩子：内置生成函数找不到时交给插件宿主，这样静态
+  形状和“参数在动、需要重新生成”的形状走同一条路。
+- chart.cpp：ParseChartText 开头（plugins 从 g_modules 拿到之后）调用
+  plugins::Activate，点亮失败直接让解析失败；不认识的形状先问
+  plugins::ShapeProvided，报错会指出提供者与要写的那行 #plugin；
+  “可以用：…”列表里也会列出当前点亮的插件形状。
+- build.bat：加 /I include 与 plugins.cpp / builtin_plugins.cpp。
+
+验证（2026-12-05）：
+- build 干净；--selftest 0 failure，四条与本轮相关：
+  [OK] directives: … five mistakes refused（列表切分也覆盖到了）
+  [OK] plugin manifest: .wmb v13 carries the declared plugins
+  [OK] plugin version: 1.2 exact, 1.2+ or newer, …
+  [OK] plugins: #plugin star-pack bakes shape.pentagram, undeclared name says
+       who provides it, unknown/old/no-bake refused
+- 手工四种情形：声明 1.0+ 通过；不声明 →「形状 “pentagram” 由插件
+  “star-pack” 提供，谱面最前面写 #plugin star-pack」；#plugin ghost →
+  「没有安装」；#plugin star-pack(1.1) →「要的是 1.1，装的是 1.0」。
+- 新增 charts\demo\plugin-star.wmc（左静态五角星、右尖数 5→9→5 的参数动画），
+  --check / --diff 全 0，outline 偏差 0.0000，说明插件形状的路径与内置形状
+  在同一张表里、程序档与表档完全一致。
+- 六个旧谱面 --check / --diff 仍全 0。
+
+踩坑：
+- 插件参数不能叫 points：那是本语言 reserved 的顶点表参数，会先被
+  BuildShapeOutline 拦掉（「写了 points 之后不能再带其它参数」）。改叫
+  spikes。
+- wcsncpy_s / OutputDebugStringW 在非 win32 目录的 TU 里不可用；错误文本改成
+  手写拷贝，内置注册失败改成记在 BuiltinProblem() 里由 selftest 断言。
+- 截图为空（grab7.ps1 找不到 WindowsMoveStage）：进程与面板都在，但没抓到
+  舞台窗口；这次没拿到视觉证据，几何证据来自 --check/--diff。
+
+【下一步】
+- plugin_win32.cpp：LoadLibraryEx + wmove_plugin_register 的真加载，只许出现
+  在 src\platform\win32\；plugins.txt 索引；.wmb 清单对账（缺插件拒绝播放）。
+- style.* 还没有落地：效果层（阴影/发光）需要先把“数值通道”定下来
+  （emit_number 现在是空实现，写清楚了它暂时是无操作，等第一个 style 插件
+  再决定去哪）。
+- render.* 的准入规则（仅程序档 + 必须 bake）已在宿主里实现，但还没有任何
+  render 扩展点被真正调用。
+
+================================================================
+2026-12-05  插件可扩展 .wmb，但必须自带播放端
+================================================================
+
+用户澄清的原则（原话）："我指的是插件可以有自己对 wmb 的改动，但这样必须在
+播放端也写兼容"。
+
+于是契约从"插件降维成内核词汇"扩展成两条腿走路：
+- 插件可以把语义烘成内核认识的路径命令（上一版），也可以往 .wmb 里塞自己
+  的一段字节；
+- 但塞了字节就等于签了合同：必须提供播放端的读回入口，而且读不懂就得让
+  文件开不了，不许带着空洞播放。
+
+落地：
+- include\wmove_plugin.h → ABI 2：
+  * WmSink 新增 emit_chunk(user, name, data, size)，内核只负责原样保存；
+  * WmPluginInfo 新增 read_chunk(name, data, size, error)，加载时按块回调；
+  * 头注释第 4 条写明这条交易。
+- plugin.h 新增 PluginChunk{plugin, name, bytes}；Chart 加 pluginChunks。
+- .wmb v13 → v14：每个插件记录后面追加 chunk 数 + (名字, 长度, 字节)；
+  v13 文件按无 chunk 读回，向前兼容。
+- plugins.cpp：
+  * SinkState 记住当前插件名（OwnerOf），emit_chunk 归到那个插件名下；
+  * Chunks() / ClearChunks()，Activate 时清空，避免上一次解析的字节串进来；
+  * Accept(manifest, error)：逐个插件核对是否安装、版号是否满足，再把每块
+    字节交给 read_chunk；缺插件 / 没有读入口 / 读不懂，一律返回 false 并说
+    清楚是哪一块。
+- chart.cpp：解析成功后把 host 里攒的 chunk 拷进 chart.pluginChunks
+  （ParseChartSource 与 LoadChartFile 两处）。
+- CLI --check(.wmb) 与 ui_win32 打开 .wmb 都先跑 Accept，失败就拒绝。
+- star-pack 升到 1.1：pentagram 烘焙时顺手 emit_chunk("pentagram", 两个
+  double)，read_chunk 校验名字、长度（8*2）、取值域（spikes 3..64、
+  inner 0..1）。
+
+验证（2026-12-05）：
+- build 干净；--selftest 0 failure，新增
+  [OK] plugin chunks: .wmb carries the plugin's bytes, read back on load,
+       malformed payload or absent plugin refused
+  覆盖：往返后 chunk 数与长度正确、Accept 通过、把字节截成 3 字节后 Accept
+  失败且提示"长度"、清单里写不存在的 ghost 失败且提示"没有安装"。
+- charts\demo\plugin-star.wmc --compile → .wmb v14，--check 该 .wmb 打印
+  「plugins : 1 declared star-pack(1.0+)」且 Accept 通过。
+- 七个谱面 --check / --diff 全 0。
+
+踩坑：selftest 里 #plugin star-pack(1.0) 是精确匹配，插件升到 1.1 后就失败了，
+表现为 built 0 / split 0；改成 (1.1) 与 (1.2) 后恢复。这正好说明"精确"这一
+档是真的精确。
+
+========================================================
+2026-12-05（插件系统第二轮：真 DLL + basic-shapes 外置 + 语句扩展点）
+========================================================
+
+【这一轮要解决的事】
+上一版插件契约已经能"两条腿走路"（烘几何 / 塞自己的 wmb 字节 + 读回），但插件
+还是编进程序里的：所谓"插件"只是同一个 exe 里的一个注册表。这一轮把它做成真的。
+
+三条线：
+1) 真 DLL 加载器：plugins.txt 安装单 + LoadLibraryExW + wmove_plugin_register 握手。
+2) basicShapes 成为第一个外置插件：原 src\shapegen_gallery.cpp 里的 star / ngon /
+   arrow / cross 搬出去，内核彻底不认识这四个名字。
+3) 原则落地：插件可以提供**新的对象、新的函数、新的语法**，完备性由插件自负。
+
+【1) DLL 加载器】
+- 新增 src\platform\plugin.h：只声明
+  platform::LoadPluginModule(path, WmRegisterFn& out, std::wstring& error)。
+  注释写明模块**永不卸载**：Entry 里的函数指针指向 DLL 的静态数据，卸了就是野指针。
+- 新增 src\platform\win32\plugin_win32.cpp：
+  LoadLibraryExW + LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32。
+  有意不搜当前目录和 PATH——防止插件目录里被人塞一个同名 DLL 劫持依赖。
+  GetProcAddress("wmove_plugin_register")，失败时 FormatMessageW 拼中文原因。
+- src\plugins.cpp：
+  * AddBuiltin 拆成 AddPlugin(info, origin, error) + AddBuiltin 包装；
+    origin 记 "built in"，外置插件记 DLL 文件名，--plugins 直接显示。
+  * LoadInstalled()：读 <exe>\plugins\plugins.txt，一行 `名字 = 文件.dll`，
+    // 注释、可带引号；**装好不等于启用**，DLL 载入但里面的东西要等谱面写
+    #plugin 才够得着。
+  * 安装单里的名字与 DLL 自称不一致 → 拒绝注册（防止拿错文件）。
+  * 加载失败只记进 InstalledProblems()，不用它的谱面照常播放。
+- CLI 新增 --plugins（main.cpp 标志 + cli.cpp::PrintPlugins）：安装目录、已装插件、
+  每个扩展点、加载问题。
+- build.bat：主程序源列表去掉 shapegen_gallery.cpp、加入 plugin_win32.cpp；
+  构建完再 /LD /W4 /WX 编 plugins\basic-shapes\basic_shapes.cpp 到
+  bin\plugins\basic-shapes.dll，并复制 plugins.txt。
+
+【2) basic-shapes 外置】
+- 删除 src\shapegen_gallery.cpp（历史仍在 git 里）。
+- 新增 include\wmove_plugin_util.h（header-only、零链接依赖）：SetError / TrimCopy /
+  Param / Written / ParseNumber / TryNumber / TryFraction（支持 38%）/ TryCount /
+  Polygon / OnCircle，这一轮又加了 RawArgs / SplitArgs / SplitNamed / EmitText。
+- 新增 plugins\basic-shapes\basic_shapes.cpp：star(points/inner/start)、
+  ngon(sides/rotate)、arrow(shaft/head)、cross(arm)，几何与原实现逐一对应；
+  外加一条语句 basicRow（见下）。导出符号写在 extern "C" 里（否则名字被 C++ 修饰，
+  加载器找不到）。
+- 新增 plugins\plugins.txt：一行 `basic-shapes = basic-shapes.dll`。
+- src\chart.cpp 一处关键泛化：points 是否为顶点表，原来只看 shapegen::Has(n)，
+  改成 shapegen::Has(n) || plugins::ShapeProvided(n)，否则 type: star, points: 5
+  会被当成"写了 points 又带其它参数"报错。
+- 谱面与库自己声明依赖：shape-blend / shape-morph / shapes-any 顶部加
+  #plugin basic-shapes(1.0+)；lib\core.wmc 也加（它 #define 了 star5/hexagon/arrow），
+  顺手立了个示范——库自己声明自己要用什么。
+
+【3) 语句扩展点（新的对象 / 新的语法）】
+契约从 ABI 2 升到 3：
+- WmSink 新增 emit_text(user, statements)：语句类扩展点交回**谱面文本**，
+  一行一条，只许用内核已有的动词。
+- 新增 WM_ENTRY_FUNCTION = 6（占名字，但这一版不收，见下）。
+- 头注释新增三段，把"新对象 / 新语法 / 新函数"三件事分别落到具体通道上。
+
+内核侧：
+- plugins.cpp 新增 StatementProvided / ActiveStatementNames / ExpandStatement；
+  SinkText 把插件写的文本收进 SinkState。
+- chart.cpp 在"语句序列建好之后、分派之前"插入一预处理：
+  遇到不认识的动词 → 问已启用插件 → 拿到文本 → 拆行、去 // 注释、**原地替换**
+  成普通语句项（继承原来的 clock / window / 分组标记）→ 再往下走。
+  关键点：这条通道只改 items，后面那张巨大的 if/else 分派表、动画、编译器、
+  .wmb 全都不用知道有插件这回事。展开次数上限 4096，防止插件自己套自己。
+- 参数不分词交给内核：插件拿到的是括号里的**原文**（一个空 key 的 param），
+  它自己的语法自己解析（util 里给了 SplitArgs / SplitNamed）。
+- 插件名与扩展点名一律**大小写不敏感**匹配（语言里其它动词也是这样），
+  所以插件自称 basicRow、谱面写 basicrow 也认。
+
+诚实拒绝（这一轮的重点之一）：
+- style / template / render / function 在契约里占着名字，但内核没有对应调用点。
+  以前是"注册成功但永远不被调用"，等于收了一个兑现不了的承诺；
+  现在 AddPlugin 直接拒收，并说明缺的是哪条通道。
+- emit_number 仍然没有归宿（它本来是给 style 宽度和 template 默认值用的），
+  注释改成了实话。
+
+示范：basic-shapes 多了 basicRow(index:, object:, y:, size:, gap:, color:, window:)——
+一行展开成 4 个 createShape + 4 个 createObject（星 / 六边形 / 箭头 / 十字排一行）。
+插件版本因此升到 1.1。
+
+【新增示例与测试】
+- charts\demo\plugin-syntax.wmc：两行 basicRow（一行四个形状），再对展开出来的
+  对象写三组 animateParameter，证明"展开之后就是普通对象"。
+- selftest 新增一条：
+  [OK] plugin statements: an undeclared verb names its plugin, a declared one
+       expands into shape/object statements, unknown arguments refused,
+       undispatchable kinds refused at install
+  覆盖：未声明时点名 basic-shapes / 声明后 4 形状 4 对象且 shapeIndex 对得上 /
+  插件自己拒绝不认识的参数 / TEMPLATE 类扩展点在安装时就被拒。
+
+【踩到并修掉的坑】
+a) selftest 里 8 个用例的谱面字符串插了 #plugin 后报"未知的 # 指令"——因为
+   ParseChartText 是**纯解析器**，不跑预处理器。新增 ParseCase() 包一层
+   ParseChartSource，7 处调用改过去。
+b) TrimText（plugins.cpp）把"跳过空白"写成"跳过非空白"，安装单整行被裁成空格；
+   include\wmove_plugin_util.h 的 TrimCopy 犯了同一个反向判断手误，导致插件里
+   每个参数值都被裁成空串、永远用默认值（type: star, points: 0 被静默接受）。
+   两处都改成正常的 isSpace 判断。
+c) DLL 导出名被 C++ 修饰 → --plugins 报"没有导出 wmove_plugin_register"；
+   导出定义包进 extern "C" 后正常。
+d) chart.cpp 里新写的展开循环把局部变量命名成 text / pos，正好遮住了外层参数
+   和变量，/W4 /WX 直接 C4457 / C4456 报错；改名 grownText / at。
+e) 大小写：插件自称 basicRow，解析器 Lower() 之后查是 basicrow，查不到。
+   SameName 改成 towlower 逐字比较。
+f) selftest 的语句用例一开始只写 createColor 不写 createWindow，结果
+   objects 是 0（对象要挂窗口），加上 createWindow + bindWindow 才通过。
+
+【验证（2026-12-05）】
+- build.bat：0 error 0 warning（/W4 /WX），[OK] built bin\WindowsMove.exe。
+- --selftest：0 failure（含上面新增的那条）。
+- --plugins：installed 1，列出 basic-shapes 1.1 + 四个 shape + statement basicRow。
+- 谱面回归：hello / modules / plugin-star / shape-blend / shape-morph /
+  shapes-any / object-grouped 七个 --check=0 --diff=0；
+  新加的 plugin-syntax.wmc --check=0 --diff=0（objects 9 shapes 8 params 3）。
+- 探针：t7.wmc（声明插件，basicRow 正常展开）、t8.wmc（不声明，报
+  "语句 basicrow 由插件 basic-shapes 提供，谱面最前面写 #plugin basic-shapes"）。
+
+【现状与下一步】
+- ABI = 3；可用的扩展点：shape（几何）、statement（谱面文本）。
+- 还没做的：function（插件自己的缓动曲线）——缓动在 .wmb 里是固定编号的枚举，
+  要做就得给编译表和播放器加一条"曲线表 + 运行时回调"，是一整轮的量；
+  style（特效层）、template（对象模板）、render（分层绘制）同理，现在一律拒收。
+- 文档已同步：SYNTAX.md（1.1 节 + 5.4.3 节）、README.md（--plugins 与插件目录）、
+  charts\README.md（插件形状与语句、plugin-syntax.wmc）。
+
+
+================================================================================
+2026-12-05  animateParameter 多元组（多参数一条语句）
+================================================================================
+
+【为什么是「派发前拆开」而不是改 dispatcher】
+用户的原话：animateParameter 现在只有 from,to，这个先保留；既然连 shape 都能
+当参数，多参数是自然的，但多参数要用**多元组**表明要控制什么，以及 from/to。
+
+实现选择：在 src\chart.cpp 里、插件语句展开之后、`std::vector<Call> calls;`
+之前，加了一个独立的预处理段。它认出
+    animateParameter(0, 900, object: obj(1),
+                     parameter: (object.x, object.y, object.scale),
+                     value: ((0.10, 0.20, 0.50), (0.60, 0.70, 1.50)))
+就按通道逐条重建语句（只替换 `parameter:` 与 `value:` 两个片段，时间、目标、
+作用域、`key: ` 前缀都逐字保留），然后原地 erase/insert 替换掉那一条。
+
+这样 dispatcher 及其之后的所有环节（重叠检查、tangent、编译、.wmb）都不知道
+世界上存在过元组。单位也自然沿用：每条通道的文本原样带走，所以 `10px` 与
+裸比例可以并存。代价是：`object.shape`（整体轮廓变形）不能进元组——它要两端
+轮廓而不是两个数字，遇到就直接报错并让人单独写一条。
+
+【必须注意的结构事实】
+- items 里每个 Statement 只对应**一行物理文本**，跨行续写是 dispatcher 自己
+  在 `while (ParenDepth(statement) > 0)` 里拼起来的。所以预处理段必须先自己
+  按 ParenDepth 把续行拼成一条再判断，且只有真的发现元组时才改写 items；
+  普通的多行调用原样留给 dispatcher，否则行号归属会变。
+- 一处 C4457：形参叫 text，循环里又写了 `const std::wstring& text = ends[e];`，
+  /W4 /WX 直接当错误。改名 side。
+
+【错误信息（都是新加的）】
+- parameter 是空元组            → 「parameter 多元组是空的」
+- 有元组但没写 value            → 「就要用 value: ((初值…), (末值…)) 给同样多的值」
+- value 不是两段元组            → 「要写成 ((初值…), (末值…))」，并报出现在几组
+- 通道数与两端值个数不等        → 报出三个数字（通道 / 初值 / 末值）
+- 元组里放 object.shape         → 「要两端形状，不是两个数字，请单独写一条」
+
+【新增示例与测试】
+- charts\demo\param-tuple.wmc：四通道同时走（x/y/scale/transparent）、
+  两通道（degree/scale）、以及和单通道写法混用的回程；--check params 7。
+- selftest 新增：
+  [OK] animateParameter tuple: 3 channels spelled out to the same 3 spans as longhand
+       —— 元组写法与三行 longhand 逐字段比对（prop/object/from/to/percent/时段）
+  [OK] animateParameter tuple units: 10px and a bare ratio in one tuple,
+       each channel keeps its own suffix
+  [OK] rejected: animateParameter tuple without a pair of value tuples
+  [OK] rejected: animateParameter tuple with uneven values
+  [OK] rejected: animateParameter tuple with a whole outline channel
+
+【顺手确认的一条限制（不是新行为）】
+view 空间里对象字段的单位在 createObject 时就定了，动画只能继续用那套：
+`20%` 想插进一个 px 声明的字段会被拒（"px 与 pt 按客户区换算，不能互插"）。
+元组不会绕过这条——它只是把文本原样分发给每条通道。
+
+【验证（2026-12-05）】
+- build.bat：0 error 0 warning，[OK] built bin\WindowsMove.exe。
+- --selftest：0 failure。
+- 谱面回归：hello / modules / plugin-star / plugin-syntax / shape-blend /
+  shape-morph / shapes-any / object-grouped / param-tuple 全部 --check=0 --diff=0。
+- 文档：SYNTAX.md 4.2 增加「多参数」小节 + 错误表三行；charts\README.md 增加
+  param-tuple.wmc 一行。
+
+【还没做】
+- movePosition / controlSize / controlState 收窄成库级（或插件级）还没动代码；
+  template 进插件（语义=复制）、切线移出内核（内核只留 linear）同样只有决策。
+- 编译选项表（bake / lazy / auto）仍只在文档里，面板没有实现。
+
+================================================================================
+2026-12-05  内核收窄的二次裁定：采样精度 / template / movePosition 与「插件自己写 wmb」
+================================================================================
+
+【一、采样频率是约定，精度只归内核】
+- 约定：stepMs = 4 ms（每秒 250 行）；谱面可以选 8 / 16 ms 拿体积换平滑，
+  这是唯一可调的地方。
+- 插件**不得**参与精度：它交出来的是几何（WmSink 的 move_to/line_to/…）、
+  谱面文本或字节，永远不是采样点、也不是步长。插件若交曲线，把它变成采样行的
+  是内核，用的是内核的 stepMs。
+- 理由写进注释了：同一个曲线若由各插件自带采样器，就会因生产者不同而精度不同，
+  播放期不该存在这种悄悄的不一致。之前我在对话里提过「33 点采样表」——作废，
+  那是把精度决定权分给插件，和这条裁定冲突。
+- 落点：src\compiled.h 的 stepMs 字段注释、include\wmove_plugin.h 顶部契约、
+  SYNTAX.md 10.2 第一条。
+
+【二、template 是编译层的】
+- 现状已经符合：内核的 template（rect / round / text）在 createObject 解析时就
+  展开成预设字段，进 .wmb 的是**展开后的对象**，播放期根本没有「模板」这个概念。
+  也就是说「按模板对象生成新对象＝复制」已经成立，内核只做复制，不做引用。
+- 插件侧的 WM_ENTRY_TEMPLATE 继续拒收，但拒收话术改成实话：
+  「模板是编译层的东西（按模板复制出一个新对象），由内核自己展开，插件不能加」。
+- 于是上一轮记的「template 扔插件里」作废：template 归编译层，归内核。
+
+【三、movePosition 是编译层的轨迹写入者；插件要贝塞尔就自己写 .wmb】
+用户的原话：movePosition 发生在编译层，即代替 animateParameter 来写入 wmb，
+依然采用贝塞尔曲线；由于 animateParameter 是过点的，所以 statement 的化归不
+适合；让插件自己写 wmb 就行，这个不需要播放器有什么变动。
+
+- 定位因此定为：窗口位置的轨迹由 movePosition（贝塞尔，2~4 控制点）写进
+  .wmb 的 move 轨道；animateParameter 只管「过点」的 from→to 线性段。
+  两者分工明确，谁也不替代谁。
+- 「用 statement 化归成若干条 animateParameter」这条路走不通，因为过点做不到
+  贝塞尔形状——这一点已确认，不再尝试。
+- **缺口（本轮未动代码，必须先讲清）**：现在的插件契约只有三条交付通道——
+  几何（WmSink 的路径命令）、谱面文本（emit_text）、自有字节（emit_chunk）。
+  其中 chunk 是给播放端 read_chunk 读回去的**不透明**数据，内核不会把它当轨迹
+  播放，所以只写 chunk 的话屏幕上什么也不会动。要让插件的贝塞尔真落到屏幕上，
+  必须给它一条「写轨迹」的通道（ABI 4），落点是内核**已经存在**的 moves /
+  objParams 结构——正因为落点是既有的表，播放器才真的零改动，和用户的判断一致。
+- **结构障碍（为什么不能塞进现在的展开段）**：插件语句展开在预处理段，那时
+  <clock=N> / <window=(…)> / =[group:N] / <reference=N> / <transform:(…)> 全都
+  还没解析。所以写轨迹的扩展点必须放在派发循环里（作用域已解析），而不是
+  现在那个"换成文本"的预展开。文字通道保持原样，两条腿并存。
+
+【ABI 4 需要先定三件事（下一轮的开工单）】
+a) 单位：插件交的坐标是 0..1 的 box 空间（和 WmSink 现有约定一致），还是谱面
+   CoordUnits 的数字（movePosition 现在吃的是这个）？我倾向后者——插件写的是
+   「一条 movePosition」，就该和手写 movePosition 同单位，否则同一段轨迹换个
+   写法就有两种精度/两套换算。
+b) 参考与变换：movePosition 现在接受 <reference=N> 与 <transform:(A,B)>，插件
+   轨迹要不要继承这两个？我倾向继承：扩展点是"多几个控制点"，不该顺带改变
+   坐标系语义。
+c) 组与切线：= [group:N] 让轨迹参与缓动与 transform 过渡，插件轨迹要不要能打组？
+   我倾向能，否则插件轨迹在组里是个二等公民。
+
+【验证（2026-12-05）】
+- 本轮只改注释/文档/一句拒收话术，未动逻辑：build.bat 0 error 0 warning，
+  --selftest 0 failure。
+
+================================================================================
+2026-12-05  ABI 4：插件自己写轨迹（track 通道），采样频率向内核要
+================================================================================
+
+【用户的裁定（本轮）】
+「插件如果要自己写入 wmb，采样频率需要向内核获取。」
+→ 内核把 stepMs 交给插件（读得到、改不了），插件不得自带采样器。这条和上一轮
+   「精度归内核」是一件事的两面：内核给值，插件照着用。
+
+【契约（ABI 3 → 4）】
+- WmRequest 新增 `double stepMs`：内核本张谱面的表分辨率，4.0 ms 是约定。
+  只读。WmSink 里没有对应的写入口，故意如此。
+- 新增 `WM_ENTRY_TRACK = 7`：插件自己的运动轨迹。
+- WmSink 新增 `emit_move(user, const double* numbers, int count)`：
+  `t1, t2, x0, y0, x1, y1, …`，和 movePosition 的参数同序**同单位**。
+  插件交数字，内核交表。
+
+【为什么是「数字」而不是「文本」或「chunk」】
+- 文本（emit_text）要化归成内核动词；movePosition 是编译层动词，化归回它等于
+  绕圈，化归成 animateParameter 又会把贝塞尔变成折线——过点做不出曲线。
+- chunk（emit_chunk）是给 read_chunk 读回的不透明字节，内核不当轨迹播，屏幕上
+  不会动。
+- 所以第三条路：直接交数字，落进内核**已有**的 move 表。播放器一行未改——
+  这正是用户说的「这个不需要播放器有什么变动」。
+
+【结构关键点：轨迹在哪儿展开】
+插件语句的文本展开在预处理段，那时 <clock=N> / <window=(…)> / =[group:N] /
+<reference=N> / <transform:(A,B)> 都还没解析。所以 track 通道展开在**构造 Call
+的地方**（作用域已算出来），展开结果是一条或多条 name = "movePosition" 的 Call，
+带 `numbers` 载荷：
+
+    Call{ …, name: "movePosition", args: 空, numbers: [t1,t2,x0,y0,…] }
+
+之后单位换算、<reference=N>、<transform> 配对、组与重叠检查全部沿用原有唯一一条
+解析路径，没有第二套语义。`Call` 因此新增 `std::vector<double> numbers;`（放在
+args 之后，聚合初始化同步加了 `{}` 占位）。
+
+【新插件：path-move 1.0】
+- `plugins\path-move\path_move.cpp`，导出唯一符号，entries 里一条
+  `{ L"bezierMove", WM_ENTRY_TRACK, … }`。
+- 语法 `bezierMove(t1, t2, x0, y0[, …])`：两个时间 + 2~4 对坐标（6~10 个数，
+  偶数）。2 对=直线，3 对=二次，4 对=三次贝塞尔。
+- 不 emit_chunk，所以不欠 read_chunk。
+- build.bat 增加了它的编译行；`plugins\plugins.txt` 增加 `path-move = path-move.dll`。
+- `--plugins` 现在列出 basic-shapes 1.1（4 shape + statement basicRow）与
+  path-move 1.0（track bezierMove）。
+
+【示例】
+`charts\demo\plugin-path.wmc`：三个窗口，一条回旋（4 点）、一条 S 形（4 点）、
+一条直线（2 点，对照）。`--check` 报 moves 3；`--diff` 程序档 vs 表档
+2253 个采样、位置最大偏差 0.00 px——说明插件交的曲线确实进了编译表，两边一致。
+
+【selftest 新增】
+[OK] plugin tracks: a track verb lands in the move track as 4 control points,
+     the kernel hands the plugin its 4 ms step
+覆盖：未声明时点名提供者；声明后一条 track 语句变成 1 条 move、4 个控制点、
+时间 0→1000 ms；插件收到的 stepMs 确实是 4。
+
+【踩到的坑】
+a) AddPlugin 里有一份"认识的种类"白名单，忘了加 Track，插件注册直接被拒，
+   症状是 selftest 里 hinted/expanded 全 0、step 从未被调用。加进白名单。
+b) selftest 里 `L"字符串" + chartText` 拼出一个指针错误（C2110）；改成
+   `const std::wstring chartText`。
+c) Call 的聚合初始化在 numbers 插入后错位，必须补 `{}`，否则 int 会去初始化
+   vector<double>。
+
+【已知的测试抖动（不是本轮改动引起的）】
+`[OK] seek jumped to 1500 ms and resume continued from there` 这条用真实墙钟，
+偶发报 "resume restarted at 1883.2 ms instead of 1500"。本轮出现过一次，随后
+连跑三次全 PASS。要根治得把它改成注入时钟，属于测试基础设施，未动。
+
+【验证（2026-12-05）】
+- build.bat：0 error 0 warning（/W4 /WX），主程序 + 两个 DLL 都产出。
+- --selftest：0 failure（三次连跑）。
+- --plugins：installed 2。
+- 谱面回归：hello / modules / param-tuple / plugin-path / plugin-star /
+  plugin-syntax / shape-blend / shape-morph / shapes-any / object-grouped
+  十份 --check 与 --diff 全 0。
+- 文档：SYNTAX.md 1.1（三类通道 + template 归编译层）、charts\README.md
+  （plugin-path 与轨迹通道）、README.md（两个外置插件）。
+
+================================================================================
+2026-12-05  bezierMove 与 transform：本来就通，补上"自己动自己"这条漏洞
+================================================================================
+
+【用户的裁定】
+「bezierMove 在没有需求的情况下不用多加什么；需要让 bezierMove 支持 transform。」
+→ 不加命名参数、不做多段拼接。transform 要能用在轨迹插件上。
+
+【结论：两种写法早就能用，因为作用域随 Call 一起复制】
+轨迹动词的展开点就在构造 Call 的地方（clock / window / group / reference /
+transform 都已解析），展开时 `Call made = nc;` 把 hasTransform、fromCoord、
+toCoord、transform（两块编号）一并带过去，所以：
+
+    bezierMove(…)<transform:(screen, (window,2))>          坐标系随曲线进度滑
+    <window=(1), transform=(screen, window(3))>{ … }~>{ … } 两块各读各的系统
+
+都和手写 movePosition 走同一条解析与求值路径。实测（跨窗口，px）：
+① 单条 `<transform:(screen,(window,1))>`：moves 1、4 pts，终点落在
+   window(1) 中心 + 端点，程序档与表档 0.00 px。
+② 两块 `}~>{`，A 块 screen、B 块 window(1)：终点 150,150 = 50+100，正确。
+插件侧一行代码都没改，它照旧只交数字。
+
+【真正的漏洞：两块写法允许"自己动自己"】
+单条语句早有检查（`<transform> 不能拿这个语句自己动的窗口 N 当坐标原点`），
+但两块 `}~>{` 这条路漏了：如果 transform 的坐标原点正是这一对轨迹自己在搬的
+窗口，求值时 FrameOf 递归地读到"它自己现在在哪"，结果是一串毫无意义的超大
+坐标（实测 0.9 的 percent 坐标算出 10176 px），而且不报错。
+
+修法（`src\chart.cpp`，pairs 校验处）：一对轨迹的两个坐标系如果指向
+`tr.a.windows` / `tr.b.windows` 里的窗口，直接报
+`<transform> 不能拿这条轨迹自己动的窗口 N 当坐标原点`。手写 movePosition 与
+插件轨迹一视同仁——这条检查在 pair 层级，根本看不到动词是谁给的。
+
+【顺带确认的事实（以前文档里没写清楚）】
+`--check` 打印的窗口矩形是按 **1920×1080** 的舞台算的：`x: 0.26` → 499 px、
+`y: 0.10` → 108 px，都与 1920/1080 对得上。percent 的基准就是它，跟实际屏幕
+分辨率无关。之前拿 1280×720 去核数值会"差 1.5 倍"，那是算错了基准，不是程序错。
+
+【新增】
+- `charts\demo\plugin-transform.wmc`：四条窗口，0 号走单条跨坐标系曲线（落点读
+  window(2)），1 号走 `}~>{` 两块（A 读 screen、B 读 window(3)）。`--check`
+  报 moves 1、pairs 1；`--diff` 3204 采样、位置 0.00 px。
+  注意：同一窗口同一时间不要既写单条又写一块——一块的混合结果会盖住单条，
+  第一版示例就是这么翻车的。
+- selftest 新增 `[OK] plugin tracks in a transform pair: each block reads its own
+  system, a self-driving window is refused`：px 下 A 块起点 (100,100)、B 块终点
+  落在 window(1) 中心 (50,50) + (500,100) = (550,150)，并断言自指的一对被拒。
+- 文档：`SYNTAX.md` 1.1 track 小节加"两种坐标系写法 + 自指禁令"，
+  `charts\README.md` 加 plugin-transform 一行与同一段说明，
+  `include\wmove_plugin.h` 的 emit_move 注释补"语句的作用域随语句一起来，
+  插件对此一无所知"。
+
+【验证】
+- build.bat：0 error 0 warning（/W4 /WX）。
+- --selftest：[PASS] (0 failure(s))。
+- 十一份谱面 --diff：位置与尺寸全部 0.00 px（含新加的 plugin-transform）。
+
+【没有做的】
+- bezierMove 仍是纯位置参数、一次一条轨迹（用户明确说不需要）。
+- 对象轨迹（animateParameter(object:…) 的贝塞尔化）不走 emit_move，emit_move
+  只写窗口 move 轨道。
+
+================================================================================
+2026-12-05  尖括号统一放行首：语句尾部的 <…> 取消
+================================================================================
+
+【用户的裁定】
+「尖括号统一放在行首。」
+→ 同一个作用域不再留两种写法。写在语句后面的 `<…>` 直接报错。
+
+【改了什么】（`src\chart.cpp`，构造 Call 之前）
+原来这里认「调用括号之后再跟一个 <…>」的尾标记，把 clock / window /
+reference / transform 覆盖到这一条语句上。现在这段整个删掉，只留两种结果：
+
+- 尾巴是 `<…>`：报「尖括号要写在行首。把“<…>”单独放一行，写在这条语句前面」
+- 尾巴是别的：报「语句后面多了“…”，尖括号标记要写在行首」
+
+行首这一侧本来就是齐的，没有新增语法：
+
+    <window=(0), transform=(screen, window(2))>     单独一行，管下一条语句
+    bezierMove(…)
+
+    <transform:(A,B)>{ … }~>{ … }                   跟“{”管整块，两块各读各的
+
+也就是说「一条语句从 A 系统读到 B 系统」照样能写，只是坐标系那行搬到上面去了。
+
+【`=[group:…]` 不动】
+那是**方括号**，作用在语句或块的末尾，跟尖括号不是一回事，仍然写在后面。
+写块的时候仍然是 `{ … }=[group:2, 0ms, 2s]`。
+
+【迁移的地方】
+- `src\selftest.cpp` 13e（旧 `transform(overlay:…)` + 两个 `{}` 写法）：成员语句的
+  坐标系改成块内行首标记。
+- `src\selftest.cpp` 13k：`<transform=(window(-1), screen)>` 搬到 movePosition 上一行。
+- 新增 13f2：尾标记必须被拒，断言错误里含「尖括号要写在行首」。
+- `charts\demo\plugin-transform.wmc`：① 从 `bezierMove(…)<transform:(…)>` 改成
+  `<window=(0), transform=(screen, window(2))>` 单独一行；② 本来就是行首，不动。
+- 文档：`SYNTAX.md` 5.3.1 加「尖括号一律行首」规则与错误表一行，1.1 的 track 小节
+  示例同步；`charts\README.md` 的轨迹段落同步。
+
+【验证】
+- build.bat：0 error 0 warning（/W4 /WX）。
+- --selftest：[PASS] (0 failure(s))，含新用例
+  [OK] trailing angle tag refused: brackets go at the start of the line。
+- charts 目录下全部 11 份谱面 --check 通过，--diff 位置/尺寸全 0.00 px。
+
+【遗留】
+`SYNTAX.pdf` 是 12-04 生成的，比 `SYNTAX.md` 旧，这一轮的语法改动还没反映到 PDF 里。
+
+================================================================================
+2026-12-05  group 留在内核的理由：它是给插件的公共设施
+================================================================================
+
+【用户的裁定】
+「之所以仍给 group 内核级支持，是因为这个东西拓展性很好，插件可以借助它完成很多
+东西；总之内核为插件提供充分的支持。」
+
+这条是把前面几轮的收窄划了个边界：「内核只留最基本能力」指的是**特效、曲线、模板**
+这些应该由插件提供的东西；而**坐标系、计时器、窗口作用域、操作组与缓动、采样精度**
+是插件赖以工作的地基，不属于「可扩展的东西」，不能一起收窄。判断标准不是「是不是
+最简单」，而是「收进插件之后，插件还能不能做出好东西」——group 收出去，每条插件
+轨迹就得自己重实现区间与缓动，而这套东西的价值恰恰在于能把多条轨迹当一件东西摆弄。
+
+【核过的事实（都不需要改代码）】
+1. 轨迹挂 group：`bezierMove(...)=[group:2]` 走的是 `TakeGroupSuffix` → `Item.tag`
+   → `Call.tag` → `MoveSegment.group`。展开时 `Call made = nc;` 把 tag 与 group 一并
+   复制，所以插件轨迹和手写 movePosition 完全同权。
+2. 自动区间：`chart.groups` 的区间由成员并集推出（`src\chart.cpp` 7577 那一段），
+   遍历的就是 `c.moves` / `c.sizes` / `c.winParams` / `c.objParams` / `chart.transforms`
+   ——插件轨迹就在 `c.moves` 里，天然计入。
+3. 缓动生效：求值处 `const Group* g = (m.group != 0) ? chart.FindGroup(m.group)`，
+   按组进度把时间重映射回本地时间，与轨迹是谁给的无关。
+4. 插件**语句**展开（`basicRow`）产出的每一行都 `Item made = items[i];`，tag 与 group
+   随之复制，所以一条插件语句整批进组。
+
+实测（`E:\DoubaoScratch\tmp\t31.wmc` 对照 `t30.wmc`）：同一条 `bezierMove` 加
+`tangent(group:2, mod: bounceout)` 之后，四分之三处的采样从 (75,98) 变成 (97,100)，
+端点不变——组确实握着这条曲线。
+
+【新增的自测】
+`[OK] plugin track in a group: the group spans the curve and its easing moves it
+(300 vs 209 at half time)`
+断言三件事：组的自动区间正好是轨迹的 0..1000；加 `easein` 后中点位置明显落后于
+未加组的那份；两端位置不变。这样将来谁再动 group 或轨迹通道，掉链子会当场响。
+
+【文档】
+- `README.md` 插件段落：补「内核为插件准备的是一整套公共设施」，并点明 group 留在
+  内核是因为可组合，不是因为"最基本"。
+- `SYNTAX.md` 1.1 的 `track.*` 小节：同一条口径，写清插件不必也不该自己造坐标系 /
+  计时器 / 操作组 / 采样精度。
+- `charts\README.md`：轨迹挂 `=[group:N]` 照旧。
+
+【验证】
+build 0 error 0 warning；--selftest [PASS] (0 failure(s))；charts 下 11 份谱面
+--diff 位置与尺寸全 0.00 px。
+
+【顺带记下的一条边界】
+插件在**展开时**还看不到组：`tangent(group:N, …)` 与区间都在它之后才结算，所以
+`WmRequest` 里现在没有组的信息。真要给（比如让插件按组长铺自己的曲线），得把展开
+推迟到组区间算完——那是一次结构性改动，不是加个字段。目前不需要，记在这里备查。
+
+================================================================================
+2026-12-05  插件管理现状 + 为扩展性专门做的改进（盘点）
+================================================================================
+
+【一、插件管理：没有管理器，也不打算加】
+用户问过「有没有专门的插件管理器」，答：没有。现状是三样东西拼起来的：
+
+- 目录：`<exe>\plugins\`，DLL 放这里。
+- 安装单：同目录 `plugins.txt`，一行 `名字 = 文件.dll`，`//` 注释。程序只读不写。
+- 只读清单：`--plugins`，打印目录、`installed: N`、每个插件的名字/版本/来源与它提供
+  的每个 entry（按种类），最后 `problems:` 段列出加载失败的原因。
+
+刻意保留的语义：**加载 ≠ 启用**。DLL 在第一次用到时载入（DllMain 跑、表读出来），
+但谱面写 `#plugin 名字(版本)` 之后才可达。装好了没被任何谱面用到的插件，不会打扰任何人。
+
+缺的能力（都是明知故缺，用户裁定「那就现在这样」）：
+- 启用/禁用开关：只能去安装单把那一行注释掉，程序里没有开关状态。
+- 热重载：`LoadInstalled()` 是 `static bool once`，改完安装单要重启进程。
+- 程序内安装/卸载/更新：没有入口。GUI 里插件只出现在一处——打开 `.wmb` 时插件不齐，
+  状态栏说「这个 .wmb 需要的插件不齐：…」。
+- 依赖与冲突：同名 entry 拒收，但没有「谁需要谁」的概念。
+
+【二、为扩展性专门做的改进】
+分四层，每层解决一个具体问题。
+
+1) 扩展点：插件能加什么
+   - `shape.*` 参数化轮廓（`star` / `ngon` / `arrow` / `cross` 现由外置 basic-shapes 提供）
+   - `statement.*` 自己的动词，交回谱面文本
+   - `track.*` 自己的轨迹，交回数字（ABI 4 新增）
+   - `style.*` / `template.*` / `render.*` / `function.*` 占了名字但**不收**：注册时
+     直接失败并说明原因（`Refusal()`），因为「接受了却永远不被调用」是假承诺。
+
+2) 让插件不必碰内核
+   - 语句文本展开：插件交回谱面文本，内核原地替换，之后重叠检查、切线、编译、`.wmb`
+     全不知道有插件这回事。
+   - track 的展开点放在**构造 Call 处**（clock/window/group/reference/transform 都已
+     解析），结果直接变成一条 `name = "movePosition"` 的 Call，复用唯一那条解析路径。
+   - 精度由内核给：`WmRequest::stepMs`（4 ms），插件读得到、改不了，不自带采样器。
+   - 坐标系、时钟、窗口作用域、操作组与缓动自动作用在插件产物上（group 因此留在内核）。
+
+3) 契约与失败处理
+   - ABI 是整数，现为 4；不等直接拒，报「插件是 X，程序是 Y」。
+   - 版本语义三条：省略=任意、`X.Y`=精确、`X.Y+`=不低于；错误话说「要的是 X，装的是 Y」。
+   - 安装 ≠ 启用；`.wmb` 里记插件清单，播放前 `Accept()` 校验。
+   - 坏插件不致命：`problems` 收集，不提它的谱面照播。
+   - 插件对自身完备性负责：entry 必须有 `expand`（编译期烘焙）；发 `emit_chunk` 就必须
+     交 `read_chunk`，否则文件带没人能读的字节。
+   - 名字大小写不敏感、entry 去重、按种类隔开（`shape.star` 与 `style.star` 不冲突）。
+
+4) 为扩展性划的架构边界
+   - `template` 归编译层：按模板复制出一个新对象，由内核在 `createObject` 时展开，
+     插件不能加（不是引用，所以播放期没有"模板"这个概念）。
+   - `movePosition` 是编译层轨迹写入者；`animateParameter` 是过点线性；精度只归内核。
+   - 平台薄层：`src\platform\`（`plugin.h` / `plugin_win32.cpp`），win32 之外不得出现
+     `<windows.h>`，换平台只需要换这一层。
+   - `#define` 不是宏、不是文本替换，是**对象**（`ObjectDef` 存进 `c.objects`，用时才
+     实例化）；生成函数可以是 `createColor` / `createObject` / `createShape` /
+     `createWindow` / `createClock`，所以「组合」发生在语言层而不是文本层。
+   - `include\wmove_plugin_util.h`：header-only 的 C++ 便捷层（参数切分、带单位数字、
+     多边形），装了不要求任何 import library，内核变了也不用重编插件。
+
+5) 被否掉又改掉的方案（同样是改进）
+   - 「交给插件 33 点采样表」：作废——那等于把精度决定权分给插件。
+   - 「用 statement 把贝塞尔化归成 animateParameter」：不成立——过点做不出曲线，于是开
+     了 track 通道。
+   - 「template 扔给插件」：作废——模板属编译层，内核自己展开。
+   - 「插件轨迹以文本形式交回」：不成立——化归回 movePosition 是绕圈，化归成
+     animateParameter 会改形状。
+================================================================================
+2026-12-05  缓动搬出内核：ABI 5 的 function 通道 + easings 插件
+================================================================================
+【一句话】内核里只剩 linear，sine / cubic / back / elastic / bounce … 全部变成外置插件
+`easings`；为此把契约里一直"占名字但拒收"的 `function.*` 真正实现了。提交 eb7d2b5。
+
+【一、为什么是缓动】
+用户的原话是「原来已有但移出内核的功能打包成插件」。核过一遍，候选只有两族：
+1) 缓动 / 切线（`tangent(mod: …)`，内核里曾完整实现 30+ 名字）——本次打包；
+2) `movePosition` / `controlSize` / `controlState` —— 既定口径是「编译层 / 库级写法」，
+   不是插件，且移出去要牵扯单位解析（ms/s/bt、px/pt/%）与 bpm 依赖，属结构性改动，
+   不动。`charts\` 下没有任何谱面用 `mod:`，迁移零成本。
+
+【二、先立标准再动手：黄金样本】
+改动前用旧内核跑 50 个曲线名各一次（探针谱面 Duration:2000，`--check` 按 250ms 打 9 行
+采样），存 `E:\DoubaoScratch\gold\old\`。搬完之后用带 `#plugin easings(1.0)` 的同款探针
+重跑并逐文件比对：**50/50 完全一致，0 处偏差**。这一步是这次改动唯一的"正确性证据"。
+
+【三、ABI 5：function 通道】
+- `include\wmove_plugin.h`：`WMOVE_PLUGIN_ABI` 4→5；`WM_ENTRY_FUNCTION = 6` 从拒收改为
+  派发；新增 `typedef double (*WmCurveFn)(void* user, double u);`，`WmEntry` 追加第 6 个
+  字段 `curve`。
+- 语义上是**唯一一个不需要 expand 的扩展点**：曲线是纯函数（进度进、进度出），内核自
+  己采样，所以插件只贡献数学。推论有三条，都写进了注释与文档：
+  1) `.wmb` 不需要存曲线，只存采样好的矩形 —— 播放器永远不需要 easings；
+  2) table 档可以完全无视这类插件（`--diff` 仍是 0.00 px 偏差）；
+  3) 反过来，`.wmb` 里照样记着「declared easings(1.0)」，因为清单是谱面的声明，不是
+     播放期的依赖。
+- `src\plugins.cpp`：`Entry` 增 `curve`；`CurveProvided` / `ActiveCurveNames` /
+  `BindCurve` / `CurveKey`（小写 + 去非字母数字，注册与查找共用同一规范化，所以插件可
+  注册面向人的 `cubic-out`）；`Refusal()` 只剩 Style / Template / Render；`AddPlugin`
+  规则改为「Function 必须有 curve、可以没有 expand；非 Function 必须有 expand、curve
+  必须为空」。
+- 一个刻意的区分：曲线名必须 `#plugin` 声明才可用（与 shape / track 一致），但**没声明
+  时的报错会点名插件**（「这个曲线由插件 easings 提供，谱面最前面写 #plugin easings」），
+  而不是含糊的"拼错了"；内核自己只有 linear，这个也直说。
+- 为什么不用 statement 把缓动"化归"掉：`tangent` 是声明式语句，不是动作，化归会变成
+  逐帧参数，等于把采样搬进谱面。曲线属于"机制里的一小块"，正好是一条纯函数通道。
+
+【四、内核收窄：删 34 条曲线 + 50 行别名表】
+- `src\chart.h`：删 `enum class GroupMod` 与 `GroupModName`，换 `struct GroupCurve
+  { name, fn, user }`；`Group::mod` → `Group::curve`。
+- `src\chart.cpp`：整段删掉 `kPi` / `EaseInOut` / 各家族实现 / `EaseProgress(GroupMod)` /
+  `GroupModNameText` / `ParseGroupMod` 别名表；换入 `ResolveCurve`（linear / none / 空 →
+  无线，其余走 `plugins::BindCurve`）。
+- 一个 MSVC 坑：`EaseProgress(const GroupCurve&, double)` 第一次放在匿名 namespace 里，
+  与 `chart.h` 的同名声明冲突，报 `C2668 对重载函数的调用不明确`。修法是把它挪到
+  `} // namespace` 之后，并把 chart.h 里那条前置声明删掉。
+- **行为变更一处（有意）**：两条轨迹交叉淡入的权重，原先只认 `transform` 家族，现在
+  「组上挂什么曲线就按什么走」。挂 `transform` 的结果不变；挂别的会真的生效。代码注释
+  与 SYNTAX 都写明了这是放宽。
+
+【五、easings 插件的形状】
+- `plugins\easings\easings.cpp`（约 340 行）：曲线函数**逐字搬**自内核，一个字符没改
+  ——包括那个非标准的 `EaseInOut`（前半段 `in(2t)*0.5`，后半段 `1-out(2-2t)*0.5`，
+  不是余弦型）。保真是硬要求，否则黄金比对过不去。
+- 53 条名字共用十几个函数：`#define EASE(name, fn) { name, WM_ENTRY_FUNCTION, nullptr,
+  nullptr, nullptr, &fn }`，含 `ease` / `easein` / `easeout` / `easeinout`、`sin` 等别名，
+  外加 `transform` / `transform-in` / `transform-out` / `cross` / `crossfade`。
+- `read_chunk = nullptr`：这类插件没有自己的 `.wmb` 数据块。
+- `plugins\plugins.txt` 加一行，`build.bat` 加一条编译命令。`--plugins` 现在显示
+  `installed: 3`：`basic-shapes`（4 形状 + `basicRow`）、`path-move`（`bezierMove`）、
+  `easings`（53 条 `function`）——`star-pack` 不在这份清单里，它是编进 exe 的内置插件。
+
+【六、自测怎么改的】
+- 放弃"数值表"式断言（那是内核自带曲线时的写法），改成两类：
+  1) 曲线归属：linear 仍走内核（中点 200）；`mod: wibble` 报「内核只有 linear」；
+     `mod: sine` 未声明时报「由插件…」+「#plugin」。只查这两个片段，不查具体插件名
+     —— easings.dll 与测试夹具都提供 sine，谁先装谁被点名，那是安装顺序，不是契约。
+  2) 行为：`mod: easein`（SineIn）让半程中点明显滞后（300 vs 209）。
+- 夹具 `RegisterTestCurves`：进程内注册 `selftest-curves` v1.0，提供 `sine` / `easein` /
+  `crossfade`。这样 selftest 不依赖 `bin\plugins\easings.dll` 在不在。
+- 踩坑记录（写下来省得下次再踩）：
+  * 带 `#plugin` 的谱面必须走 `ParseChartSource`（selftest 里的 `ParseCase`），
+    `ParseChartText` 不跑预处理器，会报"不认识 sine"。
+  * `#plugin` 只能在文件最前面，中途插入报「#plugin 要写在文件最前面」。
+  * 一次"顺手优化"把 `mod: easein` 改成 `mod: sine` 导致中点断言失败——因为 sine 的
+    inout 在 u=0.5 恰好等于 0.5，缓动对中点无效。教训：换曲线等于换语义，不能当等价重构。
+
+【七、验证清单（本次全绿）】
+- `build.bat`：0 error / 0 warning C，产物 `bin\plugins\easings.dll`（135168 字节）。
+- `--selftest`：`[PASS] (0 failure(s))`。
+- 黄金比对：50 个曲线名 × 9 个采样点，与迁移前逐字一致。
+- `charts\` 全部 12 份 `.wmc` 过 `--check`；`easing-curves.wmc` 另过 `--compile` 与
+  `--diff`（`position / size max deviation 0.00 px`）。
+- 端到端手验：`#plugin easings(1.0)` + `bezierMove` 挂组 + `mod: bounceout`，采样出现
+  回摆 —— 证明 track 通道与 curve 通道可以叠加。
+
+【八、新增示例】
+`charts\demo\easing-curves.wmc`：六条同起同止、只有 `mod` 不同的轨迹（linear / sine /
+cubic-out / back-out / elastic-out / bounce-out）并排跑，另加一条 `controlSize` 用
+elastic-out 收尾，证明缓动不只管位置。注释里写了"为什么曲线是插件"的三句话版本。
+
+【九、文档改了什么】
+- `SYNTAX.md`：`function.*` 从"这一版不收"移到"已经能用的四类"；补一段讲曲线是纯函数、
+  不需要 expand、`.wmb` 不存曲线；第 8 节开头声明"除 linear 外全由 easings 提供"；8.2 末
+  尾注明公式就是插件实现且逐字保真；交叉淡入那条从"只有 transform 生效"改为"挂什么走
+  什么"；错误表里 `mod` 不认识一条改成两种话术；完整示例补 `#plugin easings(1.0)`。
+- `README.md`：随构建产出的插件 2→3，扩展点 3→4 类，并点明"包括缓动：内核自己只认
+  linear"。
+- `charts\README.md`：新增"缓动曲线也是插件"一节与示例表格行。
+
+【十、留下的口子】
+- `SYNTAX.pdf` 仍停在 2026-12-04，没重新生成（源是 SYNTAX.md，仓库内无脚本）。
+- 曲线目前只能"按时长比例"，不能"按绝对时间"；也没做 `mod:` 带参数（如自定义 back 的
+  过冲量）——插件接口是 `double f(void*, double u)`，够用但表达力有限，需要时加一个
+  `params` 字段即可（会再动一次 ABI）。
+- `style.*` / `template.*` / `render.*` 仍在拒收清单里，没动。
+- 老问题照旧：偶发 flaky 的 `resume restarted at …ms instead of 1500`（约几十次一遇）。
+
+================================================================================
+2026-12-05  文档分家：语法参考 + 插件参考（根目录也清了）
+================================================================================
+【一句话】旧的 SYNTAX.md（1330 行）把语言、SDK、.wmb 格式、CLI 全塞在一起，PDF 还
+停在上一版；这一轮按"读者"拆成两份参考，根目录只留构建文件与 README。提交 e93e501。
+
+【一、根目录怎么整理的】
+- 新建 docs\：docs\SYNTAX.md、docs\PLUGINS.md。
+- 删掉根上的 SYNTAX.md（内容被 docs\SYNTAX.md 取代，历史在 git 里）。
+- SYNTAX.pdf 移进 archive\2026-12-05-pre-syntax-rewrite\SYNTAX.md.pdf：它反映的还是
+  没有 group、没有尖括号行首、没有 ABI 5 的版本，留着只会误导。
+- 误落在根上的 tt.obj 挪进 obj\（那是被 gitignore 的编译产物目录）。
+- 根目录现在：.gitignore / build.bat / README.md / HANDOFF.txt / WindowsMove.sln /
+  .vcxproj(.filters/.user) + bin obj lib plugins charts docs archive src include。
+
+【二、docs\SYNTAX.md 的口径：只讲内核语法】
+814 行（旧 1330 行），15 节带目录：
+1 文件与语句（词法、语句骨架、块、指令）
+2 头部指令
+3 数字与单位（全局 + 局部后缀、槽位规则）
+4 尖括号作用域
+5 计时器
+6 窗口（createWindow / bindWindow / 三种来源）
+7 坐标（reference / transform / }~>{ 过渡）
+8 位置与尺寸（movePosition / controlSize / controlState）
+9 参数动画（含点路径、简写、多参数元组）
+10 操作组与切线
+11 对象（六组、模板、对象动画、showObject）
+12 颜色与形状（含 object.shape 变形）
+13 编译产物（烘平什么、表结构、v14、何时重编）
+14 报错速查（按"你会犯的错"分组，不按语句）
+15 完整示例
+
+写作口径三条：
+- **只讲内核认的**。插件提供的名字（star/ngon/arrow/cross、缓动曲线、插件语句与
+  轨迹）只标"来自插件"，参数细节交给插件自己——语法书不该替插件写说明书。
+- **只讲本质功能**。每条语句：形态 + 语义 + 约束；不讲"怎么写好看"，不讲设计理由
+  的长篇（那些搬到 HANDOFF / 代码注释里）。
+- **不讲操作**。CLI、面板、`--check` / `--compile` 的用法回 README；第 13 节只留
+  "什么时候必须重新编译"这一条与语法有关的判断。
+
+顺手补的两块旧文档没有的：
+- 1.3 模块（#module / #include 两种引号 / #define 不是宏 / 首次引用才物化 /
+  using 三种写法 / #plugin 并集 / 循环引入）。原来旧文档只有一行"见 charts 下的例子"。
+- 13 节把 `.wmb` 表结构写清楚：4 ms 固定步长、flags 位含义、头部字段顺序。
+
+纠正的事实错误（旧文档有误）：
+- 采样步长**不是**"可按谱面选 8/16 ms"，代码里就是 `kDefaultStepMs = 4.0`，只读。
+- `adjustClock(t1, t2, …)` 的 t1/t2 是**被调整计时器的本地时间**，不是主时间轴
+  （`seg.startMs` 直接进 target->params）。
+- `#define` 在模块里**不能写 index**，编号由引用方谱面分配（lib\core.wmc 开头就写着）。
+
+【三、docs\PLUGINS.md 的口径：写给插件作者】
+548 行，12 节带目录：
+1 插件是什么（DLL + 一个符号 + entry 表；安装→声明→激活→调用四阶段表）
+2 契约（ABI、WmPluginInfo、WmEntry、WmRequest、WmSink、WmError、注册函数，逐字段）
+3 四类扩展点（shape / statement / track / function，每类给真实代码摘录）
+4 被拒绝的三类（style / template / render，附内核原话与理由）
+5 内核替你做什么（坐标系/计时器/窗口/组/精度/单位：能用不能改）
+6 烘焙的规矩（必须 expand、不许静默降级、不许异常穿过边界、不许缓存指针、
+  不许全局状态、错误文本风格）
+7 .wmb 数据块（emit_chunk / read_chunk 成对、拒绝语义、只存定长数字）
+8 安装与版本（目录、plugins.txt、名字校验、版本语义、加载失败不致命、--plugins）
+9 会被拒绝的情形（注册阶段 12 条 + 使用阶段 8 条，含原文话术）
+10 ABI 变更史（1→5，逐版加了什么）
+11 四个范例解剖（basic-shapes / path-move / easings / star-pack 的 chunk）
+12 调试（--plugins / --check / --diff / --compile 后拔掉插件再播 / 自测夹具）
+
+【四、顺手纠正的数字】
+- easings 的入口是 **56** 条，不是 53（`--plugins` 里 function 行数就是 56）。
+  README、PLUGINS.md 都改了；上一轮 HANDOFF 里写的 53 是错的，以本节为准。
+- ABI 史按 commit 与旧 HANDOFF 复核过：1 初版 shape；2 chunk(.wmb v14)；3 emit_text
+  语句通道（FUNCTION 占号拒收）；4 stepMs + TRACK + emit_move；5 curve 字段开通
+  function。第一版我按印象写错了 2/3 的顺序，已改正。
+
+【五、校验（都过了）】
+- 两文档的目录锚点：逐一比对标题算出的 slug，SYNTAX 19 个链接、PLUGINS 13 个，
+  0 处断链。
+- 15 节完整示例抽出来存 `E:\DoubaoScratch\tmp\doc_example.wmc` 过 `--check`：
+  3 moves / 1 size / 3 clocks / groups 1(sine) 3(bounceout)，与文档描述一致。
+- 7.3 的过渡块抽成 `doc_pair.wmc`（两个窗口 + `}~>{` + group 2）过 `--check`：
+  `pairs: 1`，`groups: 2(0, 0-4000 ms)`，符合文档。
+- 对象默认值复核：`layer` 默认 -1、对象 `anchor` 默认 (0,0)、`center` 默认 (0.5,0.5)、
+  窗口 `anchor` 默认 center——与 chart.cpp 一致。
+
+【六、没做的】
+- **PDF 不再生成**。真要出，源是 docs\SYNTAX.md，仓库里没有生成脚本；建议只做
+  语言参考的单行本，插件指南不进 PDF。
+- 没拆 CHANGELOG：HANDOFF 仍是"变更日志 + 设计笔记 + 待办"三合一（现在 3.7k 行）。
+- `docs\DESIGN.md`（为什么这么切、被否的方案）也没写：本轮用户只要两份参考，设计
+  说明暂时留在 HANDOFF 与代码注释里。
+
+================================================================================
+2026-12-05  把变更记录从 HANDOFF 里拆出来
+================================================================================
+【一句话】新增根目录 `CHANGELOG.md`：只记对外可见的变化（语法 / 行为 / 格式 /
+插件 ABI / 文档入口），HANDOFF 退回"流水 + 交接"。提交见本节末尾。
+
+【一、为什么拆】
+HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔记、交接文档。想查"某个
+语法是哪个版本改的"要在大段叙述里翻；想接手又要从最早读起。拆法按读者分：
+- 想知道"这东西改了什么、我的谱面还要不要改" → CHANGELOG.md（倒序、按日期、
+  标 **破坏性**）。
+- 想知道"为什么这么切、踩过什么坑、下一步做什么" → HANDOFF.txt。
+
+【二、CHANGELOG.md 的口径】
+- 只写外部可见的：谱面语法、播放行为、`.wmb` 格式版本、插件 ABI、文档入口。
+- 每条标日期；破坏性变更加粗标注并写清"旧东西要怎么改"。
+- 开头一张"当前版本"表：`.wmb` v14 / ABI 5 / 三个插件 + star-pack / `.wmc`。
+- 覆盖 2026-11-29 至 2026-12-05：v9（点路径 / scale）、模块与任意形状、add*→create*
+  改名、program+table、v12 形状参数轨道、`=` 组标记唯一化、v13 morph、`#` 只做指令、
+  插件 v1 → ABI 5 全程、缓动外移、尖括号统一行首、v14 数据块、文档分家。
+
+【三、HANDOFF.txt 的处理】
+- **历史一行没删**：3.7k 行流水全部保留，改的只是文件头的定位说明。
+- 新增文件头"读我"块：四个入口的分工、当前状态（v14 / ABI 5 / 插件清单 / selftest
+  全绿）、git 远端与镜像路径，并写明"新的一节追加在文件最末"。
+- 以后往 HANDOFF 只写：本轮做了什么、踩了什么坑、下一步、待办；变更摘要进 CHANGELOG。
+
+【四、还没做的】
+- 没有把旧流水按日期物理切成 `archive\devlog\*.txt`：现在靠文件头的说明就够了，
+  真要切再动（切之前先确认没有别处按行号引用它）。
+- 版本号仍未给 release 打 tag；CHANGELOG 的日期分组目前就是"第几轮"的粒度。
+- 报错参考（用户下一轮要谈的那份）还没起草，等具体规划。
+
+【五、下一轮的接口】
+用户说要做一份报错参考，规划待定。手上已有的原料：`docs\SYNTAX.md` 第 14 节（按类别
+分组的速查表）、`src\plugins.cpp` 里全部拒绝/失败话术、`docs\PLUGINS.md` 第 9 节
+（注册期 12 条 + 使用期 8 条）。要做成"逐条可查"的参考，得先定：收录粒度（按代码里的
+错误串，还是按用户动作）、要不要带触发示例谱面、要不要把话术写进代码注释以便双向维护。
+
+========================================================
+2026-12-05  报错码：骨架 + PRE 段八条
+========================================================
+
+【一、这一轮做了什么】
+- 新增 `src/diagnostics.h/.cpp`：三级严重度（建议 / 警告 / 错误）、码表 kCodes、Diagnostic、
+  Raise/Render、待发队列（Report / ClearPending / FlushPending）、DisplayWidth、Validate。
+- 编号规则：层前缀 + 四位（首位段位 + 三位序号）。五层 PRE / WM / PLG / BIN / RUN；
+  命令行错误不入体系（用户否掉了 CMD）。
+- PRE 段八条：3001 声明过迟、3002 名为空、3003 名非法、3004 版本写法错、3005 重复声明、
+  3006 未安装、3007 版本不满足、3008 未使用（建议级）。
+- `PluginRequirement` 增加 column（名字在行内的字符下标，1 起）；preproc 用 find(entry, cursor)
+  逐个定位，所以 `#plugin a(1.0), b` 里第二个名字也指得准。
+- cli：新增 PrintFailure()，看 diag::IsRendered() 决定要不要加 `[FAIL] ` 前缀；四处载入成功后
+  FlushPending()，建议级才不会被误当成失败。
+- selftest：六处 `#plugin` 断言从话术改成编号；新增 Validate() 检查（格式 / 段位 / 查重）。
+- 文档：新增 `docs\ERRORS.md`（字段说明表 + 编号总表 + 逐条 + 症状反查 + 命名规则）；
+  SYNTAX 第 14 节、PLUGINS 第 9 节、README 都改成指向它。
+
+【二、踩的坑与裁定】
+- 最初设计的 PRE3008 是"装着比声明新"，实测是死码：精确版本 (1.0) 装 1.1 本来就不满足，
+  走的是 PRE3007。改成"声明了却没用到"才有真实触发面。
+- 第一版对库文件也判，于是 charts\demo\modules.wmc 立刻在 lib\core.wmc(2,9) 报"没用
+  basic-shapes"。判断是对的（那张谱面确实没用任何 basic-shapes 形状），但那是库作者的决定，
+  谱面作者改不了那一行。裁定：只判入口谱面（need.file 为空），库里声明不参与。
+- 建议级不影响退出码：idle.wmc 先打三行建议再打 [OK] parsed，退出码 0。
+- 插入符按显示宽度算（全角 2 格；行里出现 CJK 时弯引号、破折号也按 2）。头部 (行,列) 里的列
+  是渲染时换算出的显示列，所以与 caret 位置一致；内部存的仍是字符下标。
+- 被包含文件的源码行解析顺序：原样 → 补 .wmc → 入口目录 → 入口目录\lib → exe\lib；
+  都找不到就只留头部和 note，不留假位置（`lib\core.error.txt` 那种残留已删）。
+
+【三、验证】
+- `bin\WindowsMove.exe --selftest` → [PASS] 0 failure。
+- 仓库里 12 张谱面全部 --check 复查，无一条假报。
+- 八个 PRE 用例在 `E:\DoubaoScratch\tmp\diag\`（late / bare / badname / badver / dup /
+  missing / oldver / idle），输出与 `docs\ERRORS.md` 的示例逐字一致。
+- `--compile` / `--check <x>.wmb` / `--diff` 三条链路照常。
+
+【四、下一步】
+1. 迁 WM 层：418 个 AtLine 调用点、约 337 条文案，预计压到 90 个码；按 WM1…WM9 分段做，
+   每段迁完跑一次 selftest。
+2. 迁 PLG / BIN / RUN：合计不到 100 个点，可以一次做完。
+3. 列号：PRE 段只到"语句里的名字"；WM 段先给语句起始列（L1），再挑高频码上 token 列（L2）。
+4. 警告段现在是空的（PRE 段没有警告）；WM 段会出现：截断、重叠被丢弃、图片读不到。
+5. 每条码的最小复现谱面暂时不做（用户说之后再说）。
+
+【五、下一轮的接口】
+- 加码只改两处：`src\diagnostics.cpp` 的 kCodes 与 `docs\ERRORS.md` 第 3 节。
+- 渲染入口：`diag::Raise(code, line, column, subject, message, hint, file)`。
+- 现在 error 仍是单条字符串；要做"一次列全部诊断"，得把 `std::wstring& error` 换成
+  diag::Diagnostic 列表 —— 这是迁 WM 时顺手该做的一步。
+================================================================================
+2026-12-05 报错码：WM1 段（语句骨架）11 条
+================================================================================
+
+【一、做了什么】
+- kCodes 加 WM1001–WM1011：谱面为空、没有动作、语句不认识、语句改名了、参数名不认识、
+  写法不对、取值不认识、括号没闭合、多余的花括号、尖括号位置错、位置不对。
+- chart.cpp 加两个包裹函数：
+    AtCode(code, line, what)  —— 走 g_lineOrigins 映射回原文件行，再 diag::Raise
+    AtFile(code, what)        —— 整份谱面级的问题，无行号、无 caret
+  迁移因此变成"一处一行"的机械替换，文案本体不动。
+- 85 个调用点挂上编号（418 → 333 个裸 AtLine）。分布：
+  WM1005 18、WM1006 41、WM1007 8、WM1011 12、WM1008 4、WM1010 2、其余各 1。
+- 参数解析里的 "不支持参数" 走 why 出参，两条解析函数（ParseGroupedColorArgs /
+  ParseShapeArgs）多带一个可选 const wchar_t** code；命中的分支置 WM1005，其余默认 WM1006。
+  createColor / createShape 的调用端顺带修掉 "createShape：createShape 的…" 重复前缀。
+- ERRORS.md：第 3 节总表 +11 行、第 4 节加 WM1 段逐条、第 5 节加 11 条症状反查。
+- CHANGELOG 加 "报错码 WM1 段" 一节。
+
+【二、踩的坑与裁定】
+- 一开始想按"一个语句一个码"迁，太细；改成按"一句话站不站得住"的七个原因分组，
+  11 个码覆盖 85 个点。取名一律用"现象"（写法不对 / 取值不认识），不用"参数错误"。
+- "取值不认识" 和 "写法不对" 的分界：值是固定选项之一 →  WM1007；形状/括号/字段名缺失
+  → WM1006。fill.type / border.type / border.lineType / text.align / text.direction /
+  space / 坐标系 七处归 WM1007。
+- 组标记那条从"组标记位置错"改名为 "位置不对"：实际报的错误里有一半不是组标记，而是
+  声明类语句挂了计时器 / 窗口，或 transform 组号对不上。
+- 8 个 error = L"…" 直接赋值点：谱面为空、没有动作两条已走 AtFile；剩下 6 条
+  （clock 块没闭合、Units/BPM 缺一、主计时器没动作、clock 起止时间为 0 等）
+  属于 WM2/WM3 段，留给下一轮。
+- 列号仍是 0：WM 段的列号要等 token 级定位，现在只有行号。这是已知缺口，不是漏做。
+
+【三、验证】
+- build 通过，无 error / warning（/WX）。
+- --selftest [PASS] 0 failure；六处子串断言因文案未改而全部继续有效。
+- 九个 WM1 用例在 E:\DoubaoScratch\tmp\wm1\（param / verb / enum / brace / place /
+  tagpos / empty / …），逐条对过输出：
+    param.wmc(1): 错误 WM1005: createWindow 不支持参数 “foo”
+    verb.wmc(2): 错误 WM1003: 不认识的函数 “movee”
+    enum.wmc(2): 错误 WM1007: fill.type 要写成 none / color / img
+    brace.wmc(2): 错误 WM1008: 括号没有闭合的“)”
+    place.wmc(2): 错误 WM1011: 组标记只能加在动作上，createObject 不能打组
+    tagpos.wmc(2): 错误 WM1010: 尖括号要写在行首。把“<clock=1>”单独放一行…
+- 仓库 12 张谱面 --check 无假报。
+
+【四、下一步】
+1. WM2 段（时间与单位）：不是数字 / 单位不对 / 时间区间反过来 / 时长 0 / 时间超出 Duration。
+2. WM3 段（窗口与绑定）、WM4（对象与形状）、WM5（组与 transform）、WM6（颜色与缓动）。
+3. 已确认裸 AtLine 还剩 333 个；按段推进，每段迁完 put 一次 selftest。
+4. 列号：先给语句起始列，再挑高频码上 token 列。
+5. 多诊断（一次列全部）仍未做，需要解析器错误恢复，属于专门一轮。
+
+【五、下一轮的接口】
+- 加码：改 src\diagnostics.cpp 的 kCodes + docs\ERRORS.md 第 3 节 + 第 4、5 节。
+- 挂码：chart.cpp 里把 AtLine(x, msg) 换成 AtCode(L"WMxxxx", x, msg)；
+  整份谱面级用 AtFile(L"WMxxxx", msg)。
+- 提醒：AtCode 只吃 (code, line, message)；要带对象和 note 时直接用
+  diag::Raise(code, line, column, subject, message, hint, file)。
+
+================================================================================
+2026-12-12 报错码：WM 全段（66 条）迁完
+================================================================================
+
+【一、这轮做了什么】
+- chart.cpp 剩下 333 个报错点全部挂码，裸 AtLine 归零（只剩函数定义和注释里的两处字样）。
+  加上 WM1 的 11 条，谱面语言层共 66 条码。
+  段位：WM1 骨架 / WM2 时间与头字段 / WM3 数字、单位、范围 / WM4 窗口 /
+        WM5 对象与形状 / WM6 组与变换 / WM7 animateParameter / WM8 计时器 /
+        WM9 颜色、指令、模块对象。
+- 施号是脚本做的：先把 333 个 AtLine 站点导成清单，再维护三份「正则|编号」映射，
+  按第一个 ");" 收尾整句匹配，命中就把 AtLine( 换成 AtCode(L"WMxxxx", 。
+  三份映射命中 44 / 28 / 7 组，剩 12 处人工判断。
+- 人工那 12 处：6 个走 why 出参的解析器（NeedLit / TopLit / ParseShapeStateSpec /
+  ExpandStatement / ExpandTrack / ResolveCurve）、两处窗口校验、一处「形状还没声明」、
+  两处「形状被多个对象共用」、一处 px/pt 混插。
+- 4 个 error = L"…" 直接赋值改成带码：<clock=N>{ 块没闭合 → WM1008、
+  Units 是 beat 缺 BPM → WM2006、主计时器没动作 → WM1002、
+  clock 起始时间越界与存在时长为 0 → WM2003。
+- 新增 WM1013（插件语句展开失败）；把「操作组…动画效果已经调整过了」从 WM6003
+  拆成 WM6004，因为 WM6003 的语义是「组是空的」。
+- 文档：docs\ERRORS.md 第 3 节总表补 55 行，新增第 5 节（WM2–WM9 逐条，
+  按 触发 / 真实文案 / 修法 三段写），第 6 节症状反查补 55 条；原来的
+  「逐条说明」拆成第 4 节（PRE 与 WM1）与第 5 节（WM2–WM9），命名规则挪到第 7 节。
+
+【二、踩的坑与裁定】
+- D:\...\Mine\WindowsMove 整个目录中途消失（回收站也没有），未提交的施号全丢。
+  按用户指示改用 Mine\Github\WindowsMove 当工作副本，重做了一遍，命中数与之前完全一致。
+  后果：这个目录同时是工作副本和镜像，原来「镜像只 --ff-only」的约定作废。
+- D 盘满到 0 字节，cl 报 C1085: No space left on device。
+  结论：产物落到别的盘就行——/Fo、/Fe 指过去，源码和 build.bat 不动
+  （E:\DoubaoScratch\tmp\build-e.bat 是这么写的）。后来盘上自己腾出了约 1 GB，
+  又能就地 build.bat。
+- WM3004 与 WM3005 的分界：编号（窗口/对象/计时器/组/形状/颜色）越界归 3004，
+  0–1 的比例（opacity/overlay/zoom）越界归 3005，字段自身的物理上限归 3003。
+- 「只能写在顶层」统一复用 WM1011；「尖括号标记二选一冲突」统一复用 WM1012。
+- 写文档时抄的文案必须回源核对：第一版里「size.w 不能带 px」「图片打不开」
+  「transform 两边动作数量不一致」等五六句是自己编的，回 chart.cpp 逐条改成真文案。
+- animateParameter 的写法以仓库谱面为准：object: obj(0)、parameter: object.x、
+  值不带单位；object.shape.spikes 这类形状参数要单独一条语句。
+
+【三、验证】
+- build.bat 就地构建通过，无 error / warning（/W4 /WX）。
+- --selftest [PASS] 0 failure。
+- 仓库 12 张 .wmc --check 无假报。
+- 文档里的每条「说明」都已回 chart.cpp 核对，不存在编造的文案。
+
+【四、下一步】
+1. PLG（插件宿主，src\plugins.cpp 约 20 个点）：ABI 不符、entry 不合规、
+   expand 报错。preproc.cpp 的 Err(origin, what) 还是自由文本，一并看。
+2. BIN（编译产物，src\compiled.cpp 约 50 个点）：.wmb 版本、截断、字段越界。
+3. RUN（播放期，前端）：目标窗口没了、绑定被拒。
+4. 列号：语句级列号还没做，AtCode 只传行号（列为 0）。
+5. 一次列全部诊断：需要解析器错误恢复，不是顺手一步。
+
+【五、下一轮的接口】
+- 加码：src\diagnostics.cpp 的 kCodes 加一条，docs\ERRORS.md 第 3 节加一行；
+  错误级再补第 5 节逐条与第 6 节症状。
+- 挂码：chart.cpp 用 AtCode(L"WMxxxx", line, msg) / AtFile(L"WMxxxx", msg)；
+  别的文件走 diag::Raise(code, line, column, subject, message, hint, file)。
+- 盘满时的构建：E:\DoubaoScratch\tmp\build-e.bat（同源同选项，产物在
+  E:\DoubaoScratch\wmbuild\bin）。
+- 施号脚本仍在 E:\DoubaoScratch\tmp\：apply-all.ps1 + wm-map*.txt，
+  照这个模式迁 PLG / BIN。
+
+================================================================================
+2026-12-12 报错码：PLG / BIN / RUN 三层，五层收口
+================================================================================
+
+【一、这轮做了什么】
+- PLG 23 条（plugins.cpp）：安装与加载 PLG1001–1006、插件自述 PLG2001–2005、
+  扩展点合规 PLG3001–3007、.wmb 里的插件清单 PLG5001–5005。
+  加了个 Problem(code, file, message, hint) 小工具，直接把 diag::Raise 的 file 位
+  填成 DLL 文件名，行号 0 —— 于是头部是「easings.dll: 错误 PLG1002: …」，
+  没有源码行也没有插入符，正好。
+- BIN 14 条（compiled.cpp）：文件读写与版本 BIN1001–1005；表损坏按节拆成
+  BIN2001–2009（文件头 / 窗口 / 轨迹 / 对象 / 颜色 / 形状 / 形状轨道 / 插件清单 / 
+  插件数据）。50 个 error = L"…" 站点一次替换完，BinFail(code, path, msg, hint) 里
+  用 BaseName(path) 作为 file 位。
+- RUN 3 条（ui_win32.cpp）：RUN1001 没有可播窗口、RUN1002 播放启动失败、
+  RUN2001 选择模式进不去。播放期是状态栏一行高，塞不下诊断块，所以 RunCode() 
+  直接把编号拼在文案前面。顺手把「谱面读取失败：」这类前缀去掉——error 本身
+  已经是渲染好的诊断，再套一层前缀会把编号挤到后面。
+- 码表 74 → 114 条：PRE 8、WM 66、PLG 23、BIN 14、RUN 3。
+- ERRORS.md 重排成 10 节：4 PRE+WM1 / 5 WM2–WM9 / 6 PLG / 7 BIN / 8 RUN / 
+  9 症状反查 / 10 命名规则；总表与症状表都补齐了。
+
+【二、踩的坑与裁定】
+- 前缀按「谁发现的」分层，不按「谁该修」——PLG5001–5005 虽然讲的是 .wmb 的内容，
+  但发现它的是插件宿主，所以留在 PLG；BIN 只管文件自身读不出来。
+- PLG4xxx 故意留空：插件的 expand / render 抛错现在是从谱面层报出来的
+  （WM1013 引用插件原话），等有独立报告路径再启用，不提前占号。
+- RunCode 不走 Render 是刻意的：状态栏一行高，四行诊断块塞不下。
+  RUN 的编号只求「能查」，不求排版一致。
+- AddPlugin 里原来的 `info.name` 反复解引用，改成先取 who/where 两个局部量，
+  免得空指针路径上再踩一次。
+- Problem() / BinFail() 的 file 位只放文件名，不放全路径：头部要短，
+  路径在 note 或上下文里能看出来。
+
+【三、验证】
+- build.bat 通过，无 error / warning（/W4 /WX）；--selftest [PASS] 0 failure。
+- PLG 实测（E:\DoubaoScratch\tmp\plgtest 里加了坏行）：
+    easings.dll: 错误 PLG1001: 安装单里写了 …，可是 …\plugins 里没有这个文件
+    basic-shapes.dll: 错误 PLG1004: 安装单写的是 “wrongname”，但 … 自称 “basic-shapes”
+- BIN / RUN 只能用 --play 走 GUI 才看得到，本轮只做了构建与自测，
+  没有在面板上逐条点过——这是已知的验证缺口。
+
+【四、下一步】
+1. BIN / RUN 在面板上人工过一遍（坏 .wmb、关掉目标窗口再点播放）。
+2. 列号：语句级列号仍未做，AtCode 只传行号。
+3. 一次列全部诊断：需要解析器错误恢复。
+4. PLG4xxx：给插件 expand / render 的失败单独开报告路径。
+
+【五、下一轮的接口】
+- 加码：src\diagnostics.cpp 的 kCodes 加一行 + docs\ERRORS.md 第 3 节加一行；
+  错误级再补对应层的小节与症状行。
+- 带文件名的报错：diag::Raise(code, 0, 0, {}, msg, hint, 文件名) 就是那一行的样子。
+- 状态栏文案：RunCode(L"RUNxxxx", 文案)。
+- 施号脚本仍在 E:\DoubaoScratch\tmp\；盘满时用 build-e.bat。
+
+================================================================================
+2026-12-12  面板放大（窗口列表 / 报错区）
+================================================================================
+
+【一、做了什么】
+- 面板 520×424 → 720×690，启动时按 SPI_GETWORKAREA 居中再 clamp。原来用
+  CW_USEDEFAULT，690 高的窗口在 1080p 上会垂到屏幕外。
+- 窗口列表：COMBOBOX(CBS_DROPDOWNLIST) → LISTBOX（WS_EX_CLIENTEDGE、
+  LBS_NOTIFY | LBS_NOINTEGRALHEIGHT，688×168 ≈ 8 行，带垂直滚动）。
+  SelectedBindIndex / RefreshBindingList 里的 CB_* 全部换 LB_*。
+- 报错区：单行 STATIC → 只读多行 EDIT（ES_MULTILINE | ES_READONLY |
+  ES_AUTOVSCROLL | WS_VSCROLL，688×124）。渲染后的诊断保留换行、可选中复制、
+  超长可滚动。控件 id kIdStatus = 2014。
+- 新增 g_fontBig（-16px "Microsoft YaHei UI"，取不到时回落 DEFAULT_GUI_FONT），
+  只给列表和报错区用；Shutdown 里 DeleteObject。
+- 倍速滑杆 488 → 688 宽，标签与进度条位置跟着微调；右侧信息区 272 → 472 宽。
+
+【二、踩的坑】
+- 「窗口被裁」是假象：这台测试机 1920×1080 / 150% 缩放，不声明 DPI 感知的
+  PowerShell 截图会被虚拟化成 1280×720，736×726 的窗口在截图里只剩 495×497，
+  看着像贴边裁掉。先 SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)
+  再截 1920×1080，才看到真实版式——四边都在屏内。
+- 单实例互斥：旧进程没关时 Start-Process 起的新进程会立刻退出，截到的是旧窗口，
+  表现为「--play 传了文件却仍显示谱面：未载入」。截图前先
+  Get-Process WindowsMove | Stop-Process -Force。
+
+【三、验证】
+- build.bat [OK] built，无 warning（/W4 /WX）。
+- 空状态：窗口 720 宽，列表 8 行、报错框 5 行带滚动条，四边无裁切。
+- 带错误：--play=paneltest\bad.wmc 后报错区显示
+    bad.wmc(1): 错误 WM1010: 语句后面多了“{”；尖括号标记要写在行首
+  编号在、换行在、可选中、可滚动。
+- BIN：把 v1.wmb 截到 55% 再 --play，报错区显示两行
+    bad.wmb: 错误 BIN2003: 编译文件的轨迹表损坏  note: 文件被截断或改坏了，重新 --compile
+  note 自动折到第二行，说明多行 EDIT 真的生效了。
+- RUN：v2.wmc 的 Target 写成不存在的窗口、三行绑定都是 (空)，点「播放」后报
+    RUN1001 没有任何窗口可播：在谱面里写 bindWindow，或者点「绑定选中」「自行生成」。
+- 窗口列表：v1.wmc 载入后 0→(空) / 1→(空) / 2→(空) 三行全部可见、可选中、
+  编号映射正确，LB_* 换代没伤到选行。
+
+【四、下一步】
+1. RUN1002（播放启动失败）仍未复现：需要一个播到一半就消失的目标窗口。
+2. 列号：语句级列号仍未做，AtCode 只传行号。
+3. 一次列全部诊断：需要解析器错误恢复。
+4. PLG4xxx：给插件 expand / render 的失败单独开报告路径。
+================================================================================
+2026-12-12  待办：插件分层（用户口述，未定型，先记着）
+================================================================================
+
+用户提出的插件层级，从最表层往下：
+
+1. 语法糖层：只给内核语法套壳，插件负责「翻译」——谱面用插件自己的写法，
+   翻完仍然走内核的 parse -> compile -> play。
+2. 全栈层：不止翻译，自带编译与播放的一整套方案。
+3. API 层：面向交互这类功能，向谱面或别的插件提供运行时 API。
+4. 附属插件：插件自己的扩展，挂在某个主插件之上。
+
+下一轮要谈清楚的：
+- （已定）不是互斥，是能力台阶：只做翻译是一档，连编译与播放一起接管是更高一档，
+  再往上可以带 API 层与附属插件。
+- 与 ABI 5 的映射：现在只有 object / shape / function 三个扩展点，
+  没有「接管编译流程」「注册运行时 API」的位置。
+- 全栈层的产物：仍交 .wmb，还是插件自己的容器；内核还管不管它的版本。
+- 附属插件怎么表达依赖与加载顺序（名字 + 版本？），缺失时降级还是硬失败。
+- 报错码：PLG4xxx 目前留空，API 层与附属插件的失败大概落在这一段。
+- 语法糖层的翻译插在哪一步：预处理阶段（#include 展开之后、解析之前）最顺。
+
+（已定）用户明确要一份新的 .wmb：现在的 v14 只有表，没有「这是哪一档插件产出的」
+和「往后怎么播放」的位置。新格式的编号、内核是否还认旧 v14，等指令。
+
+（方案定下来再一起写进 docs/PLUGINS.md，暂不动正文。）
+================================================================================
+2026-12-12  设计：.wmb 事件表（用户口述）
+================================================================================
+
+- .wmb 维护一张事件表：哪个时刻发生了什么（参数变化、出场、调用……），
+  播放器按事件驱动动画，而不是每帧把整条轨道采样一遍。
+- 与阶梯的关系（我的判断）：事件表正好是各档插件共同的输出契约——语法糖层
+  交内核认识的事件，全栈层可以交自己 kind 的事件和它自己的处理者。内核只要
+  会推时间、会派发。
+- （二次更正）事件表不是采样的影子，它是指令：事件告诉播放器「这一刻做什么」，
+  至于怎么做到，由这条事件自己说——可以是「去采样表第 i 行取值」，也可以是
+  「现场把这个表达式算一遍」，还可以是「交给某个插件」。
+  所以播放器本质是个调度器：游标推进，取事件，按 opcode 分派。
+- 采样表降级成一种数据：baked 模式全读它，live 模式根本不生成它。
+  「不同编译选项」就是每张谱面（甚至每条轨道）选 bake 还是 live。
+- 谱面里已有的密集采样（v1.wmb 3006 行 / 4 秒）仍是 bake 模式下的产物。
+- 待定：
+  1. 事件是瞬时还是区间。参数变化是连续的，需要 span（时长 + 缓动），
+     还是靠两条事件配对。倾向事件自带 span，span = 0 即瞬时。
+  2. 目标值绝对还是相对。绝对目标值才能任意 seek、才能循环时重建状态；
+     相对量会让 seek 依赖历史。
+  3. 同一时刻多条事件的顺序，按 layer 还是按写入顺序，必须定死。
+  4. 事件 kind 的命名空间：内核 kind 与插件 kind 怎么区分，未知 kind 要在
+     加载时报错，不能在播放时静默跳过。
+  5. seek / loop 的状态重建：从 0 逐条 apply，还是留关键帧快照。
+  6. 与版本的关系：事件表进 v15？v14 的采样表内核还认不认。
+  7. 一致性从「两张表必须相等」变成「两种模式对拍」：同一谱面 bake 一次、
+     live 一次，同一时刻的结果应当一致，可以做成 --diff 的一条。
+  8. opcode 集合怎么定：读采样 / 求值 / 调用插件 / 建窗 / 改状态 ……
+     未知 opcode 一律加载期报错。
+  9. live 求值必须是纯函数 f(t)：不能依赖历史，否则 seek 与循环没法重建。
+--------------------------------------------------------------------------------
+2026-12-12  补记：插件与事件表形成闭环（用户口述）
+--------------------------------------------------------------------------------
+
+- 插件编译时往 .wmb 的事件表里写自己的事件；播放时播放器走到那条事件，
+  按 opcode 找到提供它的插件、把控制权交回去。插件由此「自然地」参与播放，
+  不需要内核预先知道它想干什么。
+- 这是第四个扩展点（前三个是 object / shape / function，都是「被调用算个值」）：
+  事件处理者 handler —— 只在事件到达时被调用一次，而不是每帧每对象都算。
+- .wmb 里每条插件事件必须记住它属于哪个插件（名字 + 版本），否则打开文件时
+  不知道找谁；这块正好复用现有的 plugins 清单与 PLG5001–PLG5005 的检查。
+- opcode 命名空间：插件名 + 本地名（如 easings.bounceBegin），宿主保证唯一，
+  重复注册沿用 PLG2004 那条「重复注册」。
+- 附属插件可以往同一张事件表里加事件，宿主不需要知道它们的存在——这大概是
+  「附属插件」这个层级最省事的落地方式。
+- 待定：handler 的边界。能不能改状态、有没有副作用、seek 时要不要跳过。
+  倾向：默认要求可重放（给定 t 与 payload 结果确定），有副作用的要显式标出来，
+  否则 seek 和循环会重放一遍副作用。
+- 待定：handler 失败算哪一层。播放期出错，归 RUN；缺插件/版本不符仍归 PLG。
+--------------------------------------------------------------------------------
+2026-12-12  补记：归层规则 + 随机/增量动画（用户口述 + 待议）
+--------------------------------------------------------------------------------
+
+【归层】handler 算播放层，插件本身出错算插件层。
+- 装配期（载入 .wmb、读插件清单、注册 opcode、ABI 与版本核对）-> PLG。
+  已有 PLG5001–5005 / 2001–2005 / 3001–3007 覆盖。
+- 运行期（某条事件到达、调用 handler）-> RUN，带时刻与 opcode：
+  返回失败、算出非法值（NaN / 越界）、声明了却没有 handler、超时。
+- RUN 的 note 里写「由 plugins\xxx.dll 报告」，方便定位；编号仍归 RUN，
+  不然同一个故障会在两层各报一次。
+
+【handler 标志】事件要带三个能力位，播放器据此决定 seek 行为：
+- pure：给定 t 与 payload 结果确定，seek 直接重算。
+- stateful：改了自身状态，seek 要重建（见下）。
+- external：对外部世界动作（音效、网络、文件），seek 时不补放，只放跨过的那次。
+
+【随机动画】待议，倾向：
+- 编译期不烘焙随机值，事件只写「范围 + 盐」；取值为 R(seed, 事件 id, 序号)，
+  本身是纯函数，seed 来自播放会话（开始播放时生成一次）。
+- 效果：同一次播放里 seek 回去画面不变；重新播放换 seed，画面才变。
+- 谱面头可写固定 seed（录屏、自测用）；bake 模式等于编译时把随机值定死一次，
+  这正好是「编译选项」的自然区别：bake 固定，live 每次不同。
+
+【增量动画】待议，倾向三档：
+- 能用闭式解的就用闭式解（v0*t + 0.5*a*t*t），本来就是纯函数，首选。
+- 必须迭代的（弹簧、追随、惯性）走 stateful：编译时按固定步长快进，
+  每 N 秒存一个状态快照进 .wmb；seek 从最近快照重放不足一个间隔的部分。
+  重放必须用固定步长累加器，不能吃真实帧间隔，否则 60fps 与 144fps 结果不同。
+- 实在做不了的才标成不可 seek，跳到该段起点重来（最挫，最后手段）。
+--------------------------------------------------------------------------------
+2026-12-12  补记：self 作为状态锚点（用户提醒）
+--------------------------------------------------------------------------------
+
+- 用户提醒「我们弄过一个函数参数叫 self」。现查到的 self 有两处：
+  1) bindWindow(target: self)：程序自己开的舞台窗（chart.h WindowBinding::self）。
+  2) 形状自指：morph 的 identity 也可以写 self / current / 原样（chart.cpp）。
+  插件 ABI 里对应的东西是 WmEntry.user：每个 entry 一个不透明指针，
+  expand / render / curve 都原样拿回去，插件自己的状态就挂在上面。
+- 若按 ABI 的 user 理解，这条正好补齐 stateful 的边界：状态属于插件自己，
+  内核只保证「同一个 self 只属于一个插件条目、一张谱面」，既不解读也不快照。
+  handler 签名因此可以是 (self, event, clock) -> result，与 expand/curve 同构。
+- 待确认：用户指的是上面哪一个 self；以及 seek 重建时是插件给 snapshot/restore，
+  还是干脆从 0 replay（事件稀疏，通常够快）。
+--------------------------------------------------------------------------------
+2026-12-12  补记：self 的三个层次（向用户解释时的说法，供日后对齐）
+--------------------------------------------------------------------------------
+
+- 谱面里的 self：bindWindow(target: self) = 程序自建舞台窗；morph 的 identity 别名。
+  说的是「哪块画布 / 哪个形状」，属于语言层。
+- 插件里的 self：WmEntry.user，每个 entry 一个不透明指针，expand / render / curve
+  原样拿回。说的是「这个插件条目自己的内存」，属于 ABI 层。
+- 事件里的 self：handler 收到的同一个指针。说的是「这条事件该由谁的状态来回答」。
+- 三层共用同一个词，但内核只认 ABI 那一层：它不读、不搬、不持久化 self 的内容。
+- seek 复原两种做法：从 0 replay（默认，事件稀疏够快）或插件给 snapshot/restore
+  （拖进度条时更稳）。前者不需要插件额外实现，后者按需。
+--------------------------------------------------------------------------------
+2026-12-12  定稿：事件表方案（本轮结论，用户已确认）
+--------------------------------------------------------------------------------
+
+1. 插件是能力台阶：只做翻译一档，接管编译与播放一档，再往上带 API 层与附属插件。
+2. 需要新的 .wmb（v14 之后）。事件表进新格式，采样表保留。
+3. 事件表是指令层：每条事件告诉播放器「这一刻做什么」，怎么做到由事件自己说
+   ——读采样、现场求值、交给插件。
+4. 插件可以往事件表里写事件；播放器按 opcode 找到提供者并回调用它。
+   opcode 命名空间 = 插件名.本地名，重复注册沿用 PLG2004。
+5. 事件带三个能力位：pure / stateful / external，播放器据此决定 seek 行为。
+6. self（WmEntry.user）是状态锚点：状态归插件自己，内核不读不存。
+   seek 默认从 0 replay，插件可另给 snapshot/restore。
+7. 归层：装配期的问题 -> PLG；handler 运行期的问题 -> RUN，note 里写归属 DLL。
+8. 随机动画：值为 R(seed, 事件 id, 序号)，seed 来自播放会话；bake 等于把随机定死。
+9. 增量动画：闭式解优先；迭代的走 stateful + 固定步长累加器，快照按需。
+
+仍未定（下一轮）：
+- 新 .wmb 的版本号与「v14 还认不认」。
+- opcode 的完整清单。
+- 同一时刻多条事件的排序规则。
+- handler 失败的 RUN 码段怎么排（RUN3xxx？）。

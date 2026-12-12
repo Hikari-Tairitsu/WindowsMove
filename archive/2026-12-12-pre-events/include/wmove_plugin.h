@@ -1,0 +1,239 @@
+/* wmove_plugin.h -- the WindowsMove plugin contract.
+ *
+ * This file is C, on purpose: a plugin is a DLL built by someone else, possibly
+ * with another language or another compiler, and it must not have to understand
+ * std::wstring, std::vector or anything else that changes shape between
+ * releases. Everything here is plain data and function pointers.
+ *
+ * The kernel's promise is narrow and honest:
+ *
+ *   1. A plugin is declared by the chart (`#plugin name(version)`), and only
+ *      declared plugins are loaded.
+ *   2. Whatever a plugin bakes is carried into the .wmb as ordinary data --
+ *      path commands and numbers -- and plays back without the plugin present.
+ *   3. Nothing a plugin cannot express is guessed at or silently dropped.
+ *   4. A plugin may extend the .wmb with bytes of its own (`emit_chunk`), but
+ *      then it owes the reading side (`read_chunk`): a file whose chunks nobody
+ *      understands is refused at load, never played with the plugin's part
+ *      missing.
+ *
+ * The other side of that bargain: the plugin owns its own completeness. If a
+ * plugin's feature is richer than the kernel's generic vocabulary, the plugin
+ * has to reduce it to that vocabulary itself (bake it), and say so when it
+ * cannot. `expand` is therefore mandatory for every entry; `render` is only a
+ * hook for the program-mode drawing path and never a substitute for baking.
+ *
+ * Precision is not part of the bargain. Sample spacing belongs to the kernel
+ * alone (4 ms is the convention; a chart may trade smoothness for size). A
+ * plugin emits geometry, text or bytes -- never samples and never a step size.
+ * If a plugin hands over a curve, the kernel is what turns it into rows, so one
+ * curve cannot play at two precisions depending on who produced it.
+ *
+ * Four things a plugin may add to the language, and how each one is delivered
+ * as ordinary data:
+ *
+ *   - a new object   -- WM_ENTRY_STATEMENT: the plugin's statement expands into
+ *                       statements the kernel already has (createShape,
+ *                       createObject, animateParameter, ...), so an object the
+ *                       kernel has never heard of becomes one it can draw.
+ *   - a new syntax   -- the same channel. A verb nobody in the kernel knows is
+ *                       looked up in the active plugins and, if found, replaced
+ *                       by the text the plugin writes. The kernel never learns
+ *                       the verb; it only ever sees the expansion.
+ *   - a new motion   -- WM_ENTRY_TRACK: numbers written straight into the move
+ *                       track (`emit_move`). This is for paths the kernel's own
+ *                       verbs cannot spell without changing their shape -- a
+ *                       Bezier through more than two points. The plugin writes
+ *                       the trajectory; the kernel writes the table.
+ *   - a new function -- WM_ENTRY_FUNCTION: a progress curve, `double f(u)`,
+ *                       where `u` is 0..1 and the result may leave 0..1 on
+ *                       purpose (back and elastic overshoot). This is how easing
+ *                       reaches the language: the kernel itself knows exactly
+ *                       one curve, linear, and `tangent(mod: …)` asks the active
+ *                       plugins for anything else. The kernel is what turns the
+ *                       curve into rows while the chart is compiled, so a .wmb
+ *                       carries the samples and never the curve -- table mode
+ *                       plays without the plugin, and one curve cannot play at
+ *                       two precisions.
+ *
+ * The remaining three kinds -- style, template, render -- are still refused at
+ * load rather than installed and ignored, each with its reason: this kernel
+ * cannot dispatch them, so the promise would be empty.
+ */
+
+#ifndef WMOVE_PLUGIN_H
+#define WMOVE_PLUGIN_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Bumped whenever the structs below change shape. A plugin built against a
+ * different number is refused at load time rather than called into. */
+#define WMOVE_PLUGIN_ABI 5
+
+/* What an entry extends. Names are scoped by kind, so `shape.star` and
+ * `statement.star` never collide. */
+typedef enum WmEntryKind {
+    WM_ENTRY_SHAPE = 1,     /* a parametric outline, baked to path commands */
+    WM_ENTRY_STYLE = 2,     /* an effect layer (shadow, glow, ...) -- refused */
+    WM_ENTRY_TEMPLATE = 3,  /* a prefilled object template -- refused: templates
+                             * belong to the compile layer and the kernel owns
+                             * them, because a template is a copy made at compile
+                             * time, not a reference resolved at playback */
+    WM_ENTRY_STATEMENT = 4, /* a statement of its own, expanded to chart text */
+    WM_ENTRY_RENDER = 5,    /* drawing only; must also provide `expand` -- refused */
+    WM_ENTRY_FUNCTION = 6,  /* a progress curve of the plugin's own: `tangent(mod:
+                             * name)` resolves through the active plugins, and
+                             * the kernel samples the curve while compiling */
+    /* A trajectory of its own, written straight into the compiled move track:
+     * the plugin emits numbers (times and control points), the kernel resolves
+     * units, reference windows and transform blocks exactly as it does for a
+     * hand-written `movePosition`, and the result is rows in the .wmb. This is
+     * the channel for motion the kernel's own verbs cannot spell -- a Bezier
+     * that passes through more than two points, for instance -- and it exists
+     * because reducing such motion to the straight from/to of `animateParameter`
+     * would change the shape of the path, not just its spelling. */
+    WM_ENTRY_TRACK = 7
+} WmEntryKind;
+
+/* One named argument exactly as the chart wrote it, trimmed but not parsed.
+ * The plugin decides what "5", "38%" or "thin" mean; the kernel does not. */
+typedef struct WmParam {
+    const wchar_t* key;
+    const wchar_t* value;
+} WmParam;
+
+typedef struct WmRequest {
+    const wchar_t*   name;       /* entry name without the kind prefix */
+    int              kind;       /* WmEntryKind */
+    const WmParam*   params;     /* may be NULL when paramCount is 0 */
+    int              paramCount;
+    /* How finely the kernel will sample the compiled table for this chart, in
+     * milliseconds (4.0 is the convention: 250 rows per second).
+     *
+     * A plugin that writes a table itself, or that emits one row per step, has
+     * to ask here rather than pick a number: the value belongs to the kernel.
+     * Reading it is expected; there is no field to write it back, deliberately,
+     * because a curve sampled at one plugin's precision and another plugin's
+     * would put two different smoothness levels into one timeline. A plugin that
+     * emits continuous geometry (control points, times) does not have to care --
+     * the kernel samples it. */
+    double           stepMs;
+} WmRequest;
+
+/* Where a plugin writes its result. Coordinates are the chart's 0..1 box space
+ * with (0,0) at the top-left corner, the same space `path:` and `points:` use.
+ *
+ * The kernel collects whatever is emitted and treats it as the truth: it will
+ * not re-derive, smooth or otherwise "fix" a plugin's geometry. */
+typedef struct WmSink {
+    void* user;
+    void (*move_to)(void* user, double x, double y);
+    void (*line_to)(void* user, double x, double y);
+    void (*quad_to)(void* user, double cx, double cy, double x, double y);
+    void (*cubic_to)(void* user, double c1x, double c1y, double c2x, double c2y,
+                     double x, double y);
+    void (*close_path)(void* user);
+    /* A scalar the kernel should keep under `name` (a style width, a template
+     * default). Ignored by kinds that only produce geometry. */
+    void (*emit_number)(void* user, const wchar_t* name, double value);
+    /* A blob of the plugin's own bytes for the compiled file. The kernel does
+     * not interpret it: it stores it under the plugin's name and hands it back
+     * through `read_chunk` at load time. This is how a plugin may extend the
+     * .wmb format -- and taking this offer is what obliges it to also ship a
+     * reader, because a file carrying bytes nobody can read is refused, not
+     * played half-way. `data` is copied; the plugin keeps ownership of it. */
+    void (*emit_chunk)(void* user, const wchar_t* name, const void* data, size_t size);
+    /* WM_ENTRY_STATEMENT only: the statements this entry stands for, as chart
+     * text -- one statement per line, using only verbs the kernel already has.
+     * The kernel parses what is written here in place of the original statement
+     * and never sees the plugin's verb again, so everything downstream (errors,
+     * animation, the compiler) keeps working unchanged. Write nothing and the
+     * statement is an error, not a silent no-op. NULL for other kinds. */
+    void (*emit_text)(void* user, const wchar_t* statements);
+    /* WM_ENTRY_TRACK only: one trajectory for the windows this statement is
+     * scoped to, in the chart's own numbers -- `count` doubles, read as
+     * t1, t2, x0, y0, x1, y1, ... exactly like the arguments of `movePosition`,
+     * so the kernel applies CoordUnits, the clock's time base, `<reference=N>`
+     * and `<transform:(A,B)>` the same way it does for a hand-written move.
+     * Three point pairs give a cubic Bezier, two a straight line, four the
+     * kernel's longer form. Call it once per trajectory; the times must not
+     * overlap other trajectories of the same window. The statement's own scope
+     * comes along for free: a track verb may carry `<transform:(A,B)>` or sit
+     * inside a `}~>{` pair, and neither the plugin nor this call hears about
+     * it -- the numbers stay numbers. NULL for other kinds. */
+    void (*emit_move)(void* user, const double* numbers, int count);
+} WmSink;
+
+/* A buffer the plugin may write one line of Chinese into. Writing is optional;
+ * returning 0 without a message means "failed, no detail", which the kernel
+ * reports as a plugin bug. Never keep the pointer. */
+typedef struct WmError {
+    wchar_t* text;
+    int      capacity;
+} WmError;
+
+/* Returns 1 on success, 0 on failure (fill `error` if you can). Never throws
+ * across the boundary; a plugin that throws through this pointer is broken. */
+typedef int (*WmExpandFn)(void* user, const WmRequest* request, const WmSink* sink,
+                          WmError* error);
+
+/* WM_ENTRY_FUNCTION only: the curve itself. `u` is the group's progress, always
+ * 0..1 as written; the result is the progress the members are looked up at, and
+ * it may leave 0..1 on purpose -- `back` dips below zero, `elastic` overshoots
+ * one, and the kernel does not clamp the answer because that is the point of
+ * those curves. No clock, no window, no units: a curve is a pure function of
+ * progress, which is why it never has to reach the .wmb. */
+typedef double (*WmCurveFn)(void* user, double u);
+
+typedef struct WmEntry {
+    const wchar_t* name;
+    int            kind;
+    void*          user;    /* handed back to expand / render / curve untouched */
+    WmExpandFn     expand;  /* required for every kind except FUNCTION */
+    WmExpandFn     render;  /* WM_ENTRY_RENDER only; NULL elsewhere */
+    /* WM_ENTRY_FUNCTION only; NULL for every other kind. A curve needs no
+     * `expand`: the plugin has nothing to bake, because the kernel is the one
+     * holding the sampling clock and the rows it writes. */
+    WmCurveFn      curve;
+} WmEntry;
+
+typedef struct WmPluginInfo {
+    int              abi;      /* must equal WMOVE_PLUGIN_ABI */
+    const wchar_t*   name;     /* as written in `#plugin` */
+    const wchar_t*   version;  /* "1.2" -- no '+', no range: this is a fact */
+    const WmEntry*   entries;
+    int              entryCount;
+    /* Called when a compiled file is opened, once per chunk the file carries
+     * for this plugin. Return 1 when the bytes are understood, 0 when they are
+     * not -- the program then refuses to play rather than guess. `name` is the
+     * chunk name the bake pass wrote. May be NULL only for a plugin that never
+     * emits chunks. */
+    int            (*read_chunk)(const wchar_t* name, const void* data, size_t size,
+                                 WmError* error);
+} WmPluginInfo;
+
+/* The one symbol a plugin exports. `out` receives a pointer to a table that has
+ * to stay valid for the life of the module (a static const is the usual answer).
+ * Returns 1 on success. The kernel then checks abi, name and version. */
+typedef int (*WmRegisterFn)(const WmPluginInfo** out);
+
+#if defined(_WIN32)
+#define WMOVE_PLUGIN_EXPORT __declspec(dllexport)
+#else
+#define WMOVE_PLUGIN_EXPORT
+#endif
+
+/* Export it like this:
+ *
+ *     WMOVE_PLUGIN_EXPORT int wmove_plugin_register(const WmPluginInfo** out);
+ */
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* WMOVE_PLUGIN_H */

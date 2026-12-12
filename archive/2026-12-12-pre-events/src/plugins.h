@@ -1,0 +1,194 @@
+#pragma once
+
+// The plugin host: what the kernel knows about plugins.
+//
+// A plugin is described by the C contract in `include/wmove_plugin.h` -- the very
+// same table a DLL would hand over through `wmove_plugin_register`. Built-in
+// plugins are registered through that contract too, so there is exactly one code
+// path from "declared in the chart" to "entry called", and a built-in can later
+// be moved into a DLL without touching the caller.
+//
+// Loading is governed by the chart: `#plugin name(version)` is what turns a
+// plugin on. Nothing else is loaded, nothing undeclared can be reached, and a
+// name nobody provides is an error that says where it was asked for.
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "plugin.h"
+#include "compiled.h"
+#include "platform/canvas.h"
+#include "wmove_plugin.h"
+
+namespace wmove::plugins {
+
+enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
+                  Template = WM_ENTRY_TEMPLATE, Statement = WM_ENTRY_STATEMENT,
+                  Render = WM_ENTRY_RENDER, Function = WM_ENTRY_FUNCTION,
+                  Track = WM_ENTRY_TRACK };
+
+// Prefix used when a kind is spelled in a message or a registry key.
+const wchar_t* KindName(Kind kind);
+
+struct Entry {
+    std::wstring name;      // bare name, e.g. "pentagram"
+    Kind         kind = Kind::Shape;
+    void*        user = nullptr;
+    WmExpandFn   expand = nullptr;
+    WmExpandFn   render = nullptr;
+    WmCurveFn    curve = nullptr;   // Kind::Function only
+    // Set the moment the parser looks this entry up, which is the moment it is
+    // about to use it. A plugin with no used entry was declared for nothing.
+    bool         used = false;
+};
+
+struct Plugin {
+    std::wstring  name;
+    std::wstring  versionText;   // as the plugin states it, "1.0"
+    PluginVersion version;
+    int           abi = 0;
+    std::wstring  origin;        // "built in" or the DLL path
+    std::vector<Entry> entries;
+    // Playback side of the plugin's own bytes; null means "never emits chunks".
+    int (*read_chunk)(const wchar_t* name, const void* data, size_t size, WmError* error) =
+        nullptr;
+};
+
+// Registers a plugin described by the C contract. Built-ins and DLLs both come
+// through here, so the checks -- abi, empty names, duplicate entries, an entry
+// whose kind this kernel cannot dispatch -- are the same for either.
+// `origin` is what the listing shows: "built in", or the DLL's file name.
+bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstring& error);
+bool AddBuiltin(const WmPluginInfo& info, std::wstring& error);
+
+// Installs the plugins listed in <exe>\plugins\plugins.txt: one `name = file.dll`
+// per line, `//` comments. Loaded once, on first use.
+//
+// Loading is installation, not activation. A DLL is pulled in (its DllMain runs,
+// its table is read) because the user put it on the list, but nothing it offers
+// is reachable until a chart says `#plugin`. Removing the file and its line
+// uninstalls it with no trace left in a chart.
+//
+// A broken plugin is remembered, not fatal: a chart that never mentions it must
+// still play.
+void LoadInstalled();
+const std::vector<std::wstring>& InstalledProblems();
+
+// Registers the plugins that ship inside the program, then the installed DLLs.
+// Idempotent; called by Activate() so no caller has to remember an ordering.
+void RegisterBuiltins();
+
+// The directory plugins are installed into: <exe>\plugins.
+std::wstring InstallDirectory();
+
+// Teaches the shape registry to ask this host when a name is not built in, so an
+// animated plugin shape re-bakes through the same path as a static one.
+void InstallShapeFallback();
+
+// Why the last RegisterBuiltins() failed, empty when everything registered. A
+// built-in is code, so this being non-empty is a bug in the program itself.
+const std::wstring& BuiltinProblem();
+
+// Number of plugins the program knows about, active or not.
+std::size_t Known();
+
+// Every known plugin, for `--info` style listings.
+std::vector<Plugin> List();
+
+// Turns exactly the requested plugins on, replacing whatever was on before.
+// Unknown names and unsatisfied versions fail with the file and line that asked.
+bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error);
+void Deactivate();
+
+bool IsActive(std::wstring_view name);
+
+// Advice after a successful parse: a declared plugin that no statement, shape,
+// track or curve ever touched is dead weight in the manifest, and the chart
+// author is the only one who can say whether it was meant to be used.
+void ReportUnused(const std::vector<PluginRequirement>& needs);
+
+// Lookup among active plugins only; nullptr when the plugin is off or absent.
+const Entry* Find(Kind kind, std::wstring_view name);
+
+// True when some known plugin (active or not) provides shape.<name>. The parser
+// uses it to tell "no such shape" apart from "that shape needs a plugin".
+bool ShapeProvided(std::wstring_view name);
+
+// Names of active shape entries, for the "可以用：…" list.
+std::vector<std::wstring> ActiveShapeNames();
+
+// True when some known plugin (active or not) provides statement.<name>, and the
+// names of the active ones. A statement entry is a verb of the plugin's own: the
+// parser finds no such verb in the kernel, asks here, and replaces the statement
+// with whatever text the plugin writes back.
+bool StatementProvided(std::wstring_view name);
+std::vector<std::wstring> ActiveStatementNames();
+
+// Expands statement.<name>(params) into chart text. Fails with `why` when the
+// plugin is off, does not provide it, or reports a failure of its own.
+bool ExpandStatement(std::wstring_view name,
+                     const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                     std::wstring& text, std::wstring& why);
+
+// Bakes shape.<name> through the active plugin. Returns false with `why` when
+// the plugin is off, missing, or reports a failure.
+bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstring,
+                std::wstring>>& params, std::vector<platform::PathOp>& out,
+                std::wstring& why);
+
+// True when some known plugin (active or not) provides track.<name>, and the
+// names of the active ones. A track entry is a verb of the plugin's own that
+// writes motion instead of text: the dispatcher, which is the only place the
+// statement's clock, windows, group, reference and transform are known, asks
+// here before reporting an unknown verb.
+bool TrackProvided(std::wstring_view name);
+std::vector<std::wstring> ActiveTrackNames();
+
+// Runs track.<name>(params) and collects the trajectories it emits. Each one is
+// the same list of numbers `movePosition` takes -- t1, t2, x0, y0, ... in the
+// chart's units -- so the caller resolves units, reference and transform exactly
+// as for a hand-written move. `stepMs` is the kernel's table resolution, handed
+// to the plugin because it belongs to the kernel and a plugin must ask.
+bool ExpandTrack(std::wstring_view name,
+                 const std::vector<std::pair<std::wstring, std::wstring>>& params,
+                 double stepMs, std::vector<std::vector<double>>& moves,
+                 std::wstring& why);
+
+// True when some known plugin (active or not) provides function.<name>. The
+// kernel has one curve of its own (linear); everything else in `tangent(mod: …)`
+// has to come from a plugin, so the parser asks which of the two it is looking
+// at before it decides what the error message should say.
+bool CurveProvided(std::wstring_view name);
+std::vector<std::wstring> ActiveCurveNames();
+
+// How a curve name is compared: lowercase, every character that is not a letter
+// or a digit dropped. The kernel uses this to recognise its own `linear`, and
+// both sides of a plugin lookup go through it, so a plugin may register the name
+// spelled for humans -- "cubic-out" -- and a chart may write "Cubic Out".
+std::wstring CurveKey(std::wstring_view text);
+
+// Binds function.<name> for the compiler: the curve's function and the `user`
+// pointer to hand it. On failure `why` explains, in the chart's words, whether
+// the name is unknown or merely needs a `#plugin` line. A curve is sampled
+// during compilation and never stored, so nothing here reaches the .wmb.
+bool BindCurve(std::wstring_view name, WmCurveFn* curve, void** user, std::wstring& why);
+
+// The chunks plugins emitted while the chart was being baked. Opaque bytes the
+// kernel only files under the owning plugin.
+const std::vector<PluginChunk>& Chunks();
+void ClearChunks();
+
+// Playback side: loads the manifest of a compiled file and hands every chunk to
+// the plugin that wrote it. A missing plugin, a version that no longer matches,
+// or a plugin that refuses its own bytes is an error -- the file is not played
+// with a plugin's part silently missing.
+bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error);
+
+// Converts a plugin's C sink output into the kernel's path commands. Exposed for
+// tests; plugins never see this type.
+struct PathSink {
+    std::vector<platform::PathOp> ops;
+};
+
+} // namespace wmove::plugins
