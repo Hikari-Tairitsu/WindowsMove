@@ -46,6 +46,7 @@ constexpr int kIdSpeedEdit = 2012;   // typed speed, 0.25x .. 4.00x
 constexpr int kIdProgEdit  = 2013;   // typed playhead, in seconds
 constexpr int kIdSpeed  = 2010;
 constexpr int kIdProgress = 2011;
+constexpr int kIdStatus = 2014;      // the message box, read-only multiline edit
 
 HWND g_hwnd      = nullptr;
 HWND g_btnLoad   = nullptr;
@@ -70,6 +71,7 @@ bool g_progTyping  = false;   // same for the progress box
 HWND g_info      = nullptr;
 HWND g_status    = nullptr;
 HFONT g_font     = nullptr;
+HFONT g_fontBig  = nullptr;   // windows list and the message box: readable at a glance
 
 wmove::Chart        g_chart;
 wmove::WindowPlayer g_player;
@@ -248,11 +250,11 @@ int SelectedBindIndex() {
     if (!g_list) {
         return -1;
     }
-    const int sel = static_cast<int>(SendMessageW(g_list, CB_GETCURSEL, 0, 0));
+    const int sel = static_cast<int>(SendMessageW(g_list, LB_GETCURSEL, 0, 0));
     if (sel < 0) {
         return -1;
     }
-    return static_cast<int>(SendMessageW(g_list, CB_GETITEMDATA, sel, 0));
+    return static_cast<int>(SendMessageW(g_list, LB_GETITEMDATA, sel, 0));
 }
 
 // Rebuilds the "which index is bound to what" list after a load or a bind.
@@ -281,7 +283,7 @@ void RefreshBindingList() {
         return;
     }
     const int keep = SelectedBindIndex();
-    SendMessageW(g_list, CB_RESETCONTENT, 0, 0);
+    SendMessageW(g_list, LB_RESETCONTENT, 0, 0);
 
     const std::vector<wmove::WindowTarget> targets = CollectTargets();
     for (const wmove::WindowTarget& t : targets) {
@@ -292,16 +294,16 @@ void RefreshBindingList() {
             text += t.selfHosted ? L"(自行生成)" : L"(空)";
         }
         const int pos = static_cast<int>(
-            SendMessageW(g_list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str())));
+            SendMessageW(g_list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str())));
         if (pos >= 0) {
-            SendMessageW(g_list, CB_SETITEMDATA, pos, static_cast<LPARAM>(t.index));
+            SendMessageW(g_list, LB_SETITEMDATA, pos, static_cast<LPARAM>(t.index));
             if (t.index == keep) {
-                SendMessageW(g_list, CB_SETCURSEL, pos, 0);
+                SendMessageW(g_list, LB_SETCURSEL, pos, 0);
             }
         }
     }
-    if (SendMessageW(g_list, CB_GETCURSEL, 0, 0) < 0 && !targets.empty()) {
-        SendMessageW(g_list, CB_SETCURSEL, 0, 0);
+    if (SendMessageW(g_list, LB_GETCURSEL, 0, 0) < 0 && !targets.empty()) {
+        SendMessageW(g_list, LB_SETCURSEL, 0, 0);
     }
 }
 
@@ -979,15 +981,18 @@ void CreateControls(HWND parent) {
         return c;
     };
 
+    // The panel is 720 wide now: the left column keeps the buttons, everything
+    // below them gets the full width, because that is where the two things worth
+    // reading live -- the window list and the message box.
     g_btnLoad   = make(L"BUTTON", L"载入谱面…", BS_PUSHBUTTON, 16, 14, 200, 30, kIdLoad);
     g_btnReload = make(L"BUTTON", L"重新载入并播放", BS_PUSHBUTTON, 16, 48, 200, 30, kIdReload);
     g_btnPlay   = make(L"BUTTON", L"播放", BS_PUSHBUTTON, 16, 96, 200, 30, kIdPlay);
     g_btnCompile = make(L"BUTTON", L"编译为 .wmb", BS_PUSHBUTTON, 16, 130, 200, 30,
                         kIdCompile);
-    g_lblProgress = make(L"STATIC", L"进度：-- / --", SS_LEFT, 16, 164, 200, 18, 0);
+    g_lblProgress = make(L"STATIC", L"进度：-- / --", SS_LEFT, 16, 168, 200, 18, 0);
     g_progBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
                                 WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
-                                16, 184, 200, 26, parent,
+                                16, 188, 200, 26, parent,
                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdProgress)),
                                 inst, nullptr);
     SendMessageW(g_progBar, TBM_SETRANGE, TRUE, MAKELPARAM(0, 1000));
@@ -995,41 +1000,56 @@ void CreateControls(HWND parent) {
     SendMessageW(g_progBar, TBM_SETPOS, TRUE, 0);
 
     g_progEdit = make(L"EDIT", L"0.00", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
-                      232, 186, 120, 24, kIdProgEdit);
+                      232, 190, 120, 24, kIdProgEdit);
     g_progOldProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(g_progEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
-    g_lblProgUnit = make(L"STATIC", L"秒", SS_LEFT, 358, 192, 24, 18, 0);
+    g_lblProgUnit = make(L"STATIC", L"秒", SS_LEFT, 358, 196, 24, 18, 0);
 
-    g_list      = CreateWindowExW(0, L"COMBOBOX", L"",
-                                  WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                  16, 220, 488, 200, parent,
-                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)),
-                                  inst, nullptr);
-    SendMessageW(g_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
-    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 254, 150, 30, kIdBind);
-    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 174, 254, 150, 30, kIdUnbind);
-    g_btnSpawn  = make(L"BUTTON", L"自行生成", BS_PUSHBUTTON, 332, 254, 172, 30, kIdSpawn);
-
-    g_info = make(L"STATIC", L"", SS_LEFT, 232, 12, 272, 150, 0);
-
-    g_lblSpeed = make(L"STATIC", L"倍速", SS_LEFT, 16, 292, 40, 20, 0);
+    g_lblSpeed = make(L"STATIC", L"倍速", SS_LEFT, 16, 230, 40, 20, 0);
     g_speedEdit = make(L"EDIT", L"1.00", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP,
-                       58, 289, 64, 24, kIdSpeedEdit);
+                       58, 227, 64, 24, kIdSpeedEdit);
     g_speedOldProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(g_speedEdit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
-    make(L"STATIC", L"x　0.25 ~ 4.00", SS_LEFT, 128, 292, 150, 18, 0);
+    make(L"STATIC", L"x　0.25 ~ 4.00", SS_LEFT, 128, 230, 150, 18, 0);
     g_speedBar = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
                                  WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS | TBS_HORZ,
-                                 16, 314, 488, 30, parent,
+                                 16, 254, 688, 30, parent,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSpeed)),
                                  inst, nullptr);
     SendMessageW(g_speedBar, TBM_SETRANGE, TRUE, MAKELPARAM(25, 400));
     SendMessageW(g_speedBar, TBM_SETPOS, TRUE, 100);
     SendMessageW(g_speedBar, TBM_SETTICFREQ, 25, 0);
 
-    g_status = make(L"STATIC",
-                    L"把 .wmc 谱面拖进这个窗口，或点「载入谱面…」。",
-                    SS_LEFT, 16, 354, 488, 64, 0);
+    // Windows list: a list box, not a combo box. A combo box shows one row and
+    // hides the rest behind a click; when eight windows are bound, seeing all of
+    // them at once is the whole point.
+    make(L"STATIC", L"窗口列表（1→ 表示谱面里的编号）", SS_LEFT, 16, 292, 400, 18, 0);
+    g_list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+                             WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY |
+                                 LBS_NOINTEGRALHEIGHT,
+                             16, 312, 688, 168, parent,
+                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)),
+                             inst, nullptr);
+    SendMessageW(g_list, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontBig), TRUE);
+
+    g_btnBind   = make(L"BUTTON", L"绑定选中…", BS_PUSHBUTTON, 16, 490, 150, 30, kIdBind);
+    g_btnUnbind = make(L"BUTTON", L"解绑选中", BS_PUSHBUTTON, 174, 490, 150, 30, kIdUnbind);
+    g_btnSpawn  = make(L"BUTTON", L"自行生成", BS_PUSHBUTTON, 332, 490, 172, 30, kIdSpawn);
+
+    g_info = make(L"STATIC", L"", SS_LEFT, 232, 12, 472, 160, 0);
+
+    // Message box: an edit control, so a rendered diagnostic keeps its line
+    // breaks, can be selected and copied, and scrolls when it is longer than the
+    // box. A static control could only clip.
+    make(L"STATIC", L"信息 / 报错", SS_LEFT, 16, 530, 200, 18, 0);
+    g_status = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT",
+                               L"把 .wmc 谱面拖进这个窗口，或点「载入谱面…」。",
+                               WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY |
+                                   ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
+                               16, 550, 688, 124, parent,
+                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdStatus)),
+                               inst, nullptr);
+    SendMessageW(g_status, WM_SETFONT, reinterpret_cast<WPARAM>(g_fontBig), TRUE);
 }
 
 LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1122,6 +1142,16 @@ bool Init(HINSTANCE instance) {
 
     g_font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 
+    // One size up for the two things people actually read: the windows list and
+    // the message box. Falls back to the stock font when the face is missing.
+    g_fontBig = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                            L"Microsoft YaHei UI");
+    if (g_fontBig == nullptr) {
+        g_fontBig = g_font;
+    }
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = MainProc;
@@ -1131,14 +1161,28 @@ bool Init(HINSTANCE instance) {
     wc.lpszClassName = kPanelClass;
     RegisterClassExW(&wc);
 
-    RECT want{ 0, 0, 520, 424 };
+    RECT want{ 0, 0, 720, 690 };
     AdjustWindowRectEx(&want, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                        FALSE, 0);
 
+    // Centred in the work area instead of CW_USEDEFAULT: the panel is 690 tall now,
+    // and a cascaded window would hang off the bottom of a 1080p screen.
+    RECT work{ 0, 0, 1280, 800 };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int winW = want.right - want.left;
+    const int winH = want.bottom - want.top;
+    int winX = work.left + (work.right - work.left - winW) / 2;
+    int winY = work.top + (work.bottom - work.top - winH) / 2;
+    if (winX < work.left) {
+        winX = work.left;
+    }
+    if (winY < work.top) {
+        winY = work.top;
+    }
+
     g_hwnd = CreateWindowExW(0, kPanelClass, L"WindowsMove",
                              WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                             CW_USEDEFAULT, CW_USEDEFAULT,
-                             want.right - want.left, want.bottom - want.top,
+                             winX, winY, winW, winH,
                              nullptr, nullptr, instance, nullptr);
     if (!g_hwnd) {
         return false;
@@ -1160,6 +1204,10 @@ void Shutdown() {
         DestroyWindow(g_hwnd);
         g_hwnd = nullptr;
     }
+    if (g_fontBig != nullptr && g_fontBig != g_font) {
+        DeleteObject(g_fontBig);
+    }
+    g_fontBig = nullptr;
 }
 
 HWND Window() { return g_hwnd; }

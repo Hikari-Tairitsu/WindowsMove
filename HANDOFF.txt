@@ -4055,3 +4055,43 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
 - 带文件名的报错：diag::Raise(code, 0, 0, {}, msg, hint, 文件名) 就是那一行的样子。
 - 状态栏文案：RunCode(L"RUNxxxx", 文案)。
 - 施号脚本仍在 E:\DoubaoScratch\tmp\；盘满时用 build-e.bat。
+
+================================================================================
+2026-12-12  面板放大（窗口列表 / 报错区）
+================================================================================
+
+【一、做了什么】
+- 面板 520×424 → 720×690，启动时按 SPI_GETWORKAREA 居中再 clamp。原来用
+  CW_USEDEFAULT，690 高的窗口在 1080p 上会垂到屏幕外。
+- 窗口列表：COMBOBOX(CBS_DROPDOWNLIST) → LISTBOX（WS_EX_CLIENTEDGE、
+  LBS_NOTIFY | LBS_NOINTEGRALHEIGHT，688×168 ≈ 8 行，带垂直滚动）。
+  SelectedBindIndex / RefreshBindingList 里的 CB_* 全部换 LB_*。
+- 报错区：单行 STATIC → 只读多行 EDIT（ES_MULTILINE | ES_READONLY |
+  ES_AUTOVSCROLL | WS_VSCROLL，688×124）。渲染后的诊断保留换行、可选中复制、
+  超长可滚动。控件 id kIdStatus = 2014。
+- 新增 g_fontBig（-16px "Microsoft YaHei UI"，取不到时回落 DEFAULT_GUI_FONT），
+  只给列表和报错区用；Shutdown 里 DeleteObject。
+- 倍速滑杆 488 → 688 宽，标签与进度条位置跟着微调；右侧信息区 272 → 472 宽。
+
+【二、踩的坑】
+- 「窗口被裁」是假象：这台测试机 1920×1080 / 150% 缩放，不声明 DPI 感知的
+  PowerShell 截图会被虚拟化成 1280×720，736×726 的窗口在截图里只剩 495×497，
+  看着像贴边裁掉。先 SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)
+  再截 1920×1080，才看到真实版式——四边都在屏内。
+- 单实例互斥：旧进程没关时 Start-Process 起的新进程会立刻退出，截到的是旧窗口，
+  表现为「--play 传了文件却仍显示谱面：未载入」。截图前先
+  Get-Process WindowsMove | Stop-Process -Force。
+
+【三、验证】
+- build.bat [OK] built，无 warning（/W4 /WX）。
+- 空状态：窗口 720 宽，列表 8 行、报错框 5 行带滚动条，四边无裁切。
+- 带错误：--play=paneltest\bad.wmc 后报错区显示
+    bad.wmc(1): 错误 WM1010: 语句后面多了“{”；尖括号标记要写在行首
+  编号在、换行在、可选中、可滚动。
+- BIN / RUN 的界面文案仍未人工点过（沿用上一轮的验证缺口）。
+
+【四、下一步】
+1. BIN / RUN 面板实测（坏 .wmb、关掉目标窗口再点播放）。
+2. 列号：语句级列号仍未做，AtCode 只传行号。
+3. 一次列全部诊断：需要解析器错误恢复。
+4. PLG4xxx：给插件 expand / render 的失败单独开报告路径。
