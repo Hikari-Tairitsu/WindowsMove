@@ -25,6 +25,25 @@ std::wstring BinFail(const wchar_t* code, const std::wstring& path, std::wstring
                        BaseName(path));
 }
 
+// An event that names a table row that is not there would be discovered only when
+// playback reached it, which is the worst possible moment. The two kinds that
+// point into tables the file carries are checked at load; the rest (stage, clock)
+// belong to the player, not the file.
+bool TargetInTable(const CompiledChart& c, const CompiledEvent& ev) {
+    if (ev.targetKind == kTargetWindow) {
+        return c.SlotOf(static_cast<int>(ev.targetIndex)) >= 0;
+    }
+    if (ev.targetKind == kTargetObject) {
+        for (const CompiledObject& o : c.objectTable) {
+            if (static_cast<uint32_t>(o.index) == ev.targetIndex) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
 // A plugin opcode the file uses has to have an entry in its own handler table;
 // the table is what turns the number into a callable at load time. A number with
 // no entry is a file fault, not a plugin fault -- the file is what failed to
@@ -500,6 +519,137 @@ const CompiledShape* CompiledChart::FindShape(int index) const {
     return nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// v15: the event table the compiler can honestly fill today
+//
+// A baked file describes every frame twice over if it writes a tween event next
+// to the rows that tween produced: same numbers, second copy -- and an event that
+// merely restates the table is exactly what the event table is not for. So the
+// compiler writes the one thing the sample table cannot say: where a track
+// *begins and ends*. Each animated span becomes one `sample` event per window it
+// drives, carrying the row range to read. The player does not need it yet (it
+// still samples by time), but the skeleton is what a dispatcher later walks, and
+// it is real information: the rows alone do not tell you which of them belong to
+// which stroke of the chart.
+//
+// Tween events wait for live mode. There, the rows may be absent and the numbers
+// in the event are the only copy -- which is the point at which they stop being
+// redundant.
+// ---------------------------------------------------------------------------
+
+// Payload encoding (see docs/WMB-EVENTS.md section 7): a run of TLV records.
+// Three i32s is what a `sample` event needs: which property, first row, last row.
+void PushI32(std::vector<uint8_t>& args, int32_t v) {
+    args.push_back(2);   // tag: i32
+    args.push_back(0);
+    args.push_back(4);
+    args.push_back(0);
+    const uint32_t raw = static_cast<uint32_t>(v);
+    for (int i = 0; i < 4; ++i) {
+        args.push_back(static_cast<uint8_t>((raw >> (i * 8)) & 0xFF));
+    }
+}
+
+// Which part of a window's sample row an event drives. Position and size are
+// separate spans in the score and separate flags in a row, so they stay separate
+// here too.
+enum SampleProperty : int32_t {
+    kSamplePropPosition = 1,
+    kSamplePropSize = 2,
+};
+
+uint32_t RowOf(double ms, double step, uint32_t lastRow) {
+    double index = (ms < 0.0 ? 0.0 : ms) / step;
+    index = std::floor(index + 0.5);
+    if (index < 0.0) {
+        index = 0.0;
+    }
+    if (index > static_cast<double>(lastRow)) {
+        index = static_cast<double>(lastRow);
+    }
+    return static_cast<uint32_t>(index);
+}
+
+void BuildEventTable(const Chart& chart, CompiledChart& out) {
+    struct Draft {
+        double   timeMs = 0.0;
+        size_t   order = 0;          // source order, the tie-break
+        uint16_t opcode = 0;
+        uint8_t  flags = 0;
+        uint8_t  targetKind = 0;
+        uint32_t targetIndex = 0;
+        std::vector<uint8_t> args;
+    };
+
+    const double step = out.stepMs > 0.05 ? out.stepMs : 4.0;
+    const size_t fullRows = static_cast<size_t>(std::floor(out.durationMs / step)) + 1;
+    const uint32_t lastRow = static_cast<uint32_t>(fullRows);   // the exact end row
+
+    std::vector<Draft> drafts;
+    const auto addSpan = [&](double begin, double end, int window, SampleProperty prop) {
+        // A window that the file does not carry cannot be driven by a row range
+        // of it; the span was compiled for a chart that has no such window.
+        if (out.SlotOf(window) < 0 || end <= begin) {
+            return;
+        }
+        Draft d;
+        d.timeMs = begin;
+        d.order = drafts.size();
+        d.opcode = static_cast<uint16_t>(kOpSample);
+        d.flags = static_cast<uint8_t>(kEventPure);
+        d.targetKind = static_cast<uint8_t>(kTargetWindow);
+        d.targetIndex = static_cast<uint32_t>(window);
+        PushI32(d.args, prop);
+        PushI32(d.args, static_cast<int32_t>(RowOf(begin, step, lastRow)));
+        PushI32(d.args, static_cast<int32_t>(RowOf(end, step, lastRow)));
+        drafts.push_back(std::move(d));
+    };
+
+    for (const Clock& c : chart.clocks) {
+        for (const MoveSegment& m : c.moves) {
+            if (m.windows.empty()) {
+                addSpan(m.masterStartMs, m.masterEndMs, 0, kSamplePropPosition);
+            } else {
+                for (int w : m.windows) {
+                    addSpan(m.masterStartMs, m.masterEndMs, w, kSamplePropPosition);
+                }
+            }
+        }
+        for (const SizeSegment& s : c.sizes) {
+            if (s.windows.empty()) {
+                addSpan(s.masterStartMs, s.masterEndMs, 0, kSamplePropSize);
+            } else {
+                for (int w : s.windows) {
+                    addSpan(s.masterStartMs, s.masterEndMs, w, kSamplePropSize);
+                }
+            }
+        }
+    }
+
+    // Same moment, source order: the one rule the player is allowed to rely on.
+    std::stable_sort(drafts.begin(), drafts.end(), [](const Draft& a, const Draft& b) {
+        if (a.timeMs != b.timeMs) {
+            return a.timeMs < b.timeMs;
+        }
+        return a.order < b.order;
+    });
+
+    uint32_t nextId = 1;
+    for (const Draft& d : drafts) {
+        CompiledEvent ev;
+        ev.id = nextId++;
+        ev.opcode = d.opcode;
+        ev.flags = d.flags;
+        ev.targetKind = d.targetKind;
+        ev.timeMs = d.timeMs;
+        ev.targetIndex = d.targetIndex;
+        ev.payload = static_cast<uint32_t>(out.payloadPool.size());
+        ev.payloadLen = static_cast<uint32_t>(d.args.size());
+        out.payloadPool.insert(out.payloadPool.end(), d.args.begin(), d.args.end());
+        out.events.push_back(ev);
+    }
+}
+
 CompiledChart CompileChart(const Chart& chart, double stepMs) {
     CompiledChart out;
     out.durationMs = chart.durationMs;
@@ -836,6 +986,9 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         }
         out.objectTable.push_back(std::move(co));
     }
+    // Last, because it needs the tables above: a `sample` event names a row range
+    // of the very track this compile just baked.
+    BuildEventTable(chart, out);
     return out;
 }
 
@@ -1722,6 +1875,13 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             if (ev.opcode >= kOpPluginBase && !Bound(c.handlers, ev.opcode)) {
                 error = BinFail(L"BIN2010", path, L"事件用了没登记的插件码 " +
                                     std::to_wstring(ev.opcode),
+                                L"文件被改坏了，重新 --compile");
+                return false;
+            }
+            if (!TargetInTable(c, ev)) {
+                error = BinFail(L"BIN2010", path, L"事件 " + std::to_wstring(ev.id) +
+                                    L" 指向的窗口或对象不在表里（下标 " +
+                                    std::to_wstring(ev.targetIndex) + L"）",
                                 L"文件被改坏了，重新 --compile");
                 return false;
             }

@@ -185,6 +185,10 @@ int RunCompile(const std::wstring& file, const std::wstring& outPath) {
            compiled.windows.size(), rows, step, compiled.windows.size() + rows);
     printf("duration: %.2f s   loop: %s\n", compiled.durationMs / 1000.0,
            compiled.loop ? "on" : "off");
+    if (!compiled.events.empty()) {
+        printf("events  : %zu in the instruction table, %zu B of arguments\n",
+               compiled.events.size(), compiled.payloadPool.size());
+    }
     const double textKb = fileSize(file);
     const double wmbKb = fileSize(out);
     printf("file    : %.1f KB compiled from %.1f KB of text (%zu rows x %.0f ms)\n", wmbKb,
@@ -228,6 +232,10 @@ int RunCheckCompiled(const std::wstring& file) {
            "colors %zu   shapes %zu\n",
            c.moves, c.sizes, c.clocks, c.params, c.objects, c.shows, c.colors.size(),
            c.shapes.size());
+    if (!c.events.empty()) {
+        printf("events  : %zu, first at %.0f ms, last at %.0f ms\n", c.events.size(),
+               c.events.front().timeMs, c.events.back().timeMs);
+    }
     if (!c.plugins.empty()) {
         printf("plugins : %zu declared", c.plugins.size());
         for (const wmove::CompiledPlugin& p : c.plugins) {

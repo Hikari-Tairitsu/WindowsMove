@@ -4364,3 +4364,27 @@ HANDOFF 已经 3.7k 行，同时在扮演三个角色：变更日志、设计笔
 下一步（文档第 15 节 2–6）：chart.cpp 产出 sample/tween 事件与 after 拓扑排序 → 播放器游标与分派 →
 ABI 6（WmEntry 加 handler/verbs）与 handler 表装订 → --diff 扩成「走事件 vs 直读」对拍 →
 PLUGINS.md/SYNTAX.md 补事件与 after:。
+## 2026-12-12 v15 第二步：编译期开始发事件
+
+- src/compiled.cpp：新增 BuildEventTable（在 CompileChart 末尾调用，放这里是因为它要读刚烘好的采样行数）。
+  对每个 clock 的每个 MoveSegment / SizeSegment，按段的目标窗口各发一条 sample 事件：
+  flags=pure、targetKind=window、payload 三个 i32（属性 1=位置 2=尺寸、起始行、结束行），
+  行号 = round(ms/step) 夹到 [0, 最后一行]（最后一行 = floor(duration/step)+1）。
+  目标窗口在表里不存在就跳过（不产生指向空表的事件）。收集完按 (timeMs, 源顺序) stable_sort，再按序分配 id 1..N。
+- 故意没发 tween：bake 文件里它是同一组数字的第二份拷贝，等 live 模式才发。理由写进了 WMB-EVENTS.md 第 15 节。
+- 装载侧加 TargetInTable 校验（窗口 SlotOf≥0、对象在 objectTable 里），不通过报 BIN2010。
+  这条校验一加，之前手造事件用例里 targetObject 指向空对象表的那两条立刻被拒——已改成指向窗口。
+- src/cli.cpp：--compile 打「events : N in the instruction table, M B of arguments」；--check 打「events : N, first at … last at …」。
+- src/selftest.cpp：新用例「one per span, rows 0..125 carried, time order kept」——
+  2000 ms 谱面两段 movePosition + 一段 controlSize，要求 3 条事件、时刻 0/500/1500、id 1/2/3、
+  第一条 payload 解出 (属性 1, 行 0, 行 125)、参数池 72 字节，并且存盘读回来仍在。
+
+验证：
+- build.bat → [OK] built；--selftest → [PASS] 0 failure(s)（含新增两条事件用例）。
+- charts 下 12 个谱面 --check 全过；12 个全部 --compile → --check 回读也全过。
+- 事件条数抽查：hello.wmc 2 条（一段位移 + 一段尺寸）、plugin-path.wmc 3 条、easing-curves.wmc 7 条、
+  object-grouped.wmc 0 条（只有对象动画，没有窗口段）。
+- --diff charts\demo\easing-curves.wmc → 位置/尺寸偏差 0.00。
+
+待定：after 的引用物。文件里 id 是编译期分配的，谱面作者写不出来，所以 `after: [事件 id]` 实际用不了；
+下一轮要先和用户定语法（标签 `tag: name` + `after: name`？还是别的），再动 chart.cpp 的解析。

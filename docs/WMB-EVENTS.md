@@ -14,9 +14,9 @@
 
 这份文档只定格式与语义，不含实现。文中标「拟」的编号都还没进 `kCodes`。
 
-**状态（2026-12-12）**：格式与读写已落地——`SaveCompiled` / `LoadCompiled` 写读四段新数据，
-装载校验与 `BIN2010`/`BIN2012`/`BIN2013` 已生效，`--selftest` 有一条 round-trip。
-编译期还不出事件，播放器还没有游标；`BIN2011` 与 `RUN3xxx` 仍只是拟号。
+**状态（2026-12-12）**：格式、读写、编译期产出三件都已落地——`SaveCompiled` / `LoadCompiled` 写读四段新数据，
+装载校验与 `BIN2010`/`BIN2012`/`BIN2013` 已生效；`CompileChart` 会为每个动画段按窗口发一条 `sample` 事件
+（payload 三个 `i32`：属性、起始行、结束行）。播放器还没有游标，`tween` 事件与 `BIN2011`、`RUN3xxx` 仍只是纸面。
 
 ## 1. 版本与兼容
 
@@ -316,8 +316,11 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
 
 ## 15. 落地顺序
 
-1. `compiled.h` 加 `CompiledEvent` / `kEventFlags` / `Opcode` 枚举，`SaveCompiled` / `LoadCompiled` 写读三段新数据。
-2. `chart.cpp` 在编译期产出事件（先只发 `sample` 与 `tween` 两种），`after` 解析与拓扑排序。
+1. `compiled.h` 加 `CompiledEvent` / `kEventFlags` / `Opcode` 枚举，`SaveCompiled` / `LoadCompiled` 写读三段新数据。（已做）
+2. `chart.cpp` / `CompileChart` 在编译期产出事件、按 `(时刻, 原始顺序)` 稳定排序后分配 id。（已做：只发 `sample` 段事件）
+   - **`tween` 暂时不发**。bake 的文件里，一条 `tween` 与它烘出来的那些行是同一组数字的第二份拷贝，
+     而事件表不是采样的影子；它的价值在 live 模式（行可以缺失，事件里的数就是唯一一份）。
+     等求值器上线再发，而不是现在先写一份用不上的。
 3. 播放器加游标与分派，`sample` 事件走现有 `SampleCompiled`，行为与 v14 对拍。
 4. ABI 6：`WmEntry` 加 `handler` / `verbs`，`plugins.cpp` 装订 handler 表。
 5. `--diff` 扩成「同谱 bake 两次、一次走事件一次走直读」的对拍。

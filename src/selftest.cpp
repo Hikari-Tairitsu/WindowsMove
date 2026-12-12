@@ -3781,7 +3781,7 @@ int RunSelfTest() {
         e2.id = 2;
         e2.opcode = wmove::kOpTween;
         e2.flags = static_cast<std::uint8_t>(wmove::kEventStateful | wmove::kEventExternal);
-        e2.targetKind = wmove::kTargetObject;
+        e2.targetKind = wmove::kTargetWindow;
         e2.timeMs = 250.0;
         e2.payload = 12;
         e2.payloadLen = 8;
@@ -3789,7 +3789,7 @@ int RunSelfTest() {
         e3.id = 3;
         e3.opcode = 0x0100;
         e3.flags = wmove::kEventPure;
-        e3.targetKind = wmove::kTargetObject;
+        e3.targetKind = wmove::kTargetWindow;
         e3.timeMs = 900.0;
         c.events = { e1, e2, e3 };
         c.stringPool.push_back(L"x*2");
@@ -3857,6 +3857,76 @@ int RunSelfTest() {
             ++failures;
         } else {
             printf("[OK] events: v15 carries ids, flags, pools and bindings; a cut table is BIN2010\n");
+        }
+    }
+
+    // v15: what the compiler can honestly put in the event table today is where
+    // each animated span begins and which rows it owns -- not a second copy of
+    // the rows themselves. Three spans, three events, in time order, each naming
+    // its property and its row range.
+    {
+        const wchar_t* body = L"Units:ms\nDuration:2000\nCoordUnits:px\n"
+                              L"createWindow(index: 0, x: 0, y: 0, width: 400, height: 300, layer: 0)\n"
+                              L"movePosition(0, 500, 0, 0, 100, 100)\n"
+                              L"movePosition(500, 1500, 100, 100, 300, 200)\n"
+                              L"controlSize(1500, 2000, 300, 200, 100, 100)\n";
+        wmove::Chart chart;
+        std::wstring err;
+        if (!ParseCase(body, chart, err)) {
+            printf("[FAIL] events: could not build the sample-event chart (%ls)\n", err.c_str());
+            ++failures;
+        } else {
+            const wmove::CompiledChart c = wmove::CompileChart(chart);
+            const bool shape = c.events.size() == 3 &&
+                               c.events[0].timeMs == 0.0 &&
+                               std::fabs(c.events[1].timeMs - 500.0) < 0.001 &&
+                               std::fabs(c.events[2].timeMs - 1500.0) < 0.001 &&
+                               c.events[0].id == 1 && c.events[1].id == 2 && c.events[2].id == 3 &&
+                               c.events[0].opcode == wmove::kOpSample &&
+                               c.events[0].flags == wmove::kEventPure &&
+                               c.events[0].targetKind == wmove::kTargetWindow &&
+                               c.events[0].payloadLen == 24 && c.payloadPool.size() == 72;
+            bool decoded = false;
+            if (shape) {
+                const std::uint8_t* p = c.payloadPool.data() + c.events[0].payload;
+                const auto valueAt = [&](size_t at) {
+                    std::uint32_t raw = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        raw |= static_cast<std::uint32_t>(p[at + 4 + static_cast<size_t>(i)])
+                               << (i * 8);
+                    }
+                    return static_cast<std::int32_t>(raw);
+                };
+                // position, row 0, row 125 -- 500 ms at the 4 ms step.
+                decoded = p[0] == 2 && p[2] == 4 && valueAt(0) == 1 && valueAt(8) == 0 &&
+                          valueAt(16) == 125;
+            }
+            bool kept = false;
+            const std::wstring dir = wmove::platform::TempDirectory();
+            if (decoded && !dir.empty()) {
+                const std::wstring path = dir + L"wmove-events-compile-selftest.wmb";
+                std::wstring why;
+                wmove::CompiledChart back;
+                if (wmove::SaveCompiled(c, path, why) && wmove::LoadCompiled(path, back, why)) {
+                    kept = back.events.size() == 3 &&
+                           std::fabs(back.events[2].timeMs - 1500.0) < 0.001 &&
+                           back.payloadPool.size() == 72;
+                }
+                wmove::platform::RemoveFile(path);
+            }
+            if (!shape) {
+                printf("[FAIL] events: %zu sample events, expected 3 (0/500/1500 ms)\n",
+                       c.events.size());
+                ++failures;
+            } else if (!decoded) {
+                printf("[FAIL] events: the first event's arguments do not decode to rows 0..125\n");
+                ++failures;
+            } else if (!kept) {
+                printf("[FAIL] events: compiled sample events did not survive the file\n");
+                ++failures;
+            } else {
+                printf("[OK] events: one per span, rows 0..125 carried, time order kept\n");
+            }
         }
     }
 
