@@ -11,7 +11,8 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v15（事件表）；插件 ABI 7；随构建产出的插件三个（`basic-shapes` 1.1、
+当前状态：`.wmb` v15（事件表）；插件 ABI 8（handler 通道的契约与装订已落地，播放器游标与谱面语法还没做）；
+随构建产出的插件三个（`basic-shapes` 1.1、
 `path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1；
 `--selftest` 全绿。git 远端 `origin` = github.com/Hikari-Tairitsu/WindowsMove，
 只推 `main`（Codeberg 仓已删）；镜像检出在
@@ -4732,4 +4733,64 @@ movePosition 已在 ABI 6 那轮搬完，本轮搬剩下两个，顺手把"一�
   docs/WMB-EVENTS.md 第 9 节与第 10 节的清单已经改成 8。
 - controlState 拆成两条 call 之后，组内成员数从 2 变成 2（未变），但 operation 的
   排序里它们各自成条；这是对的（同一 rank、同一行号、按书写顺序），没有额外处理。
+- 错误模拟（故障注入类自测）仍按用户的意思搁置。
+========================================================
+2026-12-12  handler 通道：ABI 8 的契约与装订（播放器还没接）
+========================================================
+
+一、这一轮做了什么（用户口径：「把约定完成了」）
+- 用户上一轮说"音频之类的先考虑插件，不过先把缺的补上"，随后自己更正"不是不上，是补上"。
+  所以这一轮的目标是把 docs/WMB-EVENTS.md 里写了、代码还没有的插件侧契约做成实物。
+- 只做了契约层与装载层，没有碰播放器，也没有造谱面语法。理由：谱面里"怎么写出一条插件事件"
+  文档从来没有定义，那是要用户拍板的设计，猜错了整块编译期白写。
+
+二、ABI 8 的落地位置
+- include/wmove_plugin.h：WMOVE_PLUGIN_ABI 8；WM_ENTRY_HANDLER = 8；新增 WmEvent / WmClock /
+  WmOut / WmHandlerFn；WmEntry 末尾加 handler / verbs / verbCount（结构体从 6 个字段变 9 个）。
+- WmEvent 的字段宽度刻意跟文件里的 u16/u8/u32 对齐（opcode 是 unsigned short、flags 与
+  targetKind 是 unsigned char），payloadLen 用 unsigned int 而不是草稿里的 size_t。
+- WmOut 这一版只有 emit_number 可用；emit_chunk 字段留着但播放期给 NULL。理由：.wmb 打开后
+  只读，播放期产出的字节没有落地路径，收下再丢掉比没有更糟。这条与 WMB-EVENTS.md 草稿不同，
+  文档已同步（第 9 节）。
+- verbs 从草稿的"NULL 结尾"改成 (verbs, verbCount)：内核注册时逐项校验，免得别人忘了写结尾
+  让内核读出表外，也让"一项都没有"和"没写结尾"能分别报错。
+- src/plugins.h/.cpp：Kind::Handler；Entry 加 handler / verbs；AddPlugin 里 handler 分支；
+  HandlerBinding + BindHandlers / HandlerAt / ClearHandlers。
+- 注册期六条：PLG3008 缺回调、PLG3009 多给 expand、PLG3010 没声明 verbs、PLG3011 有空的动词、
+  PLG3012 非 handler 给了 handler/verbs（function 分支也查了，避免字段被静默忽略）、
+  PLG3013 同插件内两个 handler 抢一个动词。
+- 装载期：BindHandlers 逐行解析 handler 表 —— 插件没装 PLG5001 / 动词没有 PLG5006 /
+  同一 插件.动词 绑了两个码 PLG5007 / 版本低于记录 PLG5003（并顺手挡住落在内核段的 opcode，
+  报 BIN2013）。Deactivate() 里清空绑定：那些指针指向的插件表已经不存在。
+- 版本打包：CompiledHandler::version 约定成 major*100 + minor（1.2 -> 102）。补丁号不参与，
+  1.2 编的文件在 1.2.7 上照样播。
+
+三、为什么 handler 比别的扩展点要求多
+- 它是唯一留在播放期的通道。seek 到中间时播放器会把之前的事件按文件顺序再放一遍来重建状态，
+  标了 external 的会跳过落地动作。所以插件必须能忍受"被调用不止一次、顺序可能重来"。
+- 随机数必须走 clock->seed 的 splitmix64(id 盐)，不能用 rand()：后者是进程状态，seek 会让动画变样。
+- 失败报 RUN3xxx（播放层），因为同一份 .wmb 在别人机器上照样编得出来。
+
+四、验证
+- build [OK]（E:\DoubaoScratch\tmp\build45.out）；--selftest 0 failure。
+- 新用例 "handler channel"：0x0100/0x0101 绑到 ping/BLINK（大小写不敏感），HandlerAt 取回来的
+  函数指针真的能调到插件（返回值、ev->id、clock->nowMs、emit_number 写的数都核了）；
+  缺动词 PLG5006、双绑 PLG5007、版本低 PLG5003、没装 PLG5001 四条各断一次；
+  PLG3008/3009/3010/3012/3013 五条注册检查各一条（PLG3011 由 3010 那条路径先命中，
+  没单独造：空串与"没给表"走同一处循环，断言留给将来）。
+- 14 个谱面 --check 全过；--diff 与上一版逐项一致（shape-blend 0.0006 / shape-morph 0.0002
+  是既有的轮廓舍入）。
+- 踩坑：selftest 里变量叫 probe 撞了外层同名局部（C4456，/WX 直接当错误）。改名 probeValue。
+
+五、下一轮（按依赖顺序）
+1. 谱面语法：用户要拍板"怎么写出一条插件事件"。现成最省事的提案是"动词即事件"——
+   插件的 verbs 里写 ping，谱面写 ping(0, 3) 就是"在 0 ms 产生一个事件，参数 3"，
+   第一个参数当时刻，其余进 payload（f64 / i32 / 字符串 / 点）。另一条路是加内核动词
+   （emit(...)）显式点明，但那等于给内核加语法去讲插件的事，不如动词直给。
+2. 编译器产出 handler 表与插件事件：opcode 分配（0x0100 起、按首次出现顺序、写进
+   CompiledHandler 表）、payload TLV 编码、targetKind/targetIndex 取语句作用域、排序插进
+   四级键（第 8 节）。这一步做完，BindHandlers 才有真实来源。
+3. 播放器游标：第 10 节四步（推进 now -> 取 timeMs <= now -> 按 opcode 分派 -> 采样照旧），
+   加 RUN3001..3005，seek 三分支。sample 事件先走现有 SampleCompiled，保证 --diff 不变。
+4. tween 事件仍不发（等求值器）；live 模式仍只留字段。
 - 错误模拟（故障注入类自测）仍按用户的意思搁置。

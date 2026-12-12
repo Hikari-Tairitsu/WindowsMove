@@ -12,6 +12,7 @@
 // plugin on. Nothing else is loaded, nothing undeclared can be reached, and a
 // name nobody provides is an error that says where it was asked for.
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,7 +27,7 @@ namespace wmove::plugins {
 enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
                   Template = WM_ENTRY_TEMPLATE, Statement = WM_ENTRY_STATEMENT,
                   Render = WM_ENTRY_RENDER, Function = WM_ENTRY_FUNCTION,
-                  Track = WM_ENTRY_TRACK };
+                  Track = WM_ENTRY_TRACK, Handler = WM_ENTRY_HANDLER };
 
 // Prefix used when a kind is spelled in a message or a registry key.
 const wchar_t* KindName(Kind kind);
@@ -38,6 +39,11 @@ struct Entry {
     WmExpandFn   expand = nullptr;
     WmExpandFn   render = nullptr;
     WmCurveFn    curve = nullptr;   // Kind::Function only
+    // Kind::Handler only: the callback and the chart verbs it answers. A verb is
+    // the whole spelling the chart writes, compared case-insensitively like every
+    // other plugin name.
+    WmHandlerFn  handler = nullptr;
+    std::vector<std::wstring> verbs;
     // Set the moment the parser looks this entry up, which is the moment it is
     // about to use it. A plugin with no used entry was declared for nothing.
     bool         used = false;
@@ -205,6 +211,39 @@ void ClearChunks();
 // or a plugin that refuses its own bytes is an error -- the file is not played
 // with a plugin's part silently missing.
 bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error);
+
+// One row of a compiled file's handler table after it has been resolved: the
+// opcode the events carry, the function that answers it, and who that is (for
+// messages when the handler fails at playback).
+struct HandlerBinding {
+    std::uint16_t opcode = 0;
+    WmHandlerFn   fn = nullptr;
+    void*         user = nullptr;
+    std::wstring  plugin;
+    std::wstring  verb;
+};
+
+// Resolves the handler table of a compiled file against the installed plugins.
+//
+// The file only says "opcode 0x0102 is plugin.verb of plugin X at version V"; the
+// kernel is what turns that into a callable pointer, once, before playback, so a
+// frame never looks a name up. Three things can be wrong and each is fatal to the
+// load rather than to the moment the event would have fired: the plugin is not
+// installed (PLG5001), it does not offer that verb (PLG5006), or it is older than
+// the compile used (PLG5003).
+//
+// The bindings stay valid until Deactivate(), so the player holds no pointer into
+// a plugin table. A plugin that is unloaded or replaced invalidates them all:
+// call this again after every Activate().
+bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error);
+
+// The binding for one plugin opcode, or nullptr when this file bound nothing to
+// it. Playback calls this once per event row that carries a plugin opcode.
+const HandlerBinding* HandlerAt(std::uint16_t opcode);
+
+// Drops every binding. Part of Deactivate(), exposed because a self-test wants to
+// bind without an activation in between.
+void ClearHandlers();
 
 // Converts a plugin's C sink output into the kernel's path commands. Exposed for
 // tests; plugins never see this type.

@@ -31,6 +31,11 @@ const WmUnits*& UnitService() {
     return units;
 }
 
+// Declared here because Activate/Deactivate clear it long before the binding code
+// below defines it, and a stale binding after a plugin swap would be a call into
+// a table that no longer exists.
+std::vector<HandlerBinding>& HandlerList();
+
 // Plugin and entry names are matched without regard to case, the same way every
 // verb and key in a chart is. A plugin is free to spell its own name as it likes
 // (`basicRow`); the chart may write `basicrow`.
@@ -78,6 +83,7 @@ const wchar_t* KindName(Kind kind) {
         case Kind::Render:    return L"render";
         case Kind::Function:  return L"function";
         case Kind::Track:     return L"track";
+        case Kind::Handler:   return L"handler";
     }
     return L"?";
 }
@@ -173,6 +179,62 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 L"function 要填 WmEntry::curve，把进度映射成缓动值");
                 return false;
             }
+            if (raw.handler != nullptr || raw.verbs != nullptr || raw.verbCount != 0) {
+                error = Problem(L"PLG3012", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 不是 handler，却给了 handler 或 verbs",
+                                L"handler / verbs 只属于 handler 扩展点");
+                return false;
+            }
+        } else if (entry.kind == Kind::Handler) {
+            // A handler is the other kind that bakes nothing -- but for the
+            // opposite reason: what it does is decided while playing, so there is
+            // no text to write at compile time. What it must declare instead is
+            // the set of verbs the chart may write to reach it, because the
+            // compiler needs that set to turn a statement into an event row.
+            if (raw.handler == nullptr) {
+                error = Problem(L"PLG3008", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 声称是 handler，却没有给出回调",
+                                L"handler 要填 WmEntry::handler，播放时由它执行事件");
+                return false;
+            }
+            if (raw.expand != nullptr) {
+                error = Problem(L"PLG3009", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 是 handler，却还给了 expand",
+                                L"handler 不参与编译期展开，参数由编译器原样写进事件；"
+                                L"要展开就用 statement 扩展点");
+                return false;
+            }
+            if (raw.verbs == nullptr || raw.verbCount <= 0) {
+                error = Problem(L"PLG3010", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 没有声明它答哪些动词",
+                                L"填 WmEntry::verbs（动词名数组），否则谱面没法写出这个事件");
+                return false;
+            }
+            for (int v = 0; v < raw.verbCount; ++v) {
+                const wchar_t* verb = raw.verbs[v];
+                if (verb == nullptr || verb[0] == L'\0') {
+                    error = Problem(L"PLG3011", where,
+                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                    L"” 的动词表里有一个空名字",
+                                    L"verbs 里每一项都要是非空的动词名");
+                    return false;
+                }
+                bool repeat = false;
+                for (const std::wstring& seen : entry.verbs) {
+                    if (SameName(seen, verb)) {
+                        repeat = true;
+                        break;
+                    }
+                }
+                if (!repeat) {
+                    entry.verbs.emplace_back(verb);
+                }
+            }
+            entry.handler = raw.handler;
         } else {
             if (raw.expand == nullptr) {
                 // The whole bargain rests on this: a plugin that cannot bake
@@ -190,11 +252,21 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 L"曲线只属于 function 扩展点，其余种类删掉 curve 字段");
                 return false;
             }
+            if (raw.handler != nullptr || raw.verbs != nullptr || raw.verbCount != 0) {
+                // Same rule as `curve` above: a field this kind cannot use is a
+                // misunderstanding, and quietly ignoring it would hide it until
+                // the plugin author wonders why nothing happens.
+                error = Problem(L"PLG3012", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 不是 handler，却给了 handler 或 verbs",
+                                L"handler / verbs 只属于 handler 扩展点");
+                return false;
+            }
         }
         if (entry.kind != Kind::Shape && entry.kind != Kind::Style &&
             entry.kind != Kind::Template && entry.kind != Kind::Statement &&
             entry.kind != Kind::Render && entry.kind != Kind::Function &&
-            entry.kind != Kind::Track) {
+            entry.kind != Kind::Track && entry.kind != Kind::Handler) {
             error = Problem(L"PLG3005", where,
                             L"插件 “" + plugin.name + L"” 的 “" + raw.name + L"” 类型编号 " +
                             std::to_wstring(raw.kind) + L" 不认识",
@@ -220,6 +292,23 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                                 std::wstring(KindName(entry.kind)) + L"." + entry.name,
                                 L"同一种扩展点里名字不能重复（大小写不敏感）");
                 return false;
+            }
+            // A verb has to name exactly one handler, or the compiler could not
+            // say which entry an event belongs to. The planner refuses such a
+            // file too (PLG5006/PLG5007); catching it here names the plugin
+            // author's mistake instead of the chart's.
+            if (entry.kind == Kind::Handler && seen.kind == Kind::Handler) {
+                for (const std::wstring& verb : entry.verbs) {
+                    for (const std::wstring& other : seen.verbs) {
+                        if (SameName(verb, other)) {
+                            error = Problem(L"PLG3013", where,
+                                            L"插件 “" + plugin.name + L"” 的 “" + seen.name +
+                                            L"” 和 “" + entry.name + L"” 都答动词 “" + verb + L"”",
+                                            L"一个动词只能由一个 handler 答；改名，或者合并成一个扩展点");
+                            return false;
+                        }
+                    }
+                }
             }
         }
         plugin.entries.push_back(std::move(entry));
@@ -454,7 +543,12 @@ bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error) 
     return true;
 }
 
-void Deactivate() { Active().clear(); }
+// The handler bindings point into plugin tables, so they die with them: a plugin
+// replaced or switched off must not leave a callable pointer behind.
+void Deactivate() {
+    Active().clear();
+    HandlerList().clear();
+}
 
 namespace {
 
@@ -869,6 +963,119 @@ bool Accept(const std::vector<CompiledPlugin>& manifest, std::wstring& error) {
     }
     return true;
 }
+
+namespace {
+
+std::vector<HandlerBinding>& HandlerList() {
+    static std::vector<HandlerBinding> list;
+    return list;
+}
+
+// How the handler table packs a plugin version into one number: major * 100 +
+// minor. The binding only cares about the first two numbers -- a patch release
+// does not change what a verb means, and a file compiled against 1.2 must still
+// play with 1.2.7 installed. Part three and beyond are deliberately lost, the
+// same way `#plugin name(1.2)` already compares.
+int VersionCode(const PluginVersion& v) {
+    const int major = v.parts.empty() ? 0 : v.parts[0];
+    const int minor = v.parts.size() < 2 ? 0 : v.parts[1];
+    return major * 100 + minor;
+}
+
+} // namespace
+
+bool BindHandlers(const std::vector<CompiledHandler>& table, std::wstring& error) {
+    std::vector<HandlerBinding>& out = HandlerList();
+    out.clear();
+    for (std::size_t i = 0; i < table.size(); ++i) {
+        const CompiledHandler& row = table[i];
+        // The reader already refuses a table row that points into the kernel's
+        // own range, so reaching this with a low code means the compiler wrote a
+        // file the reader accepted: still a file that cannot mean anything.
+        if (row.opcode < kOpPluginBase) {
+            error = Problem(L"BIN2013", row.plugin,
+                            L"handler 表把内核码 " + std::to_wstring(row.opcode) +
+                            L" 绑到了插件动词 “" + row.verb + L"” 上",
+                            L"这是编译器的问题：重新 --compile 一次");
+            return false;
+        }
+        // One verb, one code. Two rows naming the same plugin verb would make the
+        // file ambiguous about which event a chart statement produces, and the
+        // chart would play differently depending on which row the player walked
+        // into first.
+        for (std::size_t k = 0; k < i; ++k) {
+            if (SameName(table[k].plugin, row.plugin) && SameName(table[k].verb, row.verb)) {
+                error = Problem(L"PLG5007", row.plugin,
+                                L"这份 .wmb 把动词 “" + row.plugin + L"." + row.verb +
+                                L"” 绑到了两个码上（" + std::to_wstring(table[k].opcode) +
+                                L" 和 " + std::to_wstring(row.opcode) + L"）",
+                                L"一个动词只能有一个码：重新 --compile 一次");
+                return false;
+            }
+        }
+        Plugin* plugin = FindKnown(row.plugin);
+        if (plugin == nullptr) {
+            error = Problem(L"PLG5001", row.plugin,
+                            L"这份 .wmb 把动词 “" + row.verb + L"” 交给插件 “" + row.plugin +
+                            L"”，但程序里没有安装这个插件",
+                            L"把那个插件放进 plugins\\ 并登记，或者重新编译一份不带它的谱面");
+            return false;
+        }
+        const Entry* entry = nullptr;
+        for (const Entry& e : plugin->entries) {
+            if (e.kind != Kind::Handler) {
+                continue;
+            }
+            for (const std::wstring& verb : e.verbs) {
+                if (SameName(verb, row.verb)) {
+                    entry = &e;
+                    break;
+                }
+            }
+            if (entry != nullptr) {
+                break;
+            }
+        }
+        if (entry == nullptr || entry->handler == nullptr) {
+            error = Problem(L"PLG5006", row.plugin,
+                            L"这份 .wmb 要插件 “" + row.plugin + L"” 执行动词 “" + row.verb +
+                            L"”，但装着的这个插件没有提供它",
+                            L"换上编译时用的那个插件，或者用当前插件重新 --compile");
+            return false;
+        }
+        if (VersionCode(plugin->version) < row.version) {
+            PluginVersion want;
+            want.parts.push_back(row.version / 100);
+            want.parts.push_back(row.version % 100);
+            want.any = false;
+            error = Problem(L"PLG5003", row.plugin,
+                            L"这份 .wmb 的 “" + row.verb + L"” 是按插件 “" + row.plugin + L"” 的 " +
+                            DescribePluginVersion(want) + L" 编译的，装的是 " +
+                            plugin->versionText,
+                            L"换上满足要求的 DLL，或者用当前版本重新编译谱面");
+            return false;
+        }
+        HandlerBinding binding;
+        binding.opcode = row.opcode;
+        binding.fn = entry->handler;
+        binding.user = entry->user;
+        binding.plugin = row.plugin;
+        binding.verb = row.verb;
+        out.push_back(std::move(binding));
+    }
+    return true;
+}
+
+const HandlerBinding* HandlerAt(std::uint16_t opcode) {
+    for (const HandlerBinding& b : HandlerList()) {
+        if (b.opcode == opcode) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+void ClearHandlers() { HandlerList().clear(); }
 
 bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstring,
                 std::wstring>>& params, std::vector<platform::PathOp>& out,

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -67,6 +68,34 @@ int SizeTrackExpand(void*, const WmRequest*, const WmSink* sink, WmError*) {
     }
     const double ramp[] = { 0.0, 1000.0, 400.0, 300.0, 800.0, 600.0 };
     sink->emit_motion(sink->user, WM_MOTION_SIZE, ramp, 6);
+    return 1;
+}
+
+// A handler entry for the playback-side test: it writes one number back into the
+// object it is addressed to, and remembers what it was asked, so the test can
+// tell a real call through a bound pointer from a stale one.
+int gHandlerCalls = 0;
+unsigned int gHandlerLastId = 0;
+double gHandlerLastNow = 0.0;
+
+void HandlerNumber(void* user, const wchar_t* property, double value) {
+    if (user != nullptr) {
+        *static_cast<double*>(user) = value;
+    }
+    (void)property;
+}
+
+int PingHandler(void* user, const WmEvent* event, const WmClock* clock, WmOut* out,
+                WmError* error) {
+    if (user == nullptr || event == nullptr || clock == nullptr || out == nullptr ||
+        out->emit_number == nullptr) {
+        return 0;
+    }
+    ++gHandlerCalls;
+    gHandlerLastId = event->id;
+    gHandlerLastNow = clock->nowMs;
+    out->emit_number(out->user, L"probe", clock->nowMs + static_cast<double>(event->id));
+    (void)error;
     return 1;
 }
 
@@ -3848,6 +3877,129 @@ int RunSelfTest() {
                    "and a pair refuses it\n");
         }
         wmove::plugins::Deactivate();
+    }
+    // The playback side of the contract. A handler is the only extension point
+    // that runs after the file is compiled, so what has to hold is different:
+    // the entry declares verbs, the file binds each verb to an opcode, and the
+    // load is where "somebody answers this" is decided -- never the moment the
+    // playhead arrives.
+    {
+        const wchar_t* verbs[] = { L"ping", L"blink" };
+        double probeValue = 0.0;
+        const WmEntry pingEntry{ L"pinger", WM_ENTRY_HANDLER, &probeValue, nullptr, nullptr,
+                                 nullptr, &PingHandler, verbs, 2 };
+        const WmPluginInfo pingInfo{ WMOVE_PLUGIN_ABI, L"selftest-handler", L"1.2", &pingEntry, 1,
+                                     nullptr };
+        std::wstring why;
+        const bool added = wmove::plugins::AddPlugin(pingInfo, L"selftest", why);
+
+        const auto row = [](std::uint16_t opcode, const wchar_t* plugin, const wchar_t* verb,
+                            int version) {
+            wmove::CompiledHandler h;
+            h.opcode = opcode;
+            h.plugin = plugin;
+            h.verb = verb;
+            h.version = version;
+            return h;
+        };
+        // 1.2 is packed as 102 in the file -- major * 100 + minor.
+        const std::vector<wmove::CompiledHandler> good{ row(0x0100, L"selftest-handler", L"ping", 102),
+                                                        row(0x0101, L"selftest-handler", L"BLINK", 102) };
+        const bool bound = added && wmove::plugins::BindHandlers(good, why) &&
+                           wmove::plugins::HandlerAt(0x0100) != nullptr &&
+                           wmove::plugins::HandlerAt(0x0101) != nullptr &&
+                           wmove::plugins::HandlerAt(0x0102) == nullptr &&
+                           wmove::plugins::HandlerAt(0x0100)->fn == &PingHandler &&
+                           wmove::plugins::HandlerAt(0x0101)->fn == &PingHandler;
+
+        // The pointer is live, not merely non-null: calling it has to reach the
+        // plugin's own code with the event, the clock and its `user` intact.
+        WmEvent event{};
+        event.id = 7;
+        event.opcode = 0x0100;
+        event.timeMs = 120.0;
+        WmClock clock{};
+        clock.nowMs = 150.0;
+        double written = 0.0;
+        WmOut out{};
+        out.user = &written;
+        out.emit_number = &HandlerNumber;
+        wchar_t message[128] = L"";
+        WmError raw{ message, static_cast<int>(std::size(message)), nullptr };
+        const wmove::plugins::HandlerBinding* binding = wmove::plugins::HandlerAt(0x0100);
+        const bool called = bound && binding != nullptr &&
+                            binding->fn(binding->user, &event, &clock, &out, &raw) == 1 &&
+                            gHandlerCalls == 1 && gHandlerLastId == 7 &&
+                            std::fabs(gHandlerLastNow - 150.0) < 1e-9 &&
+                            std::fabs(written - 157.0) < 1e-9;
+
+        const auto bindFails = [](const std::vector<wmove::CompiledHandler>& rows,
+                                  const wchar_t* code) {
+            std::wstring reason;
+            return !wmove::plugins::BindHandlers(rows, reason) &&
+                   reason.find(code) != std::wstring::npos;
+        };
+        const bool missingVerb = bindFails({ row(0x0100, L"selftest-handler", L"nope", 102) },
+                                           L"PLG5006");
+        const bool doubleBound = bindFails({ row(0x0100, L"selftest-handler", L"ping", 102),
+                                             row(0x0101, L"selftest-handler", L"Ping", 102) },
+                                           L"PLG5007");
+        const bool tooOld =
+            bindFails({ row(0x0100, L"selftest-handler", L"ping", 200) }, L"PLG5003");
+        const bool notInstalled =
+            bindFails({ row(0x0100, L"selftest-ghost", L"ping", 102) }, L"PLG5001");
+
+        // And the entry itself is checked before any file mentions it.
+        const auto refuseEntry = [](const WmEntry& entry, const wchar_t* name,
+                                    const wchar_t* needle) {
+            const WmPluginInfo info{ WMOVE_PLUGIN_ABI, name, L"1.0", &entry, 1, nullptr };
+            std::wstring reason;
+            return !wmove::plugins::AddPlugin(info, L"selftest", reason) &&
+                   reason.find(needle) != std::wstring::npos;
+        };
+        const bool noCallback = refuseEntry(
+            WmEntry{ .name = L"silent", .kind = WM_ENTRY_HANDLER, .handler = nullptr,
+                     .verbs = verbs, .verbCount = 2 },
+            L"selftest-handler-nofn", L"PLG3008");
+        const bool bakedAnyway = refuseEntry(
+            WmEntry{ .name = L"hybrid", .kind = WM_ENTRY_HANDLER, .expand = &DummyExpand,
+                     .handler = &PingHandler, .verbs = verbs, .verbCount = 2 },
+            L"selftest-handler-bake", L"PLG3009");
+        const bool noVerbs = refuseEntry(
+            WmEntry{ .name = L"mute", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .verbs = nullptr, .verbCount = 0 },
+            L"selftest-handler-mute", L"PLG3010");
+        const bool strayHandler = refuseEntry(
+            WmEntry{ .name = L"stray", .kind = WM_ENTRY_SHAPE, .expand = &DummyExpand,
+                     .handler = &PingHandler, .verbs = verbs, .verbCount = 2 },
+            L"selftest-handler-stray", L"PLG3012");
+        const wchar_t* clash[] = { L"tick" };
+        const WmEntry clashEntries[2] = {
+            WmEntry{ .name = L"ticker", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .verbs = clash, .verbCount = 1 },
+            WmEntry{ .name = L"tocker", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .verbs = clash, .verbCount = 1 } };
+        const WmPluginInfo clashInfo{ WMOVE_PLUGIN_ABI, L"selftest-handler-clash", L"1.0",
+                                      clashEntries, 2, nullptr };
+        std::wstring clashWhy;
+        const bool clashRefused = !wmove::plugins::AddPlugin(clashInfo, L"selftest", clashWhy) &&
+                                  clashWhy.find(L"PLG3013") != std::wstring::npos;
+
+        if (!bound || !called || !missingVerb || !doubleBound || !tooOld || !notInstalled ||
+            !noCallback || !bakedAnyway || !noVerbs || !strayHandler || !clashRefused) {
+            printf("[FAIL] handler channel: bound %d, called %d, missing %d, double %d, old %d, "
+                   "absent %d, no-fn %d, bake %d, no-verbs %d, stray %d, clash %d\n",
+                   bound ? 1 : 0, called ? 1 : 0, missingVerb ? 1 : 0, doubleBound ? 1 : 0,
+                   tooOld ? 1 : 0, notInstalled ? 1 : 0, noCallback ? 1 : 0,
+                   bakedAnyway ? 1 : 0, noVerbs ? 1 : 0, strayHandler ? 1 : 0,
+                   clashRefused ? 1 : 0);
+            WriteStdout(L"  bind:  " + why + L"\n  clash: " + clashWhy + L"\n");
+            ++failures;
+        } else {
+            printf("[OK] handler channel: an opcode binds to its verb, the pointer reaches the "
+                   "plugin, and missing/double/old/absent are refused at load\n");
+        }
+        wmove::plugins::ClearHandlers();
     }
     {
         const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };

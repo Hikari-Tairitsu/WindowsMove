@@ -69,6 +69,15 @@
  * The remaining three kinds -- style, template, render -- are still refused at
  * load rather than installed and ignored, each with its reason: this kernel
  * cannot dispatch them, so the promise would be empty.
+ *
+ * The playback side has its own kind, WM_ENTRY_HANDLER: the compile side turns
+ * the entry's verbs into rows of the event table, and the handler is called when
+ * the playhead reaches them. That is the only channel where a plugin still runs
+ * *after* the chart has been compiled -- everything else is baked into numbers,
+ * text or bytes and plays without the plugin. Because of that, a handler owes the
+ * kernel more: it has to declare which verbs it answers (`verbs`), it must be
+ * able to rebuild its state when the player seeks backwards, and its failures are
+ * reported at playback (`RUN3xxx`), not at parse time.
  */
 
 #ifndef WMOVE_PLUGIN_H
@@ -86,8 +95,13 @@ extern "C" {
  * 6 -- `WmRequest::units`, `WmError::code` (and, on the playback side, the
  *      handler table described in docs/WMB-EVENTS.md).
  * 7 -- `WmSink::emit_move` becomes `WmSink::emit_motion`: one entry writes
- *      several kinds of motion, and the channel says which. */
-#define WMOVE_PLUGIN_ABI 7
+ *      several kinds of motion, and the channel says which.
+ * 8 -- `WM_ENTRY_HANDLER` exists, so `WmEntry` grows `handler` / `verbs` /
+ *      `verbCount`, and the playback-side structs (`WmEvent`, `WmClock`,
+ *      `WmOut`) appear. A plugin built for 7 still has the same layout up to
+ *      `curve`, but the entry table itself is read by index, so the number moves
+ *      anyway. */
+#define WMOVE_PLUGIN_ABI 8
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -111,7 +125,25 @@ typedef enum WmEntryKind {
      * that passes through more than two points, for instance -- and it exists
      * because reducing such motion to the straight from/to of `animateParameter`
      * would change the shape of the path, not just its spelling. */
-    WM_ENTRY_TRACK = 7
+    WM_ENTRY_TRACK = 7,
+    /* Playback-side code. The entry's verbs become rows of the event table at
+     * compile time; when the playhead reaches one, the kernel calls `handler`.
+     *
+     * This is the only extension point that still runs after the chart has been
+     * compiled, which is exactly why it is the last one to arrive: it is not a
+     * way to make the .wmb smaller, it is a way to say "this moment does
+     * something only code can do" -- talk to another window, read the machine,
+     * decide while playing. Everything a handler does must therefore be
+     * reproducible from (event, clock): the player may seek into the middle of a
+     * chart and replay the events before that point to rebuild state, and it
+     * will skip the ones flagged external. A handler that cannot survive being
+     * called twice, or in a different order, is a broken handler.
+     *
+     * A handler entry does not bake: `expand` must be NULL, because the
+     * arguments are already in the source and the compiler writes them into the
+     * payload as they are. It must declare its verbs (`verbs`, `verbCount`);
+     * those names are what the chart writes to produce an event. */
+    WM_ENTRY_HANDLER = 8
 } WmEntryKind;
 
 /* One named argument exactly as the chart wrote it, trimmed but not parsed.
@@ -256,16 +288,119 @@ typedef int (*WmExpandFn)(void* user, const WmRequest* request, const WmSink* si
  * progress, which is why it never has to reach the .wmb. */
 typedef double (*WmCurveFn)(void* user, double u);
 
+/* ---- the playback side --------------------------------------------------- */
+
+/* One row of the file's event table, as read back for a handler. Everything here
+ * is the file's own statement of what happens and when; a handler reads it and
+ * acts, it does not rewrite it.
+ *
+ * `id` is stable for the life of the chart -- it is also the salt mixed into
+ * every random draw (`R(seed, id, n)`), so two events of the same kind at the
+ * same moment still roll different numbers.
+ *
+ * `opcode` is the number the file's handler table bound to this plugin: it is
+ * how the kernel picked this handler, and it never changes between runs.
+ *
+ * `targetKind` / `targetIndex` say what the event is addressed to (a window, an
+ * object, a shape, a stage, a clock...); `targetIndex` is a row in that table,
+ * or another event's `id` when the target is an event. Kind 0 means the event
+ * is addressed to nothing in particular -- a handler that needs a target should
+ * refuse it rather than guess.
+ *
+ * `payload` is the arguments as the compiler wrote them, a run of TLV records:
+ * a one-byte tag, one reserved byte, a little-endian u16 length, then the
+ * payload -- f64, i32, an index, a string from the file's string pool, a point
+ * (two f64) or a raw byte block. It is read-only and valid only for the duration
+ * of the call. A handler that cannot parse its own payload fails the event; the
+ * kernel does not pre-parse it. */
+typedef struct WmEvent {
+    unsigned int   id;
+    unsigned short opcode;
+    unsigned char  flags;        /* 1 = pure, 2 = stateful, 4 = external */
+    unsigned char  targetKind;
+    unsigned int   targetIndex;
+    double         timeMs;       /* when on the master timeline, absolute */
+    const void*    payload;      /* TLV records, may be NULL when payloadLen 0 */
+    unsigned int   payloadLen;
+} WmEvent;
+
+/* The clock the player is asking the question at. `nowMs` is the playhead, not
+ * the event's time: an event that is late (the machine hiccuped, or a seek
+ * jumped forward) sees how late it is by comparing the two, and a handler that
+ * cannot make up the difference is allowed to give up.
+ *
+ * `deltaMs` is the step since this handler was last called in this pass -- for a
+ * per-frame handler it is the frame time, for a seek rebuild it is whatever the
+ * replay produced, and for a handler called at exactly one moment it is 0.
+ *
+ * `durationMs` is what the event asked for when it has a length (a tween), 0
+ * when it does not.
+ *
+ * `seed` is this playback session's seed. Draw random numbers with
+ * `splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n)` and they will be the same
+ * on every run and every machine, which is what lets a recorded chart play back
+ * identically. Do not use the C library's random: it is per-process state, it
+ * makes the chart depend on how many draws happened before, and a seek would
+ * then change the animation. */
+typedef struct WmClock {
+    double         nowMs;
+    double         deltaMs;
+    double         durationMs;
+    unsigned long long seed;
+} WmClock;
+
+/* Where a handler puts its answer.
+ *
+ * `emit_number` writes one scalar into the object the event is addressed to,
+ * under the name the handler chooses: `out->emit_number(out->user, L"rotation",
+ * 15.0)` sets that property for the rest of this playback session, exactly as if
+ * a `sample` row had carried it. This is the one output a handler has -- it can
+ * move the picture, and nothing else. It cannot read the compiled tables, cannot
+ * add events, cannot write the file.
+ *
+ * `emit_chunk` is not offered in this version: a compiled file is opened
+ * read-only, so bytes produced during playback would have nowhere to go, and a
+ * kernel that accepted them and dropped them would be lying. The field is kept
+ * (NULL) so that adding it later does not move the struct. */
+typedef struct WmOut {
+    void* user;
+    void (*emit_number)(void* user, const wchar_t* property, double value);
+    void (*emit_chunk)(void* user, const wchar_t* name, const void* data, size_t size);
+} WmOut;
+
+/* WM_ENTRY_HANDLER only. Called by the player when the playhead reaches an event
+ * bound to this entry, and called again -- in file order -- when a seek has to
+ * rebuild state, with the events flagged external suppressed.
+ *
+ * Return 1 when the event was carried out, 0 when it was not; fill `error` with
+ * a line of Chinese either way if you can, because a silent failure at playback
+ * is the hardest kind to find. `user` is `WmEntry::user`. Never keep `event`,
+ * `clock` or `out`: they live for the call.
+ *
+ * Not thread-safe by contract: all handlers of one chart are called from the
+ * player thread, one at a time, in time order. */
+typedef int (*WmHandlerFn)(void* user, const WmEvent* event, const WmClock* clock,
+                           WmOut* out, WmError* error);
+
 typedef struct WmEntry {
     const wchar_t* name;
     int            kind;
-    void*          user;    /* handed back to expand / render / curve untouched */
-    WmExpandFn     expand;  /* required for every kind except FUNCTION */
+    void*          user;    /* handed back to expand / render / curve / handler */
+    WmExpandFn     expand;  /* required for every kind except FUNCTION and HANDLER */
     WmExpandFn     render;  /* WM_ENTRY_RENDER only; NULL elsewhere */
     /* WM_ENTRY_FUNCTION only; NULL for every other kind. A curve needs no
      * `expand`: the plugin has nothing to bake, because the kernel is the one
      * holding the sampling clock and the rows it writes. */
     WmCurveFn      curve;
+    /* WM_ENTRY_HANDLER only; NULL elsewhere. `verbs` lists the chart verbs this
+     * entry answers, `verbCount` of them, in any order. A verb name is the whole
+     * spelling the chart writes (`blink`, `ping`), not a prefix and not a
+     * pattern. The kernel refuses a handler whose verb it cannot resolve, and
+     * refuses a chart that would make two entries answer one verb, so the
+     * mapping from verb to handler is always a function. */
+    WmHandlerFn    handler;
+    const wchar_t* const* verbs;
+    int            verbCount;
 } WmEntry;
 
 typedef struct WmPluginInfo {

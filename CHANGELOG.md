@@ -9,13 +9,23 @@
 | 项 | 版本 |
 | --- | --- |
 | 编译文件 `.wmb` | v15 |
-| 插件 ABI | 7 |
+| 插件 ABI | 8 |
 | 随构建产出的插件 | `basic-shapes` 1.1、`path-move` 1.0、`easings` 1.0（另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1） |
 | 谱面扩展名 | `.wmc`（`.txt` 仍可读） |
 
 ---
 
 ## 2026-12-12
+
+### handler 扩展点：插件第一次能活到播放期，ABI 8
+
+- `WM_ENTRY_HANDLER = 8` 开门：`WmEntry` 加 `handler` / `verbs` / `verbCount`，新增播放侧的 `WmEvent`（事件只读视图）、`WmClock`（`nowMs` / `deltaMs` / `durationMs` / `seed`）、`WmOut`（只有 `emit_number`；`emit_chunk` 这一版是 NULL，因为 `.wmb` 打开后只读，播放期产出的字节无处可落）与 `WmHandlerFn`。
+- handler 不烘焙：`expand` 必须为空，参数由编译器原样写进 payload，插件自己解析；它必须声明 `verbs`，一个动词只能有一个回答者。
+- 注册期新增六条检查：`PLG3008`（缺回调）、`PLG3009`（多给 `expand`）、`PLG3010`（没声明动词）、`PLG3011`（动词为空）、`PLG3012`（非 handler 给了 handler 字段）、`PLG3013`（同插件内两个 handler 抢一个动词）。
+- 装载期新增 `plugins::BindHandlers`：把 `.wmb` 的 handler 表逐行解析成函数指针（`HandlerAt(opcode)`），之后播放期不做字符串查找。四种失败都在打开文件时报掉：插件没装 `PLG5001`、动词没有 `PLG5006`、同一 `插件.动词` 绑了两个码 `PLG5007`、版本更低 `PLG5003`。`Deactivate()` 一并清空绑定，免得留下指向已卸载插件表的指针。
+- 版本号在 handler 表里打包成 `major * 100 + minor`（1.2 编的文件在 1.2.7 上照样播，补丁号不参与）。
+- **破坏性**：按 ABI 7 编译的插件要重新编译（`WmEntry` 变长）。谱面侧没有变化——还没有能写出插件事件的语法，所以这一版只是把插件侧与装载侧准备好。
+- 验证：build `[OK]`；`--selftest` 0 failure（新增"handler channel"用例：opcode 绑到动词、指针真能调到插件、缺动词/双绑/版本低/没装全被拒、六条注册检查各一条）；14 个谱面 `--check` / `--diff` 与上一版逐项一致。
 
 ### `controlSize` / `controlState` 也搬进 `motion`，ABI 7
 

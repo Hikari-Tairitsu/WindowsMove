@@ -43,7 +43,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 
 **"装好了"不等于"打开了"**：`plugins.txt` 里装着、但谱面没写 `#plugin` 的插件，它的名字一律不可见。这是故意的——同一份谱面在不同机器上不能因为"谁多装了一个插件"而表现不同。
 
-**能扩展的四件事**，一句话对照：
+**能扩展的五件事**，一句话对照：
 
 | 种类 | 你交什么 | 谱面里长什么样 | 谁把它变成数据 |
 | --- | --- | --- | --- |
@@ -51,8 +51,11 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 | `statement` | **谱面文本**（内核已有的动词） | `basicRow(index: 10, …)` | 内核原地替换这句，再照常解析 |
 | `track` | 一串数字（时间 + 控制点） | `bezierMove(0, 2000, …)` | 内核按自己的规则解单位、参考、坐标系、组，再采样成行 |
 | `function` | 一个纯函数 `double f(u)` | `tangent(group: 1, mod: sine)` | 内核在编译期采样成行 |
+| `handler` | 一个回调 `int f(event, clock, out)` | 你声明的动词（见 3.5） | 编译器写成事件行，**播放时**才调用你 |
 
-四者的共同点只有一条：**最终都变成内核认得的普通数据**（路径命令、谱面文本、采样行），所以播放器不需要你，`.wmb` 也不需要你——除非你主动往 `.wmb` 里塞自己的字节（见 [7](#7-wmb-数据块)）。
+前四者的共同点：**最终都变成内核认得的普通数据**（路径命令、谱面文本、采样行），所以播放器不需要你，`.wmb` 也不需要你——除非你主动往 `.wmb` 里塞自己的字节（见 [7](#7-wmb-数据块)）。
+
+`handler` 是唯一**留在播放期**的通道：它不把动作烘焙成数字，而是把"某一刻要发生什么"写成事件，播放到那一刻再问你。代价是这个插件从"编译完就可以丢掉"变成了"播这份 `.wmb` 就必须在"。
 
 ---
 
@@ -63,7 +66,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 7
+#define WMOVE_PLUGIN_ABI 8
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -93,9 +96,12 @@ typedef struct WmEntry {
     const wchar_t* name;
     int            kind;
     void*          user;    // 原样传回给你
-    WmExpandFn     expand;  // 除 function 外都必须给
+    WmExpandFn     expand;  // 除 function / handler 外都必须给
     WmExpandFn     render;  // 目前只能是 NULL
     WmCurveFn      curve;   // 仅 function，其它必须 NULL
+    WmHandlerFn    handler; // 仅 handler，其它必须 NULL
+    const wchar_t* const* verbs;  // 仅 handler：你答的动词名
+    int            verbCount;
 } WmEntry;
 ```
 
@@ -108,14 +114,17 @@ typedef struct WmEntry {
 | `WM_ENTRY_TEMPLATE` | 3 | 拒收 |
 | `WM_ENTRY_STATEMENT` | 4 | 可用 |
 | `WM_ENTRY_RENDER` | 5 | 拒收 |
-| `WM_ENTRY_FUNCTION` | 6 | 可用（唯一不需要 `expand` 的） |
+| `WM_ENTRY_FUNCTION` | 6 | 可用（不需要 `expand`） |
 | `WM_ENTRY_TRACK` | 7 | 可用 |
+| `WM_ENTRY_HANDLER` | 8 | 可用（不需要 `expand`，但必须声明 `verbs`） |
 
 规则由内核在注册时逐条检查，任何一条不符整个插件都不被接受：
 
 - `name` 不能空；同一个插件内 `(kind, name)` 不能重复（比较不区分大小写）。
 - `kind == FUNCTION` → `curve` 必须非空；`expand` 可空。
-- 其它 `kind` → `expand` 必须非空；`curve` 必须为空。
+- `kind == HANDLER` → `handler` 必须非空，`verbs` 至少一项且每项非空；`expand` 必须为空（参数由编译器原样写进事件，没有可烘焙的文本）。
+- 其它 `kind` → `expand` 必须非空；`curve` / `handler` / `verbs` 必须为空。
+- 同一个插件里两个 handler 抢同一个动词 → 报错（`PLG3013`）。一个动词只能有一个回答者。
 - 未知的 `kind` 值、以及 2 / 3 / 5 三种拒收种类，都直接报错。
 
 ### 2.4 `WmRequest`
@@ -224,7 +233,7 @@ typedef struct WmUnits {
 
 ---
 
-## 3. 四类扩展点
+## 3. 五类扩展点
 
 ### 3.1 `shape`：参数化轮廓
 
@@ -336,6 +345,35 @@ const WmEntry kEntries[] = {
 - **名字可以面向人**：`cubic-out` 这种带连字符的名字没问题。查找时双方都把名字规范成"小写 + 去掉非字母数字"，所以 `cubic-out`、`CubicOut`、`cubicout` 是同一个名字，`cubic_out` 也是。
 - 谱面必须 `#plugin 你的插件`，否则 `mod:` 会报"由插件 X 提供，先写 `#plugin X`"（插件装好了不等于打开了）。
 - 曲线要**连续、单值、无状态**：别在里面读时间、读窗口、用静态计数器。内核只保证按 0~1 的进度查你，其它一概不保证。
+
+### 3.5 `handler`：播放期的一刻
+
+前面四类都是"编译时把动作变成数据"。`handler` 相反：它保留**一段在播放时执行的代码**，由事件表在某一刻叫醒你。凡是要跟外部世界打交道（另一个窗口、系统状态、机器负载），或者要在播放时才知道该做什么的，才用这条通道。
+
+```cpp
+int Ping(void* user, const WmEvent* ev, const WmClock* clock, WmOut* out, WmError* error) {
+    // 写着 ping(…) 的那条语句，此刻被播放器取到
+    out->emit_number(out->user, L"probe", clock->nowMs + static_cast<double>(ev->id));
+    return 1;
+}
+
+const wchar_t* kVerbs[] = { L"ping", L"blink" };
+const WmEntry kEntries[] = {
+    { L"pinger", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr, nullptr, &Ping, kVerbs, 2 },
+};
+```
+
+规则：
+
+- **必须声明 `verbs`**。谱面里写 `ping(...)` 就是"在这一刻产生一个事件"，动词名由你定义，不区分大小写。一个动词只能有一个 handler 答（否则编译期就知道该拒绝）。
+- **没有 `expand`**。事件的参数不经过你烘焙：编译器按谱面原文写进 payload（TLV：`f64` / `i32` / 索引 / 字符串 / 点 / 你自己解释的字节块），你 `ev->payload` 拿到的就是这些字节，自己解析。解析不了就返回 0 并写 `error`。
+- **只在播放期跑**。装载 `.wmb` 时内核把 handler 表的每一行解析成函数指针（插件没装 `PLG5001`、动词没有 `PLG5006`、版本更低 `PLG5003`），之后每帧按时间取事件、直接调用——运行期不做字符串查找。
+- **要能重放**。播放器可以 seek 到中间，为了把状态补回来会把之前的事件**按文件顺序再放一遍**；标了 `external` 的会跳过"落地动作"但仍然重建状态。所以：别依赖"我只被调用一次"，别把结果写到文件或全局状态里，也别假设上一次调用一定发生过。
+- **随机用 `clock->seed`**：`splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n)`。别用 `rand()`——那是进程状态，seek 会让动画变样。
+- **输出面只有 `emit_number`**：往事件指向的对象写一个标量。`emit_chunk` 这一版是 NULL（`.wmb` 打开后只读，播放期产出的字节无处可放），留着位置不改结构体。
+- **失败报告在播放层**（`RUN3xxx`），不在解析层：同一份 `.wmb` 在别人机器上照样编得出来，只是播的时候会报"这个插件没答上来"。
+
+**它是能力和代价一起长的一级台阶**：前四类插件编完就可以从机器上删掉，`handler` 不行——`.wmb` 声明了它、事件表指向它，缺了就不播。
 
 ---
 
@@ -495,7 +533,7 @@ easings      = easings.dll
 
 | 情形 | 原话（节选） |
 | --- | --- |
-| ABI 不符 | 插件 ABI 版本不对（插件是 6，程序是 7） |
+| ABI 不符 | 插件 ABI 版本不对（插件是 7，程序是 8） |
 | 没名字 | 插件没有名字 |
 | 没有 entry | 插件 "x" 没有提供任何扩展点 |
 | 重名插件 | 插件 "x" 重复注册 |
@@ -533,6 +571,7 @@ easings      = easings.dll
 | 5 | `WmCurveFn` 与 `WmEntry::curve`，function 通道真正开通 | 缓动可以离开内核；`WmEntry` 从 5 个字段变 6 个 |
 | 6 | `WmRequest::units`（`WmUnits` 字面量读法）、`WmError::code` | 插件动词可以吃带单位的谱面数字，并把失败报回内核已有的码；`motion` 借此接管 `movePosition`。事件表的 handler 通道也用这个版本号（见 [`WMB-EVENTS.md`](WMB-EVENTS.md)） |
 | 7 | `emit_move` → `emit_motion(user, channel, numbers, count)`，新增 `WM_MOTION_POSITION` / `WM_MOTION_SIZE` | 一条 track 语句可以写不止一种动作（`motion` 借此接管 `controlSize` / `controlState`）；尺寸与位置共用一条通道，靠通道号区分 |
+| 8 | `WM_ENTRY_HANDLER` 开通：`WmEntry` 加 `handler` / `verbs` / `verbCount`，新增 `WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn` | 插件第一次能在**播放期**被调用；`.wmb` 的 handler 表真正可装订（`PLG5006` / `PLG5007`），旧 DLL 因结构体变长而必须重编 |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 
