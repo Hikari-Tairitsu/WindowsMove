@@ -201,7 +201,7 @@ typedef struct WmSink {
 | 成员 | 谁用 | 说明 |
 | --- | --- | --- |
 | `move_to` / `line_to` / `quad_to` / `cubic_to` / `close_path` | shape | 坐标是 0~1 盒空间，`(0,0)` 左上，与 `path:` / `points:` 同一个空间 |
-| `emit_number` | 预留（style / template 用） | 目前没有派发通道，留着不改 ABI |
+| `emit_number` | 编辑期插件 | 编译期写进采样行（`emit_number(L"x", 320)` 就是一条 `set`）；播放期是 handler 唯一的输出，见 3.6 |
 | `emit_text` | statement | 交回谱面文本，一行一条 |
 | `emit_motion` | track | 交回一串数字；`channel` 说明这串数字是什么动作，见 2.5.1 |
 | `emit_chunk` | 任意 | 往 `.wmb` 里写你自己的字节 |
@@ -386,14 +386,14 @@ const WmEntry kEntries[] = {
 ```cpp
 int Ping(void* user, const WmEvent* ev, const WmClock* clock, WmOut* out, WmError* error) {
     // 写着 ping(…) 的那条语句，此刻被播放器取到
-    out->emit_number(out->user, L"probe", clock->nowMs + static_cast<double>(ev->id));
+    out->emit_number(out->user, L"x", 320.0);   // 事件对准的窗口，中心挪到 320px
     return 1;
 }
 
-// 你只声明语义：动词叫什么、seek 时怎么办。号是编译器的事。
+// 你只声明语义：动词叫什么、参数是什么、seek 时怎么办。号与走法都是编译器的事。
 const WmEventDecl kEvents[] = {
-    { 2, L"ping" },    // 2 = stateful：seek 时按顺序重放
-    { 1, L"blink" },   // 1 = pure：只跟参数有关，可以随时重算
+    { 2, L"ping", kParams, 2 },    // 2 = stateful：seek 时按顺序重放
+    { 1, L"blink", nullptr, 0 },   // 1 = pure：只跟参数有关，可以随时重算
 };
 const WmEntry kEntries[] = {
     { L"pinger", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr, nullptr, &Ping, kEvents, 2 },
@@ -406,11 +406,11 @@ const WmEntry kEntries[] = {
 - **号不归你管**。编译器在预处理这份谱面时按事件首次出现的顺序发号（`0x0100`、`0x0101`…），并写进这份 `.wmb` 的 handler 表。所以同一个动词在两份谱面里可以是不同的号——每份文件自己带表，播放层照表找，不数插件、不看装载顺序。你的插件里没有、也不能有"我的号是多少"。
 - **动词必须唯一**：一个插件内两项重名、或两个装着的插件都答 `ping` → 注册时 `PLG3013`。号不用你操心，名字要。
 - **`flags` 说 seek 怎么办**：`1` = pure（只由参数决定，可以随时重算）、`2` = stateful（按文件顺序重放才能补回状态）、`4` = external（seek 时跳过落地动作）。你说，因为只有你知道自己做的事能不能做两遍。
-- **没有 `expand`**。事件的参数不经过你烘焙：编译器按谱面原文写进 payload（TLV：`f64` / `i32` / 索引 / 字符串 / 点 / 你自己解释的字节块），你 `ev->payload` 拿到的就是这些字节，自己解析。解析不了就返回 0 并写 `error`。
+- **没有 `expand`**。事件不经过你烘焙：编译器照你声明的参数签名读谱面那一行，按签名顺序写成 payload（TLV：`f64` / `i32` / 字符串池偏移 / 点），你 `ev->payload` 拿到的就是这些字节，自己按 tag 读。读不懂就返回 0 并写 `error`。
 - **只在播放期跑**。装载 `.wmb` 时内核把 handler 表的每一行解析成函数指针（插件没装 `PLG5001`、动词没有 `PLG5006`、版本更低 `PLG5003`），之后每帧按时间取事件、直接调用——运行期不做字符串查找，也不依赖插件装载顺序。
 - **要能重放**。播放器可以 seek 到中间，为了把状态补回来会把之前的事件**按文件顺序再放一遍**；标了 `external` 的会跳过"落地动作"但仍然重建状态。所以：别依赖"我只被调用一次"，别把结果写到文件或全局状态里，也别假设上一次调用一定发生过。
 - **随机用 `clock->seed`**：`splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n)`。别用 `rand()`——那是进程状态，seek 会让动画变样。
-- **输出面只有 `emit_number`**：往事件指向的对象写一个标量。`emit_chunk` 这一版是 NULL（`.wmb` 打开后只读，播放期产出的字节无处可放），留着位置不改结构体。
+- **输出面只有 `emit_number`**：往事件对准的窗口写一个标量，名字是 `x` / `y` / `width` / `height`（像素，中心与尺寸），和一条采样行能写的东西完全同义。写下的值留到本次播放结束，播放器每个（窗口, 属性）只存一个，逐帧叠在谱面之上。写一个窗口没有的名字是当场的 `RUN3006`，不是悄悄丢掉的数；对象暂时还不能被事件对准（谱面里没有对象作用域），所以写对象的参数要等语法先长出来。`emit_chunk` 这一版是 NULL（`.wmb` 打开后只读，播放期产出的字节无处可放），留着位置不改结构体。
 - **失败报告在播放层**（`RUN3xxx`），不在解析层：同一份 `.wmb` 在别人机器上照样编得出来，只是播的时候会报"这个插件没答上来"。
 
 **为什么号归编译器**：号要是插件自报，号就成了跨插件共享的命名空间——装了什么会反过来影响一份无关谱面能不能编，两个插件撞号还得等人撞上才发现。交给编译器之后号只是"这份文件内部的索引"，冲突不存在，插件的可安装性只取决于动词名字，而那是作者本来就该管的事。

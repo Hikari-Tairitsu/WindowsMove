@@ -199,6 +199,7 @@ const std::vector<CodeInfo> kCodes = {
     { L"RUN3003", Level::Error, L"插件 handler 执行失败" },
     { L"RUN3004", Level::Error, L"事件调用的目标不存在" },
     { L"RUN3005", Level::Error, L"事件游标状态不一致" },
+    { L"RUN3006", Level::Error, L"handler 写的值无处可落" },
 };
 
 std::wstring& EntryReadable() {

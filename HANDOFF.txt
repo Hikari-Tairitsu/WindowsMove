@@ -5254,3 +5254,49 @@ v17 的事件记录只有 timeMs，没有跨度。`once` 不需要，但任何"�
 先做属性映射（handler 输出上屏），因为方法通道没有它也是空转：tween 逐帧
 调 handler，handler 写的值还是落不到对象上。方法通道紧随其后，一次把
 v18、方法表、驱动器、`<compile=名字>` 做完。
+
+========================================================
+2026-12-13 · handler 的输出上屏：从 collect 到真的改窗口
+========================================================
+
+【起点】
+ABI 8 起 `WmOut::emit_number` 就有位置，游标也一直在收，但收下来的值没有去处：
+没有"属性名 → 屏上某个东西"的映射，handler 写了等于没写。这条是当时三处欠账里
+最急的一处，因为另外两处（tween / eval 驱动）没有它也是空转。
+
+【这一版怎么接的】
+- `NumberEmit` 多一个 `targetKind`：值属于哪类目标由事件说了算，游标只搬运。
+- `cursor.cpp` 新增两个纯函数：`WindowPropertyKnown(name)` 与
+  `ApplyWindowWrites(writes, window, sample)`。名字认 `x` / `y` / `width` / `w` /
+  `height` / `h`，大小写不敏感；落法就是往 `ChartSample` 上写 `hasX` / `x` /
+  `hasSize` / `size`，和一行采样做的事一字不差（`hasExactSize` 清掉，免得
+  亚像素那条分支拿旧值算边）。
+- `WindowPlayer::FoldWrites()`：把本帧 `cursorOutcome_.emitted` 折进 `writes_`，
+  每个（窗口, 属性）只留一个，后写覆盖先写；名字不认识或事件没对准窗口 →
+  `RUN3006`，停播并说明。折叠完清空 `emitted`，所以长跑不会无限涨。
+- `ApplyTo` 先 `SampleAt`，再把 `writes_` 叠上去，然后才走原来的几何逻辑。
+  顺序重要：谱面说该在哪，handler 有权改一个数。
+- `writes_` 活整个播放会话（`Stop` / `Start` 清），seek 不清——ABI 里写的
+  就是"留到本次播放结束"。代价是：seek 到更早的时刻，先前后写的值还在。
+  这一条记下来，将来若要跟着 seek 回滚，得让 fold 记住写入时刻。
+
+【为什么只到窗口】
+事件今天只有两种目标：某个窗口，或什么都没有（语句没写作用域）。对象根本没被
+任何语法指向过——谱面里没有对象作用域——所以"写对象参数"现在无路可走，写出来
+也是死代码。ABI 注释与 WMB-EVENTS 都改成说窗口，并写清对象要等语法。
+
+【验证】
+- build87 `[OK]`；`--selftest` 0 failure，新增用例 "handler output"：
+  两条写落在窗口 0、一条写给窗口 1 不串门、`X` 与 `width` 都认、`degree` 被
+  报回来、`WindowPropertyKnown` 认 `H` / `w`。
+- 14 张谱面 `--check` 全 OK；`--diff` 与基线一致（0.0006 / 0.0002）。
+
+【踩坑】
+- `ChartSample::size` 是整数 `platform::Size`，`sample.size.cx = value` 直接
+  C4244 → `/WX` 变错误。要 `lround`，并补 `<cmath>`。
+- 自测里 `before.center.x = 10.0` 同样 C4244，写 `10`。
+
+【下一步（方法通道）】
+用户已裁定 opcode 是"做事方法"的编号、插件可以长出新方法。开那条通道要一起做：
+事件行加跨度（v18）、方法表（号 → 插件 + 方法名，装载期装订）、`WmDriveFn`
+逐帧驱动、`<compile=>` 收名字。没有跨度，tween / eval / 自定义方法都无处落脚。

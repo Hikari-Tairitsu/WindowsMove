@@ -388,12 +388,18 @@ typedef struct WmClock {
 
 /* Where a handler puts its answer.
  *
- * `emit_number` writes one scalar into the object the event is addressed to,
- * under the name the handler chooses: `out->emit_number(out->user, L"rotation",
- * 15.0)` sets that property for the rest of this playback session, exactly as if
- * a `sample` row had carried it. This is the one output a handler has -- it can
- * move the picture, and nothing else. It cannot read the compiled tables, cannot
- * add events, cannot write the file.
+ * `emit_number` writes one scalar into the window the event is addressed to,
+ * under the name the handler chooses: `out->emit_number(out->user, L"x", 320.0)`
+ * places that edge, exactly as if a sample row had carried it. The names a window
+ * knows are `x` / `y` / `width` / `height` (and `w` / `h`), in pixels -- centre
+ * and size, the unit the table already speaks. A write lasts for the rest of the
+ * playback session; the player keeps one value per (window, property) and applies
+ * it every frame on top of the score. A name the window does not have is a run
+ * error the moment it is written, not a value that quietly falls on the floor.
+ *
+ * An object cannot be addressed yet: a statement has no object scope in the
+ * language, so an event never names one. When that changes, the same call will
+ * reach the object, and the property names will grow to match its parameters.
  *
  * `emit_chunk` is not offered in this version: a compiled file is opened
  * read-only, so bytes produced during playback would have nowhere to go, and a

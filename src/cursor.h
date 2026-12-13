@@ -12,10 +12,23 @@ namespace wmove {
 // outcome -- injecting it into the picture is the player's business, not the
 // cursor's, because only the player knows what is on screen.
 struct NumberEmit {
+    std::uint8_t   targetKind = 0;   // EventTargetKind of the event that wrote it
     std::uint32_t  targetIndex = 0;
     std::wstring   property;
     double         value = 0.0;
 };
+
+// What a window can be told to do by a handler: the four numbers a sample row
+// carries, in pixels (centre and size), because that is the unit the rest of the
+// playback path speaks. A name outside this list has nowhere to land, and the
+// player says so rather than dropping it.
+bool WindowPropertyKnown(const std::wstring& property);
+
+// Turns what handlers wrote this frame into changes on one window's sample,
+// exactly as if a sample row had carried them. Returns the first property name
+// it could not place (empty when everything landed).
+std::wstring ApplyWindowWrites(const std::vector<NumberEmit>& writes, int window,
+                               ChartSample& sample);
 
 // What one Advance() or Seek() did, or why it stopped. `code` is empty when the
 // run was clean; otherwise it is a RUN30xx from the kernel's table, already

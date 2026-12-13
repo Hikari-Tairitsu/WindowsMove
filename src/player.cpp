@@ -539,6 +539,7 @@ void WindowPlayer::Stop() {
     source_.reset();
     cursor_.Bind(nullptr);
     cursorOutcome_ = CursorOutcome{};
+    writes_.clear();
     runError_.clear();
     wins_.clear();
     duration_ = 0.0;
@@ -655,11 +656,74 @@ void WindowPlayer::Tick() {
     Apply(pos);
 }
 
+bool WindowPlayer::FoldWrites() {
+    for (const NumberEmit& w : cursorOutcome_.emitted) {
+        // A handler writes into whatever its event is addressed to. Today only a
+        // window is reachable: a statement scoped to a window is, an object has
+        // no scope in the language yet. Saying that out loud beats a value that
+        // vanishes.
+        if (w.targetKind != static_cast<std::uint8_t>(kTargetWindow)) {
+            runError_ = L"RUN3006 handler 写的 “" + w.property +
+                        L"” 无处可落：这条事件没有对准任何窗口";
+            return false;
+        }
+        if (!WindowPropertyKnown(w.property)) {
+            runError_ = L"RUN3006 handler 写了窗口没有的 “" + w.property +
+                        L"”；能写的是 x / y / width / height（像素）";
+            return false;
+        }
+        bool replaced = false;
+        for (NumberEmit& kept : writes_) {
+            if (kept.targetIndex != w.targetIndex) {
+                continue;
+            }
+            if (kept.property.size() != w.property.size()) {
+                continue;
+            }
+            bool same = true;
+            for (std::size_t i = 0; i < kept.property.size(); ++i) {
+                wchar_t a = kept.property[i];
+                wchar_t b = w.property[i];
+                if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a + 32);
+                if (b >= L'A' && b <= L'Z') b = static_cast<wchar_t>(b + 32);
+                if (a != b) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                kept.value = w.value;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            NumberEmit kept = w;
+            for (wchar_t& ch : kept.property) {
+                if (ch >= L'A' && ch <= L'Z') {
+                    ch = static_cast<wchar_t>(ch + 32);
+                }
+            }
+            writes_.push_back(std::move(kept));
+        }
+    }
+    cursorOutcome_.emitted.clear();
+    return true;
+}
+
 void WindowPlayer::Apply(double positionMs) {
     // The event table decides who wakes up at this instant before anything is
     // drawn: a handler may write a value this very frame is supposed to show.
     if (!cursor_.Advance(positionMs, cursorOutcome_)) {
         const std::wstring why = cursorOutcome_.text;
+        Stop();
+        runError_ = why;
+        return;
+    }
+    // ...and what it wrote has to be placed before the windows are recomputed,
+    // or the frame would show the previous value.
+    if (!FoldWrites()) {
+        const std::wstring why = runError_;
         Stop();
         runError_ = why;
         return;
@@ -687,7 +751,14 @@ void WindowPlayer::Apply(double positionMs) {
 }
 
 void WindowPlayer::ApplyTo(WindowState& st, double positionMs) {
-    const ChartSample s = SampleAt(positionMs, st.index);
+    ChartSample s = SampleAt(positionMs, st.index);
+    // What handlers wrote rides on top of the table, the same way a sample row
+    // would: the score says where the window ought to be, a handler may overrule
+    // a number of it. Values are pixels, because that is the unit a sample row
+    // carries once the compiler has resolved it.
+    if (!writes_.empty()) {
+        ApplyWindowWrites(writes_, st.index, s);
+    }
     if (!s.hasPosition && !s.hasSize && !s.hasX && !s.hasY) {
         return;
     }

@@ -19,12 +19,14 @@
 `CompileChart` 会为每个动画段按窗口发一条 `set` + `sample` 事件（`property` 说明改哪一半，`rowFrom`/`rowTo` 说明读哪一段行），
 按第 8 节的四级键排序；`src/cursor.cpp` 的 `EventCursor` 负责推进与分派，`--selftest` 覆盖了它；
 `v17` 起一条内核事件在记录里就说清自己改哪个参数、读哪些行，payload 只装插件参数。
-插件侧是 ABI 11：`WM_ENTRY_HANDLER`、`WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn`、
-`WmEventDecl`（插件只报动词与 flags），注册期 `PLG3008`–`PLG3013`，装载期 handler 表装订
-（`BindHandlers`，报 `PLG5001` / `PLG5003` / `PLG5006` / `PLG5007`）。`RUN3001`–`RUN3005` 也进了码表。
-**还差两块**：谱面里还没有能写出插件事件的语法（handler 表只能由自测手工构造），
-以及 `WmOut::emit_number` 写下的值还没有映射到对象属性上，所以 handler 的结果暂时只落在 `CursorOutcome` 里。
-`tween` / `eval` 的编译仍是纸面。`BIN2011` 已随「顺序自动推导」删除。
+插件侧是 ABI 13：`WM_ENTRY_HANDLER`、`WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn`、
+`WmEventDecl`（插件只报动词、flags 与参数签名），注册期 `PLG3008`–`PLG3014` / `PLG3016` / `PLG3017`，
+装载期 handler 表装订（`BindHandlers`，报 `PLG5001` / `PLG5003` / `PLG5006` / `PLG5007`）。
+`RUN3001`–`RUN3006` 也进了码表。
+**还差一块**：`tween` / `eval` 乃至插件自带的做事方法都还没有驱动路径，`.wmb` 里的事件行也没有跨度，
+所以今天每条事件都是 `once`；对象还不能被事件对准（谱面里没有对象作用域），
+`emit_number` 因此落在窗口的 `x` / `y` / `width` / `height` 上，写别的名字是 `RUN3006`。
+`BIN2011` 已随「顺序自动推导」删除。
 
 ## 1. 版本与兼容
 
@@ -305,7 +307,11 @@ typedef struct WmClock {
 ```
 
 `WmOut` 是 handler 唯一能往回写东西的地方，与 `WmSink` 同一思路：只给动作，不给状态。
-第一版只开 `emit_number`（把结果写进事件指向对象的某个属性）。`emit_chunk` 在播放期**是 NULL**：
+第一版只开 `emit_number`：名字是窗口的 `x` / `y` / `width` / `height`（`w` / `h` 同义，像素，中心与尺寸），
+写下的值就是一条采样行写下的值，播放器每个（窗口, 属性）留一个、逐帧叠在谱面之上，直到本次播放结束。
+名字窗口不认识，或者事件没对准任何窗口，当场就是 `RUN3006`——一个写不进去的值在屏幕上没有痕迹，不能悄悄丢。
+对象还写不了：谱面里没有对象作用域，事件不会指向对象，这条通道等语法先长出来。
+`emit_chunk` 在播放期**是 NULL**：
 `.wmb` 打开之后只读，播放时产出的字节没有地方落，收下再丢掉就是骗人。字段留着（值为空），将来有落地路径也不必再动结构体。
 
 **`self` 就是 `WmEntry.user`**，与 `expand` / `curve` 完全一致：内核把这根指针原样递回来，不读、不存、不释放。
@@ -349,9 +355,11 @@ ABI 13 把 `opcodes` 从声明里拿掉了。它问的是"你能怎么走完"，
    `once` 当场做完；`sample` 什么也不做，因为行已经在采样表里，位置由第 4 步读；`tween` 把区间交给插值；`eval` 交给求值器。
 4. 采样表仍按 `now` 取行（`SampleCompiled` 不动），bake 模式下这就是绝大部分帧的工作。
 
-游标的实现是 `src/cursor.h` / `cursor.cpp`（`EventCursor`）。它只做三件事：推进、分派、报错；
+游标的实现是 `src/cursor.h` / `src/cursor.cpp`（`EventCursor`）。它只做三件事：推进、分派、报错；
 绘制和窗口操作一概不碰——那仍然是 `WindowPlayer` 的事。一步走完，`CursorOutcome` 带回来两个计数
 （调了几个 handler、其中几个失败）以及 handler 用 `emit_number` 写下的值。
+这些值由播放器折叠进一张「(窗口, 属性) → 值」的表（`FoldWrites`，同一格后写的覆盖先写的），
+每帧在 `SampleAt` 之后叠到窗口的采样上——顺序是刻意的：谱面说它该在哪，handler 有权改一个数。
 
 `seek(t)`：
 
@@ -363,7 +371,8 @@ ABI 13 把 `opcodes` 从声明里拿掉了。它问的是"你能怎么走完"，
 
 游标会自己发现「`t < last`」并改走重放；宿主不必区分前进和跳回。
 此外它拒三种坏表：时间倒序（`RUN3001`）、动作没绑定（`RUN3002`）、handler 失败（`RUN3003`）；
-`call` 指坏 id 或嵌套超过 8 层分别是 `RUN3004` / `RUN3005`。这五个码在面板底部状态栏显示，
+`call` 指坏 id 或嵌套超过 8 层分别是 `RUN3004` / `RUN3005`；handler 写的值落不下去是 `RUN3006`。
+这六个码在面板底部状态栏显示，
 播放随即停下——继续播一帧「丢了事件的画面」比停下来更糟。
 
 **随机**：编译期不烘焙随机值，事件里只写「范围 + 盐」，取值是
@@ -405,12 +414,13 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
 | `RUN3003` | 播放 | 插件 handler 返回 0（带插件原话） | 已落 |
 | `RUN3004` | 播放 | `call` 指向的事件 id 不存在 | 已落 |
 | `RUN3005` | 播放 | 游标状态不一致：`call` 嵌套超过 8 层 | 已落 |
+| `RUN3006` | 播放 | handler 写的值无处可落：名字窗口没有，或事件没对准窗口 | 已落 |
 
 `PLG5008`（插件换号）随 ABI 10 删除：号不再由插件定义，就没有「换」这回事。
 `RUN3xxx` 的 note 统一带「由 `plugins\xxx.dll` 报告」，编号仍归 `RUN`：
 改代码的是插件作者，但发现问题的时刻是播放。
 
-`RUN3003` / `RUN3004` / `RUN3005` 是这一版新落的；原本纸面上的「handler 算出 NaN」「handler 超时」两条
+`RUN3003` / `RUN3004` / `RUN3005` / `RUN3006` 是这一版新落的；原本纸面上的「handler 算出 NaN」「handler 超时」两条
 没有落地——前者是 handler 自己的责任（`emit_number` 收下任何 double，内核不去猜它想表达什么），
 后者要一套看门狗，等真的出现卡住播放的插件再说，先不占号。
 
@@ -449,11 +459,12 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
    - ABI 9 把 `verbs` 换成 `events` / `eventCount`（`WmEventDecl`），ABI 10 再把号从声明里收回编译器（按文件首次出现顺序发 `0x0100` 起），
      装载时按表核对。这样播放层只认表，不认装载顺序。（已做）
    - ABI 11 把 `WmEvent` 的 `opcode` 拆成 `action` + `opcode`。（已做）
-   - 还缺一件：谱面里写出插件事件的语法。handler 表能被装订，但编译器还没有产出它的来源，
-     所以现在只有自测能手工程造一份表；语法定下来之前不写死。
+   - ABI 12 让声明带上参数签名，编译器照签名读语句；ABI 13 再把 `opcodes` 从声明里撤掉，走法归编译器。（已做）
+   - 谱面里写出插件事件的语法也已落地：handler 动词按声明读参数、编成一行，时刻取作用域起点。（已做）
 5. `--diff` 扩成「同谱 bake 两次、一次走事件一次走直读」的对拍。（未做）
 6. 文档：`ERRORS.md` 补码、`PLUGINS.md` 补 handler 章节、`SYNTAX.md` 补 `operation` 与推导规则。（已做）
-7. `WmOut::emit_number` 的落地：游标已经收下 handler 写的 `(target, property, value)`，
-   但「属性名 → 对象属性」的映射还没做，所以这些值目前只进 `CursorOutcome`，没有画到屏上。（未做）
+7. `WmOut::emit_number` 的落地：（已做）值折进播放器的 `(窗口, 属性)` 表，
+   每帧叠在窗口采样之上；名字窗口没有、或事件没对准窗口，是 `RUN3006`。
+   对象还不能被事件对准——谱面里没有对象作用域，那要先有语法。
 8. `v17`：把内容搬进记录（`property` / `rowFrom` / `rowTo`），payload 从此只装插件参数；
    读 `v16` 时解包那三个 `i32` 填进去。（已做）

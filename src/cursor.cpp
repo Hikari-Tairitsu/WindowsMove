@@ -1,5 +1,6 @@
 #include "cursor.h"
 
+#include <cmath>
 #include <cstdint>
 
 #include "plugins.h"
@@ -16,6 +17,7 @@ constexpr double kDueSlack = 1e-6;
 // What a handler writes through `WmOut::emit_number`. The cursor collects, the
 // player decides what a property name means for the thing on screen.
 struct EmitSink {
+    std::uint8_t      targetKind = 0;
     std::uint32_t     targetIndex = 0;
     std::vector<NumberEmit>* out = nullptr;
 };
@@ -26,6 +28,7 @@ void EmitNumber(void* user, const wchar_t* property, double value) {
         return;
     }
     NumberEmit item;
+    item.targetKind = sink->targetKind;
     item.targetIndex = sink->targetIndex;
     item.property = property;
     item.value = value;
@@ -34,7 +37,61 @@ void EmitNumber(void* user, const wchar_t* property, double value) {
 
 std::wstring Number(std::uint32_t v) { return std::to_wstring(v); }
 
+// Case-folded comparison: a handler may write `X` on one frame and `x` on the
+// next, and both mean the same window edge.
+bool SameText(const std::wstring& a, const wchar_t* b) {
+    std::size_t i = 0;
+    for (; i < a.size(); ++i) {
+        if (b[i] == L'\0') {
+            return false;
+        }
+        wchar_t x = a[i];
+        wchar_t y = b[i];
+        if (x >= L'A' && x <= L'Z') x = static_cast<wchar_t>(x + 32);
+        if (y >= L'A' && y <= L'Z') y = static_cast<wchar_t>(y + 32);
+        if (x != y) {
+            return false;
+        }
+    }
+    return b[i] == L'\0';
+}
+
 }  // namespace
+
+bool WindowPropertyKnown(const std::wstring& property) {
+    return SameText(property, L"x") || SameText(property, L"y") ||
+           SameText(property, L"width") || SameText(property, L"w") ||
+           SameText(property, L"height") || SameText(property, L"h");
+}
+
+std::wstring ApplyWindowWrites(const std::vector<NumberEmit>& writes, int window,
+                               ChartSample& sample) {
+    for (const NumberEmit& w : writes) {
+        if (w.targetIndex != static_cast<std::uint32_t>(window)) {
+            continue;
+        }
+        if (SameText(w.property, L"x")) {
+            sample.hasX = true;
+            sample.x = w.value;
+        } else if (SameText(w.property, L"y")) {
+            sample.hasY = true;
+            sample.y = w.value;
+        } else if (SameText(w.property, L"width") || SameText(w.property, L"w")) {
+            sample.hasSize = true;
+            sample.size.cx = static_cast<int>(std::lround(w.value));
+            sample.hasExactSize = false;
+        } else if (SameText(w.property, L"height") || SameText(w.property, L"h")) {
+            sample.hasSize = true;
+            sample.size.cy = static_cast<int>(std::lround(w.value));
+            sample.hasExactSize = false;
+        } else {
+            // The player has already refused unknown names; this is the second
+            // line of defence, and it reports rather than swallows.
+            return w.property;
+        }
+    }
+    return std::wstring();
+}
 
 void EventCursor::Bind(const CompiledChart* chart) {
     chart_ = chart;
@@ -134,6 +191,7 @@ bool EventCursor::Fire(const CompiledEvent& ev, double nowMs, bool rebuild, Curs
         clock.seed = chart_->seedValue;
 
         EmitSink sink;
+        sink.targetKind = ev.targetKind;
         sink.targetIndex = ev.targetIndex;
         sink.out = &out.emitted;
         WmOut writer{};

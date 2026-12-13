@@ -4393,6 +4393,59 @@ int RunSelfTest() {
                    "sample rows are not calls; a seek rebuilds without repeating the world\n");
         }
     }
+    // What a handler wrote has to reach the picture, or the whole output channel is
+    // a promise with nothing behind it. The cursor says which window and which
+    // name; placing it is a separate, testable step -- and a name the window does
+    // not have is reported instead of dropped.
+    {
+        wmove::ChartSample before;
+        before.hasPosition = true;
+        before.center.x = 10;
+        before.center.y = 20;
+
+        wmove::NumberEmit edge;
+        edge.targetKind = static_cast<std::uint8_t>(wmove::kTargetWindow);
+        edge.targetIndex = 0;
+        edge.property = L"X";
+        edge.value = 640.0;
+        wmove::NumberEmit width;
+        width.targetKind = static_cast<std::uint8_t>(wmove::kTargetWindow);
+        width.targetIndex = 0;
+        width.property = L"width";
+        width.value = 300.0;
+        wmove::NumberEmit elsewhere;
+        elsewhere.targetKind = static_cast<std::uint8_t>(wmove::kTargetWindow);
+        elsewhere.targetIndex = 1;
+        elsewhere.property = L"y";
+        elsewhere.value = 999.0;
+
+        const std::wstring stray =
+            wmove::ApplyWindowWrites({ edge, width, elsewhere }, 0, before);
+        const bool landed = stray.empty() && before.hasX && std::fabs(before.x - 640.0) < 1e-9 &&
+                            before.hasSize && std::fabs(before.size.cx - 300.0) < 1e-9 &&
+                            !before.hasY && std::fabs(before.center.y - 20.0) < 1e-9;
+
+        // A name with nowhere to land, and a kind with nothing behind it.
+        wmove::ChartSample untouched;
+        wmove::NumberEmit odd;
+        odd.targetKind = static_cast<std::uint8_t>(wmove::kTargetWindow);
+        odd.targetIndex = 0;
+        odd.property = L"degree";
+        odd.value = 1.0;
+        const bool oddReported = wmove::ApplyWindowWrites({ odd }, 0, untouched) == L"degree" &&
+                                 untouched.hasX == false && !wmove::WindowPropertyKnown(L"degree") &&
+                                 wmove::WindowPropertyKnown(L"H") &&
+                                 wmove::WindowPropertyKnown(L"w");
+
+        if (!landed || !oddReported) {
+            printf("[FAIL] handler output: landed %d, reported %d\n", landed ? 1 : 0,
+                   oddReported ? 1 : 0);
+            ++failures;
+        } else {
+            printf("[OK] handler output: a write lands where a sample row would, only on its "
+                   "window, and a name the window lacks is reported\n");
+        }
+    }
     {
         const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };
         const WmPluginInfo pairInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-pair", L"1.0",

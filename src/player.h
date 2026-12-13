@@ -101,6 +101,11 @@ private:
 
     bool   Begin(const std::vector<WindowTarget>& targets, double speedScale,
                  platform::WindowId keepAbove);
+    // Folds what handlers wrote this frame into writes_: last value wins per
+    // (window, property), so a handler that writes every frame does not grow the
+    // list without bound. Returns false -- with runError_ filled -- when a write
+    // has nowhere to land.
+    bool   FoldWrites();
     bool   InitialRect(int windowIndex, platform::Rect& out) const;
     double LayerOf(int windowIndex) const;
     ChartSample SampleAt(double positionMs, int windowIndex) const;
@@ -126,6 +131,10 @@ private:
     CompiledChart         compiledStore_;
     EventCursor           cursor_;
     CursorOutcome         cursorOutcome_;
+    // What handlers have written so far, one value per (window, property). The
+    // ABI says a write lasts for the rest of the session, so the list survives
+    // frames and a seek; Start clears it with everything else.
+    std::vector<NumberEmit> writes_;
     std::wstring          runError_;
     std::vector<WindowState> wins_;
     double                startSeconds_ = 0.0;
