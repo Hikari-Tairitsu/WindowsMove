@@ -27,7 +27,8 @@ namespace wmove::plugins {
 enum class Kind { Shape = WM_ENTRY_SHAPE, Style = WM_ENTRY_STYLE,
                   Template = WM_ENTRY_TEMPLATE, Statement = WM_ENTRY_STATEMENT,
                   Render = WM_ENTRY_RENDER, Function = WM_ENTRY_FUNCTION,
-                  Track = WM_ENTRY_TRACK, Handler = WM_ENTRY_HANDLER };
+                  Track = WM_ENTRY_TRACK, Handler = WM_ENTRY_HANDLER,
+                  Method = WM_ENTRY_METHOD };
 
 // Prefix used when a kind is spelled in a message or a registry key.
 const wchar_t* KindName(Kind kind);
@@ -69,6 +70,9 @@ struct Entry {
     // compared case-insensitively like every other plugin name.
     WmHandlerFn  handler = nullptr;
     std::vector<EventDecl> events;
+    // Kind::Method only: how an event is carried out when the kernel's four ways
+    // are not it. The entry's name is what a chart writes in `<compile=…>`.
+    WmDriveFn    drive = nullptr;
     // Set the moment the parser looks this entry up, which is the moment it is
     // about to use it. A plugin with no used entry was declared for nothing.
     bool         used = false;
@@ -185,6 +189,30 @@ struct EventSource {
 // its plugin is off; `why` then says which, so the parser can report a missing
 // `#plugin` line differently from a typo.
 bool FindEvent(std::wstring_view verb, EventSource& out, std::wstring& why);
+
+// One method -- a way of carrying an event out -- resolved to the plugin that
+// provides it. `name` is the chart's spelling; the plugin's entry is the whole
+// definition, because a method has no verbs and no arguments of its own.
+struct MethodSource {
+    std::wstring   plugin;
+    std::wstring   version;
+    int            abi = 0;
+    std::wstring   name;      // as the plugin spells it
+    WmDriveFn      drive = nullptr;
+};
+
+// The four ways the kernel carries an event out, spelled the way a chart writes
+// them in `<compile=…>`. 1..4 are these, and no plugin may take their names: a
+// chart saying `<compile=tween>` has to mean the same thing whether or not some
+// plugin happens to be installed.
+bool KernelMethodName(std::wstring_view name, std::uint8_t& opcode);
+std::uint8_t KernelMethodOpcode(std::wstring_view name);   // 0 when not one of them
+
+// Looks a method name up among the *active* plugins. False when nobody provides
+// it, or when the provider is installed but off -- `why` says which, so the
+// parser can tell a typo from a missing `#plugin` line.
+bool FindMethod(std::wstring_view name, MethodSource& out, std::wstring& why);
+std::vector<std::wstring> ActiveMethodNames();
 
 // How a plugin version is written into a compiled file: major * 100 + minor,
 // the same packing `CompiledHandler::version` carries. The chart needs it because
@@ -306,6 +334,30 @@ const HandlerBinding* HandlerAt(std::uint16_t action);
 // Drops every binding. Part of Deactivate(), exposed because a self-test wants to
 // bind without an activation in between.
 void ClearHandlers();
+
+// One row of a compiled file's method table, resolved. `code` is what the events
+// carry (0x10 upward); the method belongs to the plugin, the number to the file.
+struct MethodBinding {
+    std::uint8_t code = 0;
+    WmDriveFn    fn = nullptr;
+    void*        user = nullptr;
+    std::wstring plugin;
+    std::wstring method;
+};
+
+// Resolves a compiled file's method table the way BindHandlers resolves its
+// handler table, and for the same reason: a frame must not look a name up, and
+// the order the plugins loaded in must not decide what a method number means.
+// A missing plugin (PLG5001), a plugin that no longer offers the method
+// (PLG5006), a version older than the compile (PLG5003) or a number used twice
+// (PLG5007) stops the load instead of the frame where the event would have run.
+bool BindMethods(const std::vector<CompiledMethod>& table, std::wstring& error);
+
+// The binding for one method number, or nullptr when this file bound nothing to
+// it. Playback asks once per span event it starts driving.
+const MethodBinding* MethodAt(std::uint8_t code);
+
+void ClearMethods();
 
 // Converts a plugin's C sink output into the kernel's path commands. Exposed for
 // tests; plugins never see this type.

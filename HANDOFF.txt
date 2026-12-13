@@ -11,7 +11,7 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v17（事件表：`action` 说做什么、`opcode` 说怎么做、`property`/`rowFrom`/`rowTo` 说清内容）；插件 ABI 11（`WmEvent` 拆 `action` + `opcode`；
+当前状态：`.wmb` v18（事件表：`action` 说做什么、`opcode` 说怎么做、`property`/`rowFrom`/`rowTo` 说清内容）；插件 ABI 14（`WmEvent` 拆 `action` + `opcode`；
 事件号由编译器预处理时按文件发，handler 通道已装订，播放器游标 `EventCursor` 已跑起来）；
 谱面侧新增尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval`，这版只实现 `sample`，其余报 `WM6011`）；
 随构建产出的插件三个（`basic-shapes` 1.1、
@@ -24,7 +24,7 @@
 
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-12-04
+最后更新：2026-12-13
 ========================================================
 
 【一句话】
@@ -1516,7 +1516,7 @@ addObject 增加统一缩放 scale，形状可以独立设置宽高 / 半径；�
 
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-12-04（六组对象写法）
+最后更新：2026-12-13（六组对象写法）
 ========================================================
 
 【本轮：object 参数模型重做成六组，旧写法保留为 legacy】
@@ -1621,7 +1621,7 @@ WindowsMove 交接文档  (HANDOFF)
 
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-12-04（六组成为唯一写法，旧代码全部归档）
+最后更新：2026-12-13（六组成为唯一写法，旧代码全部归档）
 ========================================================
 
 【本轮：删掉 legacy，六组是唯一写法】
@@ -5300,3 +5300,63 @@ ABI 8 起 `WmOut::emit_number` 就有位置，游标也一直在收，但收下�
 用户已裁定 opcode 是"做事方法"的编号、插件可以长出新方法。开那条通道要一起做：
 事件行加跨度（v18）、方法表（号 → 插件 + 方法名，装载期装订）、`WmDriveFn`
 逐帧驱动、`<compile=>` 收名字。没有跨度，tween / eval / 自定义方法都无处落脚。
+========================================================
+2026-12-13 · 方法通道一次做完：v18 跨度 + 方法表 + WmDriveFn（ABI 14）
+========================================================
+
+【这一版落地的是什么】
+上一节末尾列的下一步，整块做完，没有留半截：
+- ABI 14（`include/wmove_plugin.h`）：`WM_ENTRY_METHOD = 9`、`WmDriveFn`、
+  `WmEvent::endMs`、`WmEntry::drive`（放结构体末尾，既有 9 字段聚合初始化照样编）。
+- plugins 层：`Kind::Method`、`MethodSource`、`KernelMethodName` / `KernelMethodOpcode`
+  （once/tween/span/interp/sample/table/bake/eval/live/runtime 都是别名，`auto` 归 Auto）、
+  `FindMethod`（先查 active 并置 `used`，再全表查以便报"缺 #plugin"）、`BindMethods` /
+  `MethodAt` / `ClearMethods`；`Deactivate` 清方法表。注册校验 PLG3018–PLG3021。
+- 文件 v18：事件记录 45 → 53 字节，`timeMs` 后紧跟 `endMs`；末尾加方法表
+  （`号 0x10–0xFF → 插件 + 方法名 + 版本`），首次使用顺序发号，240 种用尽报 `WM6013`；
+  写入时号 <0x10 或重号是 `BIN2014`；读路径按 `version >= 18` 判断有没有 `endMs`，
+  旧文件 `endMs = timeMs`。
+- 谱面：`<compile=…>` 收名字。四个内核名字走原枚举，其余走 `FindMethod`，失败报 `WM1007`
+  （附可用方法 + 是否缺 `#plugin`）。`Call` 带 `compileName` 与 `compileNameExplicit`。
+- 跨度：`endMs` 取块的末尾——块内所有语句最晚停下的那一刻；起点是块最早的一刻。
+- 游标：`opcode >= 0x10` 的事件不进 `Fire`，进 `active_`；`Advance` 里先 `Walk` 再
+  `DriveActive`，保证同一帧里驱动看到的时间单调；`positionMs >= endMs` 移出；
+  绑定缺失报 `RUN3007`。`Reset` / `Seek` 清表。
+- 真实缺口修复：`--check`（`RunCheckCompiled`）与 `.wmb` 播放（`LoadChartFromFile`）
+  此前只 `Accept` 不 `BindHandlers`，真实播放遇 handler 事件必 `RUN3002`。现在两处都装订
+  handler 表与方法表。
+
+【一个语义决定，值得记】
+块上的 `<compile=方法名>` 会继承到块内每条语句，而块里通常同时装着"被驱动的事件"和
+"它驱动的动画"（`movePosition` + `spin()`）。所以：
+- 块继承来的方法名，对非事件语句**静默忽略**，那条语句照常烘成采样行；
+- 直接写在一条非事件语句头上的 `<compile=方法名>` 才报 `WM1007`——那是作者在要求
+  一件不存在的事。
+判据就是 `Call::compileNameExplicit`（只有语句自己写了 `<compile=…>` 才为真）。
+
+【这一轮踩的坑】
+- build88 两处 C4456：`chart.cpp` 方法分支里的 `why` 遮蔽外层 `why`（改 `methodWhy`）；
+  `compiled.cpp` 校验里新加的 `badSpan` 遮蔽后段原有的 `badSpan`（后者改 `badRows`）。
+  `/W4 /WX` 下遮蔽就是错误。
+- 自测里 `named` / `drivable` 只赋值不读会 C4189，把它们并进最终判定条件。
+- 跨度一开始只收集每条语句的**起点**，于是块末尾永远是起点，`endMs` 等于 `timeMs`，
+  方法只在第一帧被调一次。改成同时记 `lastAtLine`（`masterEndMs` / `endMs`）才对。
+- `SaveCompiled` 对 `endMs < timeMs` 做钳制：手搭的图（测试、生成器）不填 `endMs` 时
+  写成"这点就结束"，否则读回来是坏跨度，`BIN2010`。
+
+【验证】
+- build90、build91 `[OK]`；`--selftest` 0 failure，新增用例 "method channel"：
+  方法表一行（号 ≥0x10、version 100）、事件 opcode 是方法号、`endMs≈400`、
+  `BindMethods` 后 `Advance(0/200/399)` 恰好 3 次驱动、`gDriveLastSpan==400`、
+  `Advance(400)` 不再驱动。
+- 14 张谱面 `--check` 全 OK；`--diff` 与基线一致（shape-blend 0.0006、shape-morph 0.0002，其余 0）。
+
+【还欠着的（按优先级）】
+1. 内核自己的 `tween` / `eval` 驱动仍只有 `WM6011` 拒绝路径。方法通道通了，但内核那两种
+   还没写；写的时候可以直接照 `DriveActive` 的形状做。
+2. seek 进跨度中段时方法从哪一帧开始算，以及 `external` 标记在方法上如何作用，只做了
+   "rebuild 跳过 external、非 pure 的 span 重新入 `active_`"这一层，没有和用户确认语义。
+3. `writes_` 在 seek 回退时不回滚（照 ABI 原文"留到本次播放结束"）。
+4. 同一句柄多窗口作用域（`<window=(0,1)>`）下 handler 事件只记第一个窗口。
+5. 随机 / 增量动画在事件表口径下的语义（`seedMode` / `seedValue` / splitmix64）仍待讨论。
+6. 语句动词与 handler 动词同名（不同插件）仍是先到先得，没有编译期报错。

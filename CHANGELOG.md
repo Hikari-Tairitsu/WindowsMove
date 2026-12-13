@@ -1,6 +1,34 @@
 # 变更记录
 
-只记**对外### handler 写下的值真的能改到窗口上
+只记**对外可见**的变化：谱面语法、播放行为、文件格式、插件 ABI、文档入口。内部重构、踩坑记录、待办留在 `HANDOFF.txt`。
+
+标记约定：**破坏性** = 旧谱面或旧插件需要改动才能继续用。
+
+当前版本：
+
+| 项 | 版本 |
+| --- | --- |
+| 编译文件 `.wmb` | v18 |
+| 插件 ABI | 14 |
+| 随构建产出的插件 | `basic-shapes` 1.1、`path-move` 1.0、`easings` 1.0（另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1） |
+| 谱面扩展名 | `.wmc`（`.txt` 仍可读） |
+
+---
+
+## 2026-12-13
+
+### 编译方法：事件怎么走完，插件也能交（ABI 14，破坏性）
+
+- 新增扩展点 `WM_ENTRY_METHOD`：`WmEntry` 末尾加 `WmDriveFn drive`。方法只说"这件事怎么进行下去"，不声明事件、不读谱面文本；注册期 `PLG3018`（没给驱动器）/ `PLG3019`（多给了 expand / handler / curve / events）/ `PLG3020`（占了 `once` / `tween` / `sample` / `eval` 的名字）/ `PLG3021`（两个插件同名方法）。
+- 谱面侧 `<compile=…>` 改收**名字**：`once` / `tween` / `sample` / `eval` 仍是内核的四个，其余名字在 active 插件的方法里找，找不到报 `WM1007` 并列出可用方法。别名照旧。
+- **方法只作用于事件**。块上的 `<compile=方法名>` 会被块内每条语句继承，但只有 handler 动词能接手，普通语句照常烘成行；把方法名直接写在普通语句头上报 `WM1007`。
+- `.wmb` v18：事件记录从 45 字节变 53，紧跟 `timeMs` 后加 `endMs`（跨度终点，`once` 事件等于 `timeMs`）；文件末尾加**方法表**（`号 → 插件 + 方法名 + 版本`），号从 `0x10` 起按首次出现顺序发，超过 240 种报 `WM6013`，号小于 `0x10` 或重号是 `BIN2014`。读 v17 及更早时 `endMs = timeMs`、方法表为空。
+- 播放器新增活动表：`opcode >= 0x10` 的事件入表，每帧在走完事件之后按 `now` 调用 `drive`，`now >= endMs` 就移出；`WmClock::durationMs = endMs - timeMs`。`Reset` / `Seek` 清表，seek 回退到跨度中间时重新入表。方法没装订上或返回 0 是 `RUN3007`（新码）。
+- **顺带修掉一个真实缺口**：`--check` 与 `.wmb` 播放此前只调 `plugins::Accept`，从不装订 handler 表，于是真实播放遇到 handler 事件会 `RUN3002`。两条路径现在都调 `BindHandlers` + `BindMethods`，失败即报。
+- 自测新增 "method channel"：注册一个 handler 条目 + 一个 method 条目，解析 `<window=(0), compile=wobble>{ movePosition(...) spin() }`，断言方法表一行、事件 `opcode` 是方法号、跨度 `[0, 400)`、`Advance(0/200/399)` 恰好驱动 3 次、`Advance(400)` 不再驱动。
+- 按 ABI 13 编的插件要重编（`WmEntry` 与 `WmEvent` 都变长了）；旧 `.wmb` 照常读。
+
+### handler 写下的值真的能改到窗口上
 
 - `WmOut::emit_number` 不再是空转：handler 写 `x` / `y` / `width` / `height`（`w` / `h` 同义，像素），播放器就把事件对准的那个窗口放到那里——和一条采样行写下的东西完全同义，叠在谱面之上。
 - 值留到本次播放结束，每个（窗口, 属性）只保留一个，后写的覆盖先写的；逐帧重放，所以一个 `once` 事件也能看见效果。

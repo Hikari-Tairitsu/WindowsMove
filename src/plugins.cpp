@@ -36,6 +36,11 @@ const WmUnits*& UnitService() {
 // a table that no longer exists.
 std::vector<HandlerBinding>& HandlerList();
 
+// The method table of the file being played, resolved the same way and dropped at
+// the same moments. Kept apart from the handler list on purpose: a file may bind
+// either, both, or neither, and a method number means nothing in the action space.
+std::vector<MethodBinding>& MethodList();
+
 // Plugin and entry names are matched without regard to case, the same way every
 // verb and key in a chart is. A plugin is free to spell its own name as it likes
 // (`basicRow`); the chart may write `basicrow`.
@@ -84,6 +89,7 @@ const wchar_t* KindName(Kind kind) {
         case Kind::Function:  return L"function";
         case Kind::Track:     return L"track";
         case Kind::Handler:   return L"handler";
+        case Kind::Method:    return L"method";
     }
     return L"?";
 }
@@ -303,6 +309,49 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                 entry.events.push_back(std::move(added));
             }
             entry.handler = raw.handler;
+        } else if (entry.kind == Kind::Method) {
+            // A method is a way of carrying an event out, and the only thing it has
+            // to do is drive: no text to bake, no verbs of its own, no events. What
+            // it must not do is take a name the kernel already uses -- a chart
+            // saying `<compile=tween>` has to mean the kernel's tween on every
+            // machine, installed plugins or not.
+            if (raw.drive == nullptr) {
+                error = Problem(L"PLG3018", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 声称是 method，却没有给出驱动器",
+                                L"method 要填 WmEntry::drive，播放时每帧由它把这一时刻画出来");
+                return false;
+            }
+            if (raw.expand != nullptr || raw.handler != nullptr || raw.curve != nullptr ||
+                raw.events != nullptr || raw.eventCount != 0) {
+                error = Problem(L"PLG3019", where,
+                                L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                L"” 是 method，却给了 expand / handler / curve / events",
+                                L"method 只做一件事：每帧驱动。别的一概不给");
+                return false;
+            }
+            std::uint8_t kernelCode = 0;
+            if (KernelMethodName(raw.name, kernelCode)) {
+                error = Problem(L"PLG3020", where,
+                                L"插件 “" + plugin.name + L"” 把方法命名为 “" + raw.name +
+                                L"”，这是内核自己的走法",
+                                L"once / tween / sample / eval 四个名字归内核，"
+                                L"插件的方法换个名字");
+                return false;
+            }
+            for (const Plugin& other : Table()) {
+                for (const Entry& seen : other.entries) {
+                    if (seen.kind == Kind::Method && SameName(seen.name, entry.name)) {
+                        error = Problem(L"PLG3021", where,
+                                        L"插件 “" + other.name + L"” 和插件 “" + plugin.name +
+                                        L"” 都有一个编译方法叫 “" + entry.name + L"”",
+                                        L"`<compile=…>` 只能写一个名字，名字必须唯一：改名，"
+                                        L"或者只留一个");
+                        return false;
+                    }
+                }
+            }
+            entry.drive = raw.drive;
         } else {
             if (raw.expand == nullptr) {
                 // The whole bargain rests on this: a plugin that cannot bake
@@ -334,7 +383,8 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
         if (entry.kind != Kind::Shape && entry.kind != Kind::Style &&
             entry.kind != Kind::Template && entry.kind != Kind::Statement &&
             entry.kind != Kind::Render && entry.kind != Kind::Function &&
-            entry.kind != Kind::Track && entry.kind != Kind::Handler) {
+            entry.kind != Kind::Track && entry.kind != Kind::Handler &&
+            entry.kind != Kind::Method) {
             error = Problem(L"PLG3005", where,
                             L"插件 “" + plugin.name + L"” 的 “" + raw.name + L"” 类型编号 " +
                             std::to_wstring(raw.kind) + L" 不认识",
@@ -644,6 +694,7 @@ bool Activate(const std::vector<PluginRequirement>& needs, std::wstring& error) 
 void Deactivate() {
     Active().clear();
     HandlerList().clear();
+    MethodList().clear();
 }
 
 namespace {
@@ -865,6 +916,92 @@ bool FindEvent(std::wstring_view verb, EventSource& out, std::wstring& why) {
                           L"(version) 把它打开";
                     return false;
                 }
+            }
+        }
+    }
+    why.clear();
+    return false;
+}
+
+bool KernelMethodName(std::wstring_view name, std::uint8_t& opcode) {
+    const std::uint8_t code = KernelMethodOpcode(name);
+    if (code == 0) {
+        return false;
+    }
+    opcode = code;
+    return true;
+}
+
+std::uint8_t KernelMethodOpcode(std::wstring_view name) {
+    // The spellings the chart may write, aliases included. The first of each group
+    // is the canonical one and the only one the documentation shows; the rest are
+    // here because they were already accepted by <compile=…> before methods
+    // existed, and dropping them now would break charts that did nothing wrong.
+    // The word "auto" is not a way of carrying anything out, so it has no code.
+    if (SameName(name, L"once")) {
+        return static_cast<std::uint8_t>(kOpkOnce);
+    }
+    if (SameName(name, L"tween") || SameName(name, L"span") || SameName(name, L"interp")) {
+        return static_cast<std::uint8_t>(kOpkTween);
+    }
+    if (SameName(name, L"sample") || SameName(name, L"table") || SameName(name, L"bake")) {
+        return static_cast<std::uint8_t>(kOpkSample);
+    }
+    if (SameName(name, L"eval") || SameName(name, L"live") || SameName(name, L"runtime")) {
+        return static_cast<std::uint8_t>(kOpkEval);
+    }
+    return 0;
+}
+
+std::vector<std::wstring> ActiveMethodNames() {
+    std::vector<std::wstring> names;
+    for (const std::size_t index : Active()) {
+        for (const Entry& entry : Table()[index].entries) {
+            if (entry.kind == Kind::Method) {
+                names.push_back(entry.name);
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool FindMethod(std::wstring_view name, MethodSource& out, std::wstring& why) {
+    // The kernel's four are not in any table: they belong to the player itself.
+    std::uint8_t kernelCode = 0;
+    if (KernelMethodName(name, kernelCode)) {
+        out.plugin.clear();
+        out.version.clear();
+        out.abi = WMOVE_PLUGIN_ABI;
+        out.name = std::wstring(name);
+        out.drive = nullptr;
+        return true;
+    }
+    // Same two passes as FindEvent: active first, because that is the only case
+    // that compiles; then everything installed, so a missing `#plugin` line is
+    // said in those words. The active pass marks the entry used -- a chart whose
+    // only mention of a plugin is `<compile=…>` did use it.
+    for (const std::size_t index : Active()) {
+        Plugin& plugin = Table()[index];
+        for (Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Method && SameName(entry.name, name)) {
+                entry.used = true;
+                out.plugin = plugin.name;
+                out.version = plugin.versionText;
+                out.abi = plugin.abi;
+                out.name = entry.name;
+                out.drive = entry.drive;
+                return true;
+            }
+        }
+    }
+    for (const Plugin& plugin : Table()) {
+        for (const Entry& entry : plugin.entries) {
+            if (entry.kind == Kind::Method && SameName(entry.name, name)) {
+                why = L"编译方法 “" + std::wstring(name) + L"” 由插件 “" + plugin.name +
+                      L"” 提供，谱面要先用 #plugin " + plugin.name +
+                      L"(version) 把它打开";
+                return false;
             }
         }
     }
@@ -1158,6 +1295,11 @@ std::vector<HandlerBinding>& HandlerList() {
     return list;
 }
 
+std::vector<MethodBinding>& MethodList() {
+    static std::vector<MethodBinding> list;
+    return list;
+}
+
 // How the handler table packs a plugin version into one number: major * 100 +
 // minor. The binding only cares about the first two numbers -- a patch release
 // does not change what a verb means, and a file compiled against 1.2 must still
@@ -1266,6 +1408,94 @@ const HandlerBinding* HandlerAt(std::uint16_t action) {
 }
 
 void ClearHandlers() { HandlerList().clear(); }
+
+bool BindMethods(const std::vector<CompiledMethod>& table, std::wstring& error) {
+    std::vector<MethodBinding>& out = MethodList();
+    out.clear();
+    for (std::size_t i = 0; i < table.size(); ++i) {
+        const CompiledMethod& row = table[i];
+        // The reader already refused a row below 0x10; reaching this anyway means
+        // the compiler wrote a file whose method numbers reach into the kernel's.
+        if (row.code < kOpkPluginBase) {
+            error = Problem(L"BIN2014", row.plugin,
+                            L"方法表把内核号 " + std::to_wstring(row.code) +
+                            L" 绑到了插件方法 “" + row.name + L"” 上",
+                            L"这是编译器的问题：重新 --compile 一次");
+            return false;
+        }
+        for (std::size_t k = 0; k < i; ++k) {
+            if (table[k].code == row.code) {
+                error = Problem(L"PLG5007", row.plugin,
+                                L"这份 .wmb 把两个方法绑到了同一个号 " +
+                                std::to_wstring(row.code) + L" 上（“" + table[k].name +
+                                L"” 和 “" + row.name + L"”）",
+                                L"一个方法号只能有一个方法：重新 --compile 一次");
+                return false;
+            }
+            if (SameName(table[k].plugin, row.plugin) && SameName(table[k].name, row.name)) {
+                error = Problem(L"PLG5007", row.plugin,
+                                L"这份 .wmb 把方法 “" + row.plugin + L"." + row.name +
+                                L"” 绑到了两个号上（" + std::to_wstring(table[k].code) +
+                                L" 和 " + std::to_wstring(row.code) + L"）",
+                                L"一个方法只能有一个号：重新 --compile 一次");
+                return false;
+            }
+        }
+        Plugin* plugin = FindKnown(row.plugin);
+        if (plugin == nullptr) {
+            error = Problem(L"PLG5001", row.plugin,
+                            L"这份 .wmb 把编译方法 “" + row.name + L"” 交给插件 “" +
+                            row.plugin + L"”，但程序里没有安装这个插件",
+                            L"把那个插件放进 plugins\\ 并登记，或者重新编译一份不带它的谱面");
+            return false;
+        }
+        const Entry* entry = nullptr;
+        for (const Entry& e : plugin->entries) {
+            if (e.kind == Kind::Method && SameName(e.name, row.name)) {
+                entry = &e;
+                break;
+            }
+        }
+        if (entry == nullptr || entry->drive == nullptr) {
+            error = Problem(L"PLG5006", row.plugin,
+                            L"这份 .wmb 要插件 “" + row.plugin + L"” 用方法 “" + row.name +
+                            L"” 驱动事件，但装着的这个插件没有提供它",
+                            L"换上编译时用的那个插件，或者用当前插件重新 --compile");
+            return false;
+        }
+        if (VersionCode(plugin->version) < row.version) {
+            PluginVersion want;
+            want.parts.push_back(row.version / 100);
+            want.parts.push_back(row.version % 100);
+            want.any = false;
+            error = Problem(L"PLG5003", row.plugin,
+                            L"这份 .wmb 的 “" + row.name + L"” 是按插件 “" + row.plugin +
+                            L"” 的 " + DescribePluginVersion(want) + L" 编译的，装的是 " +
+                            plugin->versionText,
+                            L"换上满足要求的 DLL，或者用当前版本重新编译谱面");
+            return false;
+        }
+        MethodBinding binding;
+        binding.code = row.code;
+        binding.fn = entry->drive;
+        binding.user = entry->user;
+        binding.plugin = row.plugin;
+        binding.method = row.name;
+        out.push_back(std::move(binding));
+    }
+    return true;
+}
+
+const MethodBinding* MethodAt(std::uint8_t code) {
+    for (const MethodBinding& b : MethodList()) {
+        if (b.code == code) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+void ClearMethods() { MethodList().clear(); }
 
 bool BuildShape(const std::wstring& name, const std::vector<std::pair<std::wstring,
                 std::wstring>>& params, std::vector<platform::PathOp>& out,

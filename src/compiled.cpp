@@ -57,6 +57,18 @@ bool Bound(const std::vector<CompiledHandler>& handlers, uint16_t action) {
     return false;
 }
 
+// The same question for a method number: the file has to say which plugin's
+// method a row is carried out by, or playback would reach a number with nobody
+// behind it.
+bool MethodBound(const std::vector<CompiledMethod>& methods, uint8_t code) {
+    for (const CompiledMethod& m : methods) {
+        if (m.code == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // v15 kept "what" and "how" in one number. A v15 file is read through this, so
 // the rest of the program only ever sees the split form. 0x0001..0x0004 were
 // the four ways of carrying out a set; the rest were actions that only ever
@@ -420,7 +432,7 @@ void SimplifyTrack(std::vector<ShapeKey>& track, double tol) {
 }
 
 constexpr uint32_t kMagic = 0x31424D57;   // "WMB1"
-constexpr uint32_t kVersion = 17;
+constexpr uint32_t kVersion = 18;
 
 int Round(double v) {
     return static_cast<int>(std::lround(v));
@@ -588,6 +600,7 @@ uint32_t RowOf(double ms, double step, uint32_t lastRow) {
 void BuildEventTable(const Chart& chart, CompiledChart& out) {
     struct Draft {
         double   timeMs = 0.0;
+        double   endMs = 0.0;        // v18: where the event stops; 0 = same as time
         size_t   order = 0;          // emission order, the last tie-break
         size_t   line = 0;           // the line that wrote it
         int      operation = 0;      // =[operation:N], 0 = none
@@ -682,11 +695,23 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
             }
             Draft d;
             d.timeMs = h.timeMs;
+            d.endMs = h.endMs;
             d.order = drafts.size();
             d.line = h.line;
             d.operation = h.operation;
             d.action = action;
             d.opcode = h.opcode;
+            // A statement that named a method in `<compile=…>` gets the number the
+            // method table just gave that (plugin, method). The number is the
+            // file's, so the chart reads the same however the plugins were loaded.
+            if (!h.methodName.empty()) {
+                for (const CompiledMethod& m : out.methods) {
+                    if (m.plugin == h.methodPlugin && m.name == h.methodName) {
+                        d.opcode = m.code;
+                        break;
+                    }
+                }
+            }
             d.flags = h.flags;
             d.targetKind = h.targetKind;
             d.targetIndex = h.targetIndex;
@@ -782,6 +807,7 @@ void BuildEventTable(const Chart& chart, CompiledChart& out) {
         ev.flags = d.flags;
         ev.targetKind = d.targetKind;
         ev.timeMs = d.timeMs;
+        ev.endMs = (d.endMs > d.timeMs) ? d.endMs : d.timeMs;
         ev.targetIndex = d.targetIndex;
         ev.property = d.property;
         ev.rowFrom = d.rowFrom;
@@ -839,6 +865,22 @@ CompiledChart CompileChart(const Chart& chart, double stepMs) {
         }
         std::wstring why;
         AssignHandlers(uses, out.handlers, why);
+    }
+
+    // v18: the method table, before the rows that point into it, for the same
+    // reason as above -- and with the same guarantee. A statement that names a
+    // method in `<compile=…>` reaches the table here; everything else keeps the
+    // kernel's own opcode.
+    {
+        std::vector<MethodUse> uses;
+        uses.reserve(chart.handlerEvents.size());
+        for (const HandlerEvent& h : chart.handlerEvents) {
+            if (!h.methodName.empty()) {
+                uses.push_back(MethodUse{ h.methodPlugin, h.methodName, h.methodVersion });
+            }
+        }
+        std::wstring why;
+        AssignMethods(uses, out.methods, why);
     }
 
     for (const ChartColor& c : chart.colors) {
@@ -1204,6 +1246,51 @@ bool AssignHandlers(const std::vector<HandlerUse>& uses,
     return true;
 }
 
+bool AssignMethods(const std::vector<MethodUse>& uses,
+                   std::vector<CompiledMethod>& table, std::wstring& error) {
+    table.clear();
+    const auto same = [](const std::wstring& a, const std::wstring& b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const wchar_t x = (a[i] >= L'A' && a[i] <= L'Z') ? a[i] + 32 : a[i];
+            const wchar_t y = (b[i] >= L'A' && b[i] <= L'Z') ? b[i] + 32 : b[i];
+            if (x != y) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (const MethodUse& use : uses) {
+        bool known = false;
+        for (const CompiledMethod& row : table) {
+            if (same(row.plugin, use.plugin) && same(row.name, use.name)) {
+                known = true;
+                break;
+            }
+        }
+        if (known) {
+            continue;
+        }
+        const std::size_t room = static_cast<std::size_t>(kOpkPluginLast) -
+                                 static_cast<std::size_t>(kOpkPluginBase) + 1;
+        if (table.size() >= room) {
+            error = L"错误 WM6013: 这份谱面用到的编译方法超过 " + std::to_wstring(room) +
+                    L" 种，方法号段放不下";
+            table.clear();
+            return false;
+        }
+        CompiledMethod row;
+        row.code = static_cast<std::uint8_t>(kOpkPluginBase + table.size());
+        row.plugin = use.plugin;
+        row.name = use.name;
+        row.version = use.version;
+        table.push_back(std::move(row));
+    }
+    return true;
+}
+
 bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wstring& error) {
     std::vector<uint8_t> out;
     out.reserve(64 + chart.windows.size() * 64);
@@ -1413,6 +1500,10 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
     // v17 puts the content in the record: property (which parameter) and the row
     // pair it owns. Twelve more bytes, and a kernel event can be read without
     // touching the payload pool at all.
+    //
+    // v18 adds the other end of the row: `endMs`. A way of carrying an event out
+    // that runs for a while -- a tween, a plugin method -- needs a stop as much
+    // as a start, and until now the file only ever said when to begin.
     PutU32(out, static_cast<uint32_t>(chart.events.size()));
     for (const CompiledEvent& ev : chart.events) {
         PutU32(out, ev.id);
@@ -1422,6 +1513,12 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutU8(out, ev.flags);
         PutU8(out, ev.targetKind);
         PutF64(out, ev.timeMs);
+        // A chart built by hand -- a test, or a generator -- may leave `endMs` at
+        // zero. Writing that would be writing a span that ends before it starts,
+        // and a reader is right to refuse it; "no end" is not a fact a file can
+        // carry, so it becomes the only honest answer: this event stops where it
+        // begins.
+        PutF64(out, ev.endMs > ev.timeMs ? ev.endMs : ev.timeMs);
         PutU32(out, ev.targetIndex);
         PutU32(out, ev.property);
         PutU32(out, ev.rowFrom);
@@ -1457,6 +1554,34 @@ bool SaveCompiled(const CompiledChart& chart, const std::wstring& path, std::wst
         PutWString(out, h.plugin);
         PutWString(out, h.verb);
         PutI32(out, h.version);
+    }
+
+    // v18: the method table, the same shape for the same reason. A method number
+    // only means something next to the name it was bound to, and that pairing has
+    // to travel with the file -- a reader that had to guess from the plugins
+    // installed would play two different animations from one file.
+    PutU32(out, static_cast<uint32_t>(chart.methods.size()));
+    for (size_t i = 0; i < chart.methods.size(); ++i) {
+        const CompiledMethod& m = chart.methods[i];
+        // 1..4 are the kernel's own ways and are never written here; a row in
+        // that range would let a plugin rename `once`, which is the one thing the
+        // fixed numbers exist to prevent.
+        if (m.code < kOpkPluginBase) {
+            error = BinFail(L"BIN2014", path, L"方法表里的号落在内核段：" +
+                            std::to_wstring(m.code), L"这是编译器的问题，不是谱面的问题");
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (chart.methods[k].code == m.code) {
+                error = BinFail(L"BIN2014", path, L"两个方法用同一个号：" +
+                                std::to_wstring(m.code), L"这是编译器的问题，不是谱面的问题");
+                return false;
+            }
+        }
+        PutU32(out, m.code);
+        PutWString(out, m.plugin);
+        PutWString(out, m.name);
+        PutI32(out, m.version);
     }
 
     FILE* fp = nullptr;
@@ -2002,6 +2127,9 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
         // property / rowFrom / rowTo, so everything above this line sees one shape.
         const bool split = version >= 16;
         const bool content = version >= 17;
+        // v18 adds `endMs` after `timeMs`. An older file never had a span, so its
+        // rows get the only honest answer: the event stops where it starts.
+        const bool spanned = version >= 18;
         uint32_t events = 0;
         if (!Reader(in, pos, events) || events > 1000000u) {
             error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（条数不正常）", L"文件被截断或改坏了，重新 --compile");
@@ -2025,7 +2153,9 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
                 ok = Reader(in, pos, id) && ReaderU8(in, pos, opLo) &&
                      ReaderU8(in, pos, opHi) && ReaderU8(in, pos, how) &&
                      ReaderU8(in, pos, flags) && ReaderU8(in, pos, kind) &&
-                     ReaderF64(in, pos, ev.timeMs) && Reader(in, pos, targetIndex) &&
+                     ReaderF64(in, pos, ev.timeMs) &&
+                     (!spanned || ReaderF64(in, pos, ev.endMs)) &&
+                     Reader(in, pos, targetIndex) &&
                      Reader(in, pos, ev.property) && Reader(in, pos, ev.rowFrom) &&
                      Reader(in, pos, ev.rowTo) && Reader(in, pos, payload) &&
                      Reader(in, pos, payloadLen) && Reader(in, pos, reserved);
@@ -2060,6 +2190,9 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             ev.targetIndex = targetIndex;
             ev.payload = payload;
             ev.payloadLen = payloadLen;
+            if (!spanned) {
+                ev.endMs = ev.timeMs;
+            }
             c.events.push_back(ev);
         }
         uint32_t poolSize = 0;
@@ -2136,6 +2269,30 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             h.action = static_cast<uint16_t>(code);
             c.handlers.push_back(std::move(h));
         }
+        if (spanned) {
+            uint32_t methods = 0;
+            if (!Reader(in, pos, methods) || methods > 256u) {
+                error = BinFail(L"BIN2010", path, L"编译文件的方法表损坏", L"文件被截断或改坏了，重新 --compile");
+                return false;
+            }
+            c.methods.reserve(methods);
+            for (uint32_t i = 0; i < methods; ++i) {
+                uint32_t code = 0;
+                CompiledMethod m;
+                if (!Reader(in, pos, code) || !ReaderWString(in, pos, m.plugin) ||
+                    !ReaderWString(in, pos, m.name) || !ReaderI32(in, pos, m.version)) {
+                    error = BinFail(L"BIN2010", path, L"编译文件的方法表损坏", L"文件被截断或改坏了，重新 --compile");
+                    return false;
+                }
+                if (code < kOpkPluginBase || code > kOpkPluginLast) {
+                    error = BinFail(L"BIN2010", path, L"方法表的号不在方法段：" + std::to_wstring(code),
+                                    L"文件被改坏了，重新 --compile");
+                    return false;
+                }
+                m.code = static_cast<std::uint8_t>(code);
+                c.methods.push_back(std::move(m));
+            }
+        }
         if (declaredEvents != c.events.size()) {
             error = BinFail(L"BIN2010", path, L"事件条数与文件头对不上（头说 " +
                                 std::to_wstring(declaredEvents) + L"，表里 " +
@@ -2158,7 +2315,10 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             const bool badTarget = ev.id == 0 || ev.targetKind > kTargetEvent;
             const bool badPayload = ev.payload > c.payloadPool.size() ||
                                     c.payloadPool.size() - ev.payload < ev.payloadLen;
-            if (badTime || badTarget || badPayload) {
+            // A span that ends before it starts is a file that has lost a number,
+            // and a driver walking it would either never be called or never stop.
+            const bool badSpan = !(ev.endMs >= ev.timeMs);
+            if (badTime || badTarget || badPayload || badSpan) {
                 error = BinFail(L"BIN2010", path, L"编译文件的事件表损坏（第 " +
                                     std::to_wstring(ev.id) + L" 条：时刻、目标或参数越界）",
                                 L"文件被截断或改坏了，重新 --compile");
@@ -2167,6 +2327,13 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             if (ev.action >= kActPluginBase && !Bound(c.handlers, ev.action)) {
                 error = BinFail(L"BIN2010", path, L"事件用了没登记的插件码 " +
                                     std::to_wstring(ev.action),
+                                L"文件被改坏了，重新 --compile");
+                return false;
+            }
+            if (ev.opcode >= kOpkPluginBase && !MethodBound(c.methods, ev.opcode)) {
+                error = BinFail(L"BIN2010", path,
+                                L"事件 " + std::to_wstring(ev.id) + L" 用了没登记的方法号 " +
+                                    std::to_wstring(ev.opcode),
                                 L"文件被改坏了，重新 --compile");
                 return false;
             }
@@ -2182,8 +2349,8 @@ bool LoadCompiled(const std::wstring& path, CompiledChart& chart, std::wstring& 
             // of the opaque payload. An event that claims to read rows but names
             // neither is damaged, however well its offsets land.
             if (ev.action == kActSet && ev.opcode == kOpkSample) {
-                const bool badSpan = ev.property == 0 || ev.rowTo < ev.rowFrom;
-                if (badSpan) {
+                const bool badRows = ev.property == 0 || ev.rowTo < ev.rowFrom;
+                if (badRows) {
                     error = BinFail(L"BIN2010", path, L"事件表里的采样跨度不成立（第 " +
                                         std::to_wstring(ev.id) + L" 条）",
                                     L"文件被改坏了，重新 --compile");

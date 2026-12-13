@@ -603,6 +603,11 @@ struct ChartObject {
 struct HandlerEvent {
     std::size_t   line = 0;
     double        timeMs = 0.0;
+    // Where it stops. Equal to the start for a way that happens at one moment;
+    // the end of the scope for a method that runs, because a span has to come from
+    // somewhere and the block is the only thing in the language that already says
+    // how long something lasts.
+    double        endMs = 0.0;
     int           operation = 0;
     // Which block it sat in, so the moment can be resolved once every other
     // statement has been timed. 0 = top level (and therefore 0 ms).
@@ -611,6 +616,11 @@ struct HandlerEvent {
     std::wstring  verb;
     int           versionCode = 0;   // major * 100 + minor, as the file records it
     std::uint8_t  opcode = 0;        // how it is carried out: 1 once / 2 tween / 3 sample / 4 eval
+    // …or a plugin method, when <compile=…> named one. The number is not known
+    // here: the compiler hands out 0x10 upward while it builds the method table.
+    std::wstring  methodPlugin;
+    std::wstring  methodName;
+    int           methodVersion = 0;
     std::uint8_t  flags = 0;         // the declaration's seek behaviour
     std::uint8_t  targetKind = 0;
     std::uint32_t targetIndex = 0;

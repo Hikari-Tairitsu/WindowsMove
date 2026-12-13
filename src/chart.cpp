@@ -799,6 +799,10 @@ struct ClockMark {
     double           offset = 0.5;
     CompileMode      compile = CompileMode::Auto;   // <compile=…>
     bool             hasCompile = false;
+    // <compile=…> naming a plugin method instead of one of the kernel's four
+    // ways. The two are exclusive: a name is either `sample`/`tween`/`eval`/`auto`
+    // (the kernel's) or somebody's method (a plugin's), never both.
+    std::wstring     compileName;
 };
 
 // "(window, 2)" / "(object, 5)" / "window(1)" / "object(3)" / "screen"
@@ -1011,18 +1015,43 @@ bool ParseMark(const std::wstring& inside, ClockMark& mark, size_t line, std::ws
             // is what the choice really is -- not a style hint.
             std::wstring v = Lower(value);
             Trim(v);
-            if (v.empty() || v == L"auto" || v == L"default") {
+            if (v.empty() || v == L"auto" || v == L"default" || v == L"once") {
                 mark.compile = CompileMode::Auto;
+                mark.compileName.clear();
             } else if (v == L"sample" || v == L"table" || v == L"bake") {
                 mark.compile = CompileMode::Sample;
+                mark.compileName.clear();
             } else if (v == L"tween" || v == L"span" || v == L"interp") {
                 mark.compile = CompileMode::Tween;
+                mark.compileName.clear();
             } else if (v == L"eval" || v == L"live" || v == L"runtime") {
                 mark.compile = CompileMode::Eval;
+                mark.compileName.clear();
             } else {
-                error = AtCode(L"WM1007", line, L"<compile=…> 只认 auto / sample / tween / eval，“" +
-                                                      value + L"” 不是这四种之一");
-                return false;
+                // Not one of the kernel's four, so it is a name a plugin gave its
+                // own way of carrying an event out. Resolved here rather than at
+                // compile time so the error carries the line that wrote it, and so
+                // "needs a #plugin line" is told apart from "no such method".
+                plugins::MethodSource source;
+                std::wstring why;
+                std::wstring trimmed = value;
+                Trim(trimmed);
+                if (!plugins::FindMethod(trimmed, source, why)) {
+                    std::wstring names;
+                    for (const std::wstring& one : plugins::ActiveMethodNames()) {
+                        if (!names.empty()) names += L", ";
+                        names += one;
+                    }
+                    error = AtCode(L"WM1007", line,
+                                   L"<compile=…> 只认 auto / sample / tween / eval 和插件提供的编译"
+                                   L"方法，“" + value + L"” 不在其中" +
+                                       (why.empty() ? std::wstring() : L"：" + why) +
+                                       (names.empty() ? std::wstring()
+                                                      : L"（现在可用的方法：" + names + L"）"));
+                    return false;
+                }
+                mark.compile = CompileMode::Auto;
+                mark.compileName = source.name;
             }
             mark.hasCompile = true;
         } else {
@@ -1592,6 +1621,17 @@ struct Call {
     // <compile=…>, written on this statement or inherited from its block. Auto
     // means "the compiler picks the highest-priority way it implements".
     CompileMode  compile = CompileMode::Auto;
+    // The method name when <compile=…> named a plugin's way instead of one of the
+    // kernel's four; empty otherwise. Only a handler event can be carried out by a
+    // method: it is a way of running an event, and every other statement is baked
+    // into rows before playback ever sees it.
+    std::wstring compileName;
+    // …and whether it was written on this statement rather than inherited from its
+    // block. A block may say "the events in here run by `wobble`" and still hold
+    // the animation those events drive; a statement that bakes is not an event, so
+    // inheritance stops at it -- but `<compile=wobble>` written on a `move` is the
+    // author asking for something that cannot happen, and that is refused.
+    bool         compileNameExplicit = false;
     // The block this statement sits in, 0 = top level. Only a handler event asks
     // -- its moment is the start of its scope, and that is resolved after every
     // other statement has been timed.
@@ -3925,6 +3965,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         double           offset = 0.5;
         CompileMode      compile = CompileMode::Auto;   // <compile=…>
         bool             hasCompile = false;
+        std::wstring     compileName;                // …a plugin method's name, when it named one
         bool             hasGroup = false;
         int              group = 0;
     };
@@ -3967,6 +4008,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             it.offset = mark.offset;
             it.compile = mark.compile;
             it.hasCompile = mark.hasCompile;
+            it.compileName = mark.compileName;
             it.hasGroup = tg.number != 0;   // =[group:N] in the brackets, never in <…>
             it.group = tg.number;
             return it;
@@ -4344,6 +4386,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         double           offset = 0.5;
         CompileMode      compile = CompileMode::Auto;   // <compile=…>
         bool             hasCompile = false;
+        std::wstring     compileName;                // …a plugin method's name, when it named one
         bool             hasGroup = false;
         int              group = 0;
         // Which scope this block is, for the one question only a scope can answer:
@@ -4370,6 +4413,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     CoordSystem      pendingTo{};
     CompileMode      pendingCompile = CompileMode::Auto;   // <compile=…> of the next statement
     bool             pendingHasCompile = false;
+    std::wstring     pendingCompileName;
 
     for (size_t i = 0; i < items.size(); ++i) {
         Item& item = items[i];
@@ -4384,6 +4428,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             pendingTo = item.toCoord;
             pendingCompile = item.compile;
             pendingHasCompile = item.hasCompile;
+            pendingCompileName = item.compileName;
             continue;
         }
         if (item.kind == ItemKind::OpenGroup) {
@@ -4431,14 +4476,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             // line, or on the line above it, or from the enclosing block.
             CompileMode blockCompile = CompileMode::Auto;
             bool blockHasCompile = false;
+            std::wstring blockCompileName;
             if (item.hasCompile) {
                 blockCompile = item.compile;
+                blockCompileName = item.compileName;
                 blockHasCompile = true;
             } else if (pendingHasCompile) {
                 blockCompile = pendingCompile;
+                blockCompileName = pendingCompileName;
                 blockHasCompile = true;
             } else if (!blocks.empty() && blocks.back().hasCompile) {
                 blockCompile = blocks.back().compile;
+                blockCompileName = blocks.back().compileName;
                 blockHasCompile = true;
             }
             pendingHasClock = false;
@@ -4454,6 +4503,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             nb.offset = item.offset;
             nb.compile = blockCompile;
             nb.hasCompile = blockHasCompile;
+            nb.compileName = blockCompileName;
             nb.hasGroup = item.hasGroup;
             nb.group = item.group;
             nb.serial = nextBlockSerial++;
@@ -4529,6 +4579,7 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             // on the left block carries to the right one.
             second.compile = closed.compile;
             second.hasCompile = closed.hasCompile;
+            second.compileName = closed.compileName;
             pairIndex = index;
             pairBlocks = 2;   // A is closed; the block being opened is B
             blocks.push_back(second);
@@ -4588,11 +4639,18 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                    ? pendingCompile
                                    : (blocks.empty() ? CompileMode::Auto
                                                      : blocks.back().compile));
+        const std::wstring callCompileName =
+            item.hasCompile ? item.compileName
+                            : (pendingHasCompile
+                                   ? pendingCompileName
+                                   : (blocks.empty() ? std::wstring()
+                                                     : blocks.back().compileName));
         pendingHasClock = false;
         pendingWindows.clear();
         pendingHasReference = false;
         pendingHasTransform = false;
         pendingHasCompile = false;
+        pendingCompileName.clear();
 
         std::wstring statement = item.text;
         const size_t firstLine = item.line;
@@ -4768,6 +4826,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                  rawName, args, {}, callReference, callHasTransform, callWroteTransform, callFrom,
                  callTo };
         nc.compile = callCompile;
+        nc.compileName = callCompileName;
+        nc.compileNameExplicit = item.hasCompile && !item.compileName.empty();
         nc.block = blocks.empty() ? 0 : blocks.back().serial;
         if (!blocks.empty() && blocks.back().transform >= 0) {
             nc.transform = blocks.back().transform;
@@ -5130,7 +5190,24 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             // player cannot drive it, not that the plugin refused.
             const std::uint16_t supported = plugins::HandlerOpcodeSupport();
             std::uint8_t opcode = 1;
-            if (call.compile != CompileMode::Auto) {
+            plugins::MethodSource method;
+            if (!call.compileName.empty()) {
+                // A method the chart named. It is a plugin's, so the number is not
+                // decided here: the compiler will hand out 0x10 upward while it
+                // writes the method table, and this row is filled in then. Nothing
+                // is asked of the player's mask either -- the mask says which of
+                // the kernel's own ways can be driven, and a method arrives with
+                // the driver that carries it.
+                std::wstring methodWhy;
+                if (!plugins::FindMethod(call.compileName, method, methodWhy)) {
+                    error = AtCode(L"WM1007", call.line, methodWhy.empty()
+                                                          ? L"<compile=…> 要的方法 “" +
+                                                                call.compileName + L"” 找不到了"
+                                                          : methodWhy);
+                    return false;
+                }
+                opcode = 0;   // filled from the method table during compilation
+            } else if (call.compile != CompileMode::Auto) {
                 const std::uint8_t wanted = (call.compile == CompileMode::Sample) ? 3
                                            : (call.compile == CompileMode::Tween) ? 2
                                                                                   : 4;
@@ -5347,6 +5424,9 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             made.versionCode = plugins::PackPluginVersion(source.version);
             made.opcode = opcode;
             made.flags = decl.flags;
+            made.methodPlugin = method.plugin;
+            made.methodName = method.name;
+            made.methodVersion = plugins::PackPluginVersion(method.version);
             // What it is addressed to. A statement scoped to windows speaks for
             // the first of them; an unscoped one is addressed to nothing, which a
             // handler is expected to refuse rather than guess at.
@@ -5375,6 +5455,25 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // by quietly baking samples would be the worst outcome: the chart says one
     // thing, the file does another, and nothing ever tells anyone.
     for (const Call& call : calls) {
+        // A method written on a block reaches every statement inside it -- including
+        // the animation those events drive. Only the events can honour it; a
+        // statement that bakes has nothing to drive, so it goes on baking and the
+        // name costs it nothing. Written on the statement itself, the same name is
+        // the author asking for something that cannot happen, and that is refused.
+        if (!call.compileName.empty() && !call.compileNameExplicit) {
+            continue;
+        }
+        if (!call.compileName.empty()) {
+            // Everything a handler event says has been taken out of `calls` by now.
+            // What is left is a statement that bakes into rows, and a method is a
+            // way of running an event -- there would be nothing left for it to
+            // drive once the rows were written.
+            error = AtCode(L"WM1007", call.line,
+                           L"“" + call.name + L"” 不能用 <compile=" + call.compileName +
+                               L">：编译方法只作用于插件事件（handler 动词），" +
+                               L"因为它是播放时驱动事件的方式，而普通语句在播放前就烘成了采样行");
+            return false;
+        }
         if (call.compile != CompileMode::Tween && call.compile != CompileMode::Eval) {
             continue;
         }
@@ -8204,36 +8303,60 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // level itself, start at 0 ms.
     if (!chart.handlerEvents.empty()) {
         std::map<size_t, double> firstAtLine;
-        const auto note = [&](size_t line, double ms) {
+        std::map<size_t, double> lastAtLine;
+        const auto note = [&](size_t line, double from, double to) {
             const auto it = firstAtLine.find(line);
-            if (it == firstAtLine.end() || ms < it->second) {
-                firstAtLine[line] = ms;
+            if (it == firstAtLine.end() || from < it->second) {
+                firstAtLine[line] = from;
+            }
+            const auto end = lastAtLine.find(line);
+            if (end == lastAtLine.end() || to > end->second) {
+                lastAtLine[line] = to;
             }
         };
         for (const Clock& c : chart.clocks) {
-            for (const MoveSegment& m : c.moves) note(m.line, m.masterStartMs);
-            for (const SizeSegment& s : c.sizes) note(s.line, s.masterStartMs);
-            for (const WindowParamSegment& p : c.winParams) note(p.line, p.masterStartMs);
-            for (const ObjectParamSegment& p : c.objParams) note(p.line, p.masterStartMs);
-            for (const ObjectShowSegment& s : c.shows) note(s.line, s.masterStartMs);
-            for (const ParamSegment& p : c.params) note(p.line, p.startMs);
+            for (const MoveSegment& m : c.moves) note(m.line, m.masterStartMs, m.masterEndMs);
+            for (const SizeSegment& s : c.sizes) note(s.line, s.masterStartMs, s.masterEndMs);
+            for (const WindowParamSegment& p : c.winParams) {
+                note(p.line, p.masterStartMs, p.masterEndMs);
+            }
+            for (const ObjectParamSegment& p : c.objParams) {
+                note(p.line, p.masterStartMs, p.masterEndMs);
+            }
+            for (const ObjectShowSegment& s : c.shows) note(s.line, s.masterStartMs, s.masterEndMs);
+            for (const ParamSegment& p : c.params) note(p.line, p.startMs, p.endMs);
         }
         for (HandlerEvent& ev : chart.handlerEvents) {
             ev.timeMs = 0.0;
+            ev.endMs = 0.0;
             if (ev.block <= 0 || static_cast<size_t>(ev.block) > blockLines.size()) {
                 continue;
             }
             const std::pair<size_t, size_t>& span =
                 blockLines[static_cast<size_t>(ev.block - 1)];
             bool any = false;
+            double last = 0.0;
             for (const auto& one : firstAtLine) {
                 if (one.first < span.first || one.first > span.second) {
                     continue;
                 }
                 if (!any || one.second < ev.timeMs) {
                     ev.timeMs = one.second;
-                    any = true;
                 }
+                const auto end = lastAtLine.find(one.first);
+                const double stop = (end == lastAtLine.end()) ? one.second : end->second;
+                if (!any || stop > last) {
+                    last = stop;
+                }
+                any = true;
+            }
+            // The other end of the same block, and only for an event that runs:
+            // a method is driven while the playhead is inside [start, end), and the
+            // block is the one thing in the language that already says how long
+            // something lasts. An event that happens at one moment would be lying
+            // if it claimed a span, so it keeps end == start.
+            if (!ev.methodName.empty() && any && last > ev.timeMs) {
+                ev.endMs = last;
             }
         }
     }

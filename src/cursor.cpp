@@ -101,6 +101,7 @@ void EventCursor::Bind(const CompiledChart* chart) {
 void EventCursor::Reset() {
     index_ = 0;
     lastMs_ = 0.0;
+    active_.clear();
 }
 
 bool EventCursor::Advance(double positionMs, CursorOutcome& out) {
@@ -119,6 +120,7 @@ bool EventCursor::Seek(double positionMs, CursorOutcome& out) {
     }
     index_ = 0;
     lastMs_ = 0.0;
+    active_.clear();
     return Walk(positionMs, true, out);
 }
 
@@ -139,7 +141,8 @@ bool EventCursor::Walk(double positionMs, bool rebuild, CursorOutcome& out) {
     }
 
     while (index_ < rows.size() && rows[index_].timeMs <= positionMs + kDueSlack) {
-        const CompiledEvent& ev = rows[index_++];
+        const std::size_t at = index_++;
+        const CompiledEvent& ev = rows[at];
         if (rebuild) {
             // Rebuilding is not replaying the experience: an action that touches
             // the outside world must not happen twice, and a pure one has no
@@ -147,16 +150,67 @@ bool EventCursor::Walk(double positionMs, bool rebuild, CursorOutcome& out) {
             if ((ev.flags & kEventExternal) != 0) {
                 continue;
             }
-            if ((ev.flags & kEventPure) != 0 && ev.opcode != kOpkOnce) {
+            if ((ev.flags & kEventPure) != 0 && ev.opcode != kOpkOnce &&
+                ev.opcode < kOpkPluginBase) {
                 continue;
             }
+        }
+        // A span is not fired, it is entered: the frame that crosses the start is
+        // already inside it, so DriveActive below is what calls the driver -- this
+        // frame, and every frame until the end.
+        if (ev.opcode >= kOpkPluginBase) {
+            bool already = false;
+            for (const std::size_t seen : active_) {
+                if (seen == at) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already) {
+                active_.push_back(at);
+            }
+            continue;
         }
         if (!Fire(ev, positionMs, rebuild, out)) {
             return false;
         }
     }
+    // Everything the playhead is still inside of gets its frame. Done after the
+    // walk so an event that starts and a span that is already running are drawn
+    // from the same `positionMs`, and so a driver always sees a later time than
+    // the one before it.
+    if (!DriveActive(positionMs, out)) {
+        return false;
+    }
     lastMs_ = positionMs;
     return out.ok;
+}
+
+bool EventCursor::DriveActive(double positionMs, CursorOutcome& out) {
+    const std::vector<CompiledEvent>& rows = chart_->events;
+    for (std::size_t k = 0; k < active_.size();) {
+        const CompiledEvent& ev = rows[active_[k]];
+        // `endMs` is exclusive: the frame that lands exactly on it is the first
+        // frame the event is over, and driving it there would double a step.
+        if (positionMs >= ev.endMs) {
+            active_.erase(active_.begin() + static_cast<std::ptrdiff_t>(k));
+            continue;
+        }
+        const plugins::MethodBinding* binding = plugins::MethodAt(ev.opcode);
+        if (binding == nullptr) {
+            out.ok = false;
+            out.code = L"RUN3007";
+            out.text = L"RUN3007 事件 " + Number(ev.id) + L" 要用的编译方法 " +
+                       Number(ev.opcode) + L" 没有绑定：这份 .wmb 的方法表里没有它";
+            return false;
+        }
+        if (!Deliver(ev, positionMs, binding->fn, binding->user, binding->plugin,
+                     binding->method, true, out)) {
+            return false;
+        }
+        ++k;
+    }
+    return true;
 }
 
 bool EventCursor::Fire(const CompiledEvent& ev, double nowMs, bool rebuild, CursorOutcome& out) {
@@ -169,53 +223,8 @@ bool EventCursor::Fire(const CompiledEvent& ev, double nowMs, bool rebuild, Curs
                        L" 没有绑定：这份 .wmb 的 handler 表里没有它";
             return false;
         }
-
-        WmEvent event{};
-        event.id = ev.id;
-        event.action = ev.action;
-        event.opcode = ev.opcode;
-        event.flags = ev.flags;
-        event.targetKind = ev.targetKind;
-        event.targetIndex = ev.targetIndex;
-        event.timeMs = ev.timeMs;
-        if (ev.payloadLen > 0 &&
-            static_cast<std::size_t>(ev.payload) + ev.payloadLen <= chart_->payloadPool.size()) {
-            event.payload = chart_->payloadPool.data() + ev.payload;
-            event.payloadLen = ev.payloadLen;
-        }
-
-        WmClock clock{};
-        clock.nowMs = nowMs;
-        clock.deltaMs = 0.0;
-        clock.durationMs = 0.0;
-        clock.seed = chart_->seedValue;
-
-        EmitSink sink;
-        sink.targetKind = ev.targetKind;
-        sink.targetIndex = ev.targetIndex;
-        sink.out = &out.emitted;
-        WmOut writer{};
-        writer.user = &sink;
-        writer.emit_number = &EmitNumber;
-        writer.emit_chunk = nullptr;
-
-        wchar_t why[512] = L"";
-        WmError error{};
-        error.text = why;
-        error.capacity = 512;
-        error.code = nullptr;
-
-        ++out.called;
-        const int carried = binding->fn(binding->user, &event, &clock, &writer, &error);
-        if (carried == 0) {
-            ++out.failed;
-            out.ok = false;
-            out.code = L"RUN3003";
-            out.text = L"RUN3003 插件 “" + binding->plugin + L"” 的动词 “" + binding->verb +
-                       L"” 执行失败" + (why[0] != L'\0' ? (L"：" + std::wstring(why)) : L"");
-            return false;
-        }
-        return true;
+        return Deliver(ev, nowMs, binding->fn, binding->user, binding->plugin,
+                       binding->verb, false, out);
     }
 
     switch (ev.action) {
@@ -253,6 +262,62 @@ bool EventCursor::FireById(std::uint32_t id, double nowMs, bool rebuild, CursorO
     out.code = L"RUN3004";
     out.text = L"RUN3004 事件要调用的目标不存在：id " + Number(id);
     return false;
+}
+
+bool EventCursor::Deliver(const CompiledEvent& ev, double nowMs, WmHandlerFn fn, void* user,
+                          const std::wstring& plugin, const std::wstring& name, bool isMethod,
+                          CursorOutcome& out) {
+    WmEvent event{};
+    event.id = ev.id;
+    event.action = ev.action;
+    event.opcode = ev.opcode;
+    event.flags = ev.flags;
+    event.targetKind = ev.targetKind;
+    event.targetIndex = ev.targetIndex;
+    event.timeMs = ev.timeMs;
+    event.endMs = ev.endMs;
+    if (ev.payloadLen > 0 &&
+        static_cast<std::size_t>(ev.payload) + ev.payloadLen <= chart_->payloadPool.size()) {
+        event.payload = chart_->payloadPool.data() + ev.payload;
+        event.payloadLen = ev.payloadLen;
+    }
+
+    WmClock clock{};
+    clock.nowMs = nowMs;
+    clock.deltaMs = 0.0;
+    // The span, which is what a driver needs to know how far through it is. Zero
+    // for everything that happens at one moment, so a handler sees the same 0 it
+    // has always seen.
+    clock.durationMs = (ev.endMs > ev.timeMs) ? (ev.endMs - ev.timeMs) : 0.0;
+    clock.seed = chart_->seedValue;
+
+    EmitSink sink;
+    sink.targetKind = ev.targetKind;
+    sink.targetIndex = ev.targetIndex;
+    sink.out = &out.emitted;
+    WmOut writer{};
+    writer.user = &sink;
+    writer.emit_number = &EmitNumber;
+    writer.emit_chunk = nullptr;
+
+    wchar_t why[512] = L"";
+    WmError error{};
+    error.text = why;
+    error.capacity = 512;
+    error.code = nullptr;
+
+    ++out.called;
+    const int carried = fn(user, &event, &clock, &writer, &error);
+    if (carried == 0) {
+        ++out.failed;
+        out.ok = false;
+        out.code = L"RUN3003";
+        out.text = std::wstring(L"RUN3003 插件 “") + plugin +
+                   (isMethod ? L"” 的编译方法 “" : L"” 的动词 “") + name +
+                   L"” 执行失败" + (why[0] != L'\0' ? (L"：" + std::wstring(why)) : L"");
+        return false;
+    }
+    return true;
 }
 
 }  // namespace wmove

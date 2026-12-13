@@ -1,4 +1,4 @@
-# 编译文件：事件表（.wmb v17）
+# 编译文件：事件表（.wmb v18）
 
 `v14` 及以前，`.wmb` 全是**表**：窗口采样表、对象采样表、形状轨道。播放器每一帧做的是「按 t 找到行，
 在两行之间插值」。谱面里写了什么、曲线是什么形状，编译期全部消失，只剩下行。
@@ -14,28 +14,31 @@
 
 这份文档只定格式与语义。文中标「拟」的编号都还没进 `kCodes`。
 
-**状态（2026-12-12）**：格式、读写、编译期产出、播放器游标、插件契约五件都已落地。
-`SaveCompiled` / `LoadCompiled` 写读四段新数据，装载校验与 `BIN2010`/`BIN2012`/`BIN2013` 已生效；
+**状态（2026-12-13）**：格式、读写、编译期产出、播放器游标、插件契约、方法通道六件都已落地。
+`SaveCompiled` / `LoadCompiled` 写读四段新数据，装载校验与 `BIN2010`/`BIN2012`/`BIN2013`/`BIN2014` 已生效；
 `CompileChart` 会为每个动画段按窗口发一条 `set` + `sample` 事件（`property` 说明改哪一半，`rowFrom`/`rowTo` 说明读哪一段行），
 按第 8 节的四级键排序；`src/cursor.cpp` 的 `EventCursor` 负责推进与分派，`--selftest` 覆盖了它；
 `v17` 起一条内核事件在记录里就说清自己改哪个参数、读哪些行，payload 只装插件参数。
-插件侧是 ABI 13：`WM_ENTRY_HANDLER`、`WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn`、
-`WmEventDecl`（插件只报动词、flags 与参数签名），注册期 `PLG3008`–`PLG3014` / `PLG3016` / `PLG3017`，
-装载期 handler 表装订（`BindHandlers`，报 `PLG5001` / `PLG5003` / `PLG5006` / `PLG5007`）。
-`RUN3001`–`RUN3006` 也进了码表。
-**还差一块**：`tween` / `eval` 乃至插件自带的做事方法都还没有驱动路径，`.wmb` 里的事件行也没有跨度，
-所以今天每条事件都是 `once`；对象还不能被事件对准（谱面里没有对象作用域），
-`emit_number` 因此落在窗口的 `x` / `y` / `width` / `height` 上，写别的名字是 `RUN3006`。
-`BIN2011` 已随「顺序自动推导」删除。
+插件侧是 ABI 14：`WM_ENTRY_HANDLER`（事件是什么）与 `WM_ENTRY_METHOD`（事件怎么走完）两条通道，
+`WmEvent` / `WmClock` / `WmOut` / `WmHandlerFn` / `WmDriveFn`、`WmEventDecl`（插件只报动词、flags 与参数签名），
+注册期 `PLG3008`–`PLG3014` / `PLG3016`–`PLG3021`，装载期 handler 表与方法表装订
+（`BindHandlers` / `BindMethods`，报 `PLG5001` / `PLG5003` / `PLG5006` / `PLG5007`）。
+`RUN3001`–`RUN3007` 也进了码表。
+**`v18` 给事件加了跨度**：每条记录带 `[timeMs, endMs)`，方法通道在跨度内逐帧调用插件的 `drive`，
+走到 `endMs` 就把它移出活动表；`once` 事件的 `endMs` 等于 `timeMs`。
+今天能被驱动的走法只有 `sample`（内核）与插件自己实现的方法；内核的 `tween` / `eval` 仍只被 `WM6011` 拒绝，
+因为它们的驱动还没写——`<compile=tween>` 报错时怪的是播放器，不是插件。
+对象还不能被事件对准（谱面里没有对象作用域），`emit_number` 因此落在窗口的 `x` / `y` / `width` / `height` 上，
+写别的名字是 `RUN3006`。`BIN2011` 已随「顺序自动推导」删除。
 
 ## 1. 版本与兼容
 
 | 项 | 值 |
 | --- | --- |
-| 文件版本 | `v17`（`kVersion = 17`，magic 仍是 `WMB1`） |
-| 插件 ABI | `11`（`WMOVE_PLUGIN_ABI`；`WmEntry` 的 `events` 是 `WmEventDecl` 数组，号按文件发；`WmEvent` 的 `action` 与 `opcode` 分家，见第 9 节） |
-| 读 | 认 `v2`–`v17`，`v17` 之前的事件表按旧编码翻译，`v14` 及以前当作空 |
-| 写 | 只写 `v17` |
+| 文件版本 | `v18`（`kVersion = 18`，magic 仍是 `WMB1`） |
+| 插件 ABI | `14`（`WMOVE_PLUGIN_ABI`；`WmEntry` 的 `events` 是 `WmEventDecl` 数组，号按文件发；`WmEvent` 的 `action` 与 `opcode` 分家，且带 `endMs`，见第 9 节） |
+| 读 | 认 `v2`–`v18`，`v18` 之前的事件表按旧编码翻译，`v14` 及以前当作空 |
+| 写 | 只写 `v18` |
 
 `v14` 及以前没有事件表，读进来时 `events` 为空，播放器照旧走「只读采样」的老路——
 老文件能播，新特性用不上，这是有意的：事件表只增加能力，不改变已有文件的含义。
@@ -47,25 +50,30 @@
 `v16` → `v17` 也只做一件事：把「这条事件改的是哪个参数、读哪两行」从 payload 里挪进记录本身
 （`property` / `rowFrom` / `rowTo`）。读 `v16` 时把那三个 `i32` 解出来填进去，下游只认一种形状。
 
+`v17` → `v18` 加两样：每条事件记录多一个 `endMs`（跨度到哪停），文件末尾多一张**方法表**
+（`号 → 插件 + 方法名 + 版本`）。读 `v17` 时 `endMs` 一律取 `timeMs`（那时的事件都只发生在一点上），
+方法表为空——于是 `opcode >= 0x10` 的旧文件不存在，不会「以前能用现在不能」。
+
 ## 2. 文件结构
 
-在 `v14` 的布局之后追加三段，顺序固定：
+在 `v14` 的布局之后追加四段，顺序固定：
 
 ```text
 文件头（既有字段 + 新增 4 个）
 窗口表 · 颜色表 · 形状表 · 对象表 · 插件清单（既有）
-──── v15 新增（v16 加一字节，v17 加十二字节）────
-事件表       u32 count，紧跟 count × 45 字节定长记录，按时间升序
+──── v15 新增（v16 加一字节，v17 加十二字节，v18 加八字节）────
+事件表       u32 count，紧跟 count × 53 字节定长记录，按时间升序
 payload 池   u32 totalLen，紧跟 totalLen 字节（插件私有的参数）
-字符串池     u32 totalLen，紧跟长度前缀的 UTF-16 串（表达式、属性名）
+字符串池     u32 totalLen，紧跟长度前缀的 UTF-16 串（表达式、属性名、方法名）
 handler 表   u32 count，紧跟 count 条记录（插件 action 的装订信息）
+方法表       u32 count，紧跟 count 条记录（插件 method 的装订信息，v18 新增）
 ```
 
 文件头新增四个字段，放在 `targetTitle` 之前：
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
-| `mode` | `u8` | `0` = bake（采样表权威），`1` = live（采样表可缺）。v17 只写 `0`，见第 11 节 |
+| `mode` | `u8` | `0` = bake（采样表权威），`1` = live（采样表可缺）。v18 只写 `0`，见第 11 节 |
 | `eventCount` | `u32` | 事件条数，与事件表段重复，供快速校验 |
 | `seedMode` | `u8` | `0` = 每次播放生成 seed，`1` = 用谱面头固定值（值在 `seedValue`） |
 | `seedValue` | `u64` | `seedMode = 1` 时使用 |
@@ -74,7 +82,7 @@ handler 表   u32 count，紧跟 count 条记录（插件 action 的装订信息
 
 ## 3. 事件记录
 
-定长 45 字节（`v15` 是 32，`v16` 加一字节给 `opcode`，`v17` 加十二字节给内容），
+定长 53 字节（`v15` 是 32，`v16` 加一字节给 `opcode`，`v17` 加十二字节给内容，`v18` 加八字节给跨度），
 **按 `timeMs` 升序**存放，同刻按编译期的稳定顺序（见第 8 节）。一条记录回答三件事：
 何时、做什么、怎么做。
 
@@ -82,17 +90,22 @@ handler 表   u32 count，紧跟 count 条记录（插件 action 的装订信息
 | --- | --- | --- | --- |
 | 0 | `u32` | `id` | 1 起，按写入顺序分配，文件内唯一。0 保留为「无」 |
 | 4 | `u16` | `action` | **做什么**：内核动作或插件 action，见第 5 节 |
-| 6 | `u8` | `opcode` | **怎么做**：`once` / `tween` / `sample` / `eval`，见第 5 节 |
+| 6 | `u8` | `opcode` | **怎么做**：`once` / `tween` / `sample` / `eval`，或方法表里的号（`0x10` 起），见第 5 节 |
 | 7 | `u8` | `flags` | 见第 4 节 |
 | 8 | `u8` | `targetKind` | 见第 6 节 |
-| 9 | `f64` | `timeMs` | 主时间轴上的时刻（归零后的绝对毫秒） |
-| 17 | `u32` | `targetIndex` | 目标在同 kind 表里的下标 |
-| 21 | `u32` | `property` | **改的是哪个参数**：`1` 位置、`2` 尺寸、`0x1000+` 对象参数，见下 |
-| 25 | `u32` | `rowFrom` | **采样从哪一行起**，`0` = 不读行 |
-| 29 | `u32` | `rowTo` | **采样到哪一行为止** |
-| 33 | `u32` | `payload` | payload 池内偏移（只有插件参数在这里） |
-| 37 | `u32` | `payloadLen` | 字节数，0 = 无参 |
-| 41 | `u32` | `reserved` | 置 0；留给 live 模式的表达式 id |
+| 9 | `f64` | `timeMs` | 主时间轴上的时刻（归零后的绝对毫秒），也是跨度的起点 |
+| 17 | `f64` | `endMs` | 跨度的终点（`v18`）；`once` 事件等于 `timeMs`，写入时不可能小于它 |
+| 25 | `u32` | `targetIndex` | 目标在同 kind 表里的下标 |
+| 29 | `u32` | `property` | **改的是哪个参数**：`1` 位置、`2` 尺寸、`0x1000+` 对象参数，见下 |
+| 33 | `u32` | `rowFrom` | **采样从哪一行起**，`0` = 不读行 |
+| 37 | `u32` | `rowTo` | **采样到哪一行为止** |
+| 41 | `u32` | `payload` | payload 池内偏移（只有插件参数在这里） |
+| 45 | `u32` | `payloadLen` | 字节数，0 = 无参 |
+| 49 | `u32` | `reserved` | 置 0；留给 live 模式的表达式 id |
+
+`endMs` 为什么必须在事件上、而不在 payload 里：一个方法要知道「我该什么时候停」，
+而这条信息不能等插件自己从参数里猜——谱面用块说了，编译器知道，就该写进记录，
+让播放器在**不解析任何 payload** 的情况下把事件移出活动表。
 
 `action` 与 `opcode` 分开是有意的：一个说「对谁做什么」，一个说「用哪种方式走完」。
 同一个 action 可以配不同 opcode（`set` 立刻到位 / `set` 缓动 500 ms / `set` 读采样行），
@@ -155,15 +168,20 @@ payload 池因此回到它名字的意思：**插件私有的字节**。内核�
 | `0x0008` | `call` | 事件 id | 调一组事件，可嵌套（深度上限 8） |
 | `0x0009` | `nop` | — | 显式占位，给工具留锚点 |
 
-**`opcode`（怎么做）**，`u8`，只有四种：
+**`opcode`（怎么做）**，`u8`，分两段：
 
 | 值 | 名 | 语义 | 播放器如何执行 |
 | --- | --- | --- | --- |
 | 0 | `none` | 未定，读到即错 | — |
 | 1 | `once` | 在这一刻落地，没有长度 | 立刻执行一次 |
-| 2 | `tween` | 只写起止值 + 曲线 | 跨 `[timeMs, timeMs + dur]` 插值（求值器未上线时按 `WM6011` 拒绝编译） |
+| 2 | `tween` | 只写起止值 + 曲线 | 跨 `[timeMs, endMs]` 插值（求值器未上线时按 `WM6011` 拒绝编译） |
 | 3 | `sample` | 行已经烘好 | 读采样表的一段 `(property, rowStart, rowEnd)` |
 | 4 | `eval` | 不烘行，也不写端点 | 每帧按表达式现算（同上，未上线） |
+| `0x10`–`0xFF` | 插件方法 | 方法表第 N 行 | 装载时装订成 `WmDriveFn`，跨度内每帧调用；方法缺失是 `RUN3007` |
+
+1–4 是内核的四个名字（`once` / `tween` / `sample` / `eval`），任何机器上都一样，插件不能占用。
+`0x10` 起按方法首次出现的顺序发号，写进该文件的方法表——理由和 `action` 一模一样：
+装了什么插件、按什么顺序装，都不能改变一份旧文件的意思。
 
 `v15` 的旧编码在读取时按下表翻译，`action` 一律补 `once`：
 
@@ -233,9 +251,9 @@ payload 是**插件私有**的一串 TLV：`u8 tag` + `u8 保留` + `u16 len` + 
 - 文件中不存任何依赖信息，运行期只按表内顺序执行，不做拓扑判断。
 - 隐式排序只存在于「作者没说话」的场合；作者一写 `=[operation:N]`，第 3 级自动让位。
 
-## 9. 插件侧（ABI 13）
+## 9. 插件侧（ABI 14）
 
-`WmEntry` 换三个成员，`WmPluginInfo` 不变：
+`WmEntry` 加 `drive`，`WmPluginInfo` 不变：
 
 ```c
 /* 事件到达时调用一次。没有事件要处理就返回 1。 */
@@ -259,14 +277,15 @@ typedef struct WmParamDecl {
 
 typedef struct WmEntry {
     const wchar_t* name;
-    int            kind;       /* 增 WM_ENTRY_HANDLER = 8 */
+    int            kind;       /* 增 WM_ENTRY_HANDLER = 8 / WM_ENTRY_METHOD = 9 */
     void*          user;
-    WmExpandFn     expand;     /* handler 必须为 NULL */
+    WmExpandFn     expand;     /* handler / method 必须为 NULL */
     WmExpandFn     render;
     WmCurveFn      curve;
     WmHandlerFn    handler;    /* WM_ENTRY_HANDLER only */
     const WmEventDecl* events; /* 本 entry 提供的事件 */
     int            eventCount;
+    WmDriveFn      drive;      /* WM_ENTRY_METHOD only：跨度里每帧调一次 */
 } WmEntry;
 ```
 
@@ -289,13 +308,14 @@ ABI 6 已经因为别的两件事落地过一次：`WmRequest::units`（内核�
 typedef struct WmEvent {
     unsigned int   id;
     unsigned short action;      /* 0x0100 以上：你的哪个动词 */
-    unsigned char  opcode;      /* 1 once / 2 tween / 3 sample / 4 eval */
+    unsigned char  opcode;      /* 1 once / 2 tween / 3 sample / 4 eval / 0x10+ 方法 */
     unsigned char  flags;       /* 第 4 节的三位 */
     unsigned char  targetKind;
     unsigned int   targetIndex;
-    double         timeMs;
+    double         timeMs;      /* 跨度起点 */
     const void*    payload;     /* 池内原始字节，内核不解释 */
     unsigned int   payloadLen;
+    double         endMs;       /* 跨度终点；once 事件等于 timeMs */
 } WmEvent;
 
 typedef struct WmClock {
@@ -337,6 +357,21 @@ handler 要记状态就记在自己那边；seek 重建时内核按第 10 节回
 解析成功后，播放器拿到的是 `const HandlerBinding*`（函数指针 + `user` + 出错的插件名），运行期不做字符串查找；
 `Deactivate()` 会清空全部绑定，因为那些指针指向的插件表已经不存在了。
 
+**方法表**（v18）与 handler 表同形，只是查的是 method 条目：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `code` | `u8` | `0x10`–`0xFF`，本文件内唯一，**编译器预处理时按首次出现顺序发** |
+| `plugin` | `u32` | 字符串池偏移，插件名 |
+| `method` | `u32` | 字符串池偏移，方法名（`<compile=…>` 里写的那个） |
+| `version` | `u32` | 编译时用的插件版本，装订规则与 handler 表相同 |
+
+四条装载期校验：号小于 `0x10` 或重复 → 写的时候就是 `BIN2014`；号越界或读不回来 → `BIN2010`；
+事件用了没登记的方法号 → `BIN2010`；装订时插件没装 / 没有这个方法 → `PLG5001` / `PLG5006`。
+装订函数是 `BindMethods`，查找用 `MethodAt(code)`，运行期同样不做字符串查找。
+方法表独立于 handler 表，是为了让「提供事件」和「提供走法」可以是两个插件——
+谱面用 `<compile=…>` 把它们接起来，播放器只认号。
+
 ABI 12 起，「不可归约的动词要自带完整方案」写进了声明本身：`params` 是编译器读语句的依据（插件不必解析文本），
 缺了就在注册期被拒（`PLG3014` / `PLG3016` / `PLG3017`）——一件事要么三层都通，要么当场说不通。
 
@@ -345,15 +380,26 @@ ABI 13 把 `opcodes` 从声明里拿掉了。它问的是"你能怎么走完"，
 答案该由编译期填、写进文件，插件不必知道 `.wmb` 里放了什么。今天 `once` 是唯一能被驱动的走法；
 `<compile=tween>` 之类在编译期被 `WM6011` 拒掉时，怪的是播放器，不是插件。
 
+ABI 14 让「怎么走完」变成插件**可以交的东西**，而不是只能由内核给：`WM_ENTRY_METHOD` + `WmDriveFn`。
+它要的只是 `drive`（其余字段必须为空，`PLG3018` / `PLG3019`），名字不能占用内核的四个（`PLG3020`），
+也不能和别的插件的方法重名（`PLG3021`）。号与表都是编译期的事，插件里同样没有「我的号是多少」。
+
 ## 10. 播放语义
 
-播放器每帧做四步：
+播放器每帧做五步：
 
 1. `now = clock + speed`，把 `now` 夹进 `[0, duration]`（循环时取模）。
 2. 游标从当前位置顺序推进，取出所有 `timeMs <= now` 的事件，按表内顺序执行。
 3. 执行时先按 `action` 分派（内核动作走内置 switch，插件动作走绑好的函数指针），再由 `opcode` 决定方式：
    `once` 当场做完；`sample` 什么也不做，因为行已经在采样表里，位置由第 4 步读；`tween` 把区间交给插值；`eval` 交给求值器。
-4. 采样表仍按 `now` 取行（`SampleCompiled` 不动），bake 模式下这就是绝大部分帧的工作。
+   `opcode >= 0x10` 的事件**不当场做完**，而是加进活动表。
+4. 活动表里的每条事件按 `now` 调用一次它的 `WmDriveFn`：`now >= endMs` 的先移出、不再调用；
+   还在跨度里的当前调用，`WmClock::durationMs = endMs - timeMs`，`nowMs` 就是 `now`。
+   顺序是先走完第 2 步再驱动，所以同一帧里驱动看到的时间是单调的，且不会早于它被放进来的那一帧。
+5. 采样表仍按 `now` 取行（`SampleCompiled` 不动），bake 模式下这就是绝大部分帧的工作。
+
+活动表不进文件：它是播放会话的状态，`Reset` / `Seek` 时清空，seek 回退到跨度中间时按第 2 步重新入表。
+`pure` 且 `opcode < 0x10` 的事件在重建时跳过，因为它们没有状态可建。
 
 游标的实现是 `src/cursor.h` / `src/cursor.cpp`（`EventCursor`）。它只做三件事：推进、分派、报错；
 绘制和窗口操作一概不碰——那仍然是 `WindowPlayer` 的事。一步走完，`CursorOutcome` 带回来两个计数
@@ -371,8 +417,9 @@ ABI 13 把 `opcodes` 从声明里拿掉了。它问的是"你能怎么走完"，
 
 游标会自己发现「`t < last`」并改走重放；宿主不必区分前进和跳回。
 此外它拒三种坏表：时间倒序（`RUN3001`）、动作没绑定（`RUN3002`）、handler 失败（`RUN3003`）；
-`call` 指坏 id 或嵌套超过 8 层分别是 `RUN3004` / `RUN3005`；handler 写的值落不下去是 `RUN3006`。
-这六个码在面板底部状态栏显示，
+`call` 指坏 id 或嵌套超过 8 层分别是 `RUN3004` / `RUN3005`；handler 写的值落不下去是 `RUN3006`；
+方法没被装订上（插件缺了、或这台机器上没这个方法）是 `RUN3007`。
+这七个码在面板底部状态栏显示，
 播放随即停下——继续播一帧「丢了事件的画面」比停下来更糟。
 
 **随机**：编译期不烘焙随机值，事件里只写「范围 + 盐」，取值是
@@ -388,10 +435,10 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
 （吃真实帧间隔会让 60 Hz 与 144 Hz 算出不同结果），每 N 秒存一次快照；最后手段才是标「不可 seek」，
 并在装载时给一条警告。
 
-## 11. live 模式（v17 只留字段）
+## 11. live 模式（v18 只留字段）
 
 `mode = 1` 的语义：采样表可以缺失，`eval` / `tween` 事件带完整参数，播放期现场求值。
-`v17` 的编译器只写 `mode = 0`，读到 `1` 报 `BIN2012`。
+`v18` 的编译器只写 `mode = 0`，读到 `1` 报 `BIN2012`。
 
 留字段不实现，是因为 live 需要一套运行期表达式求值器，和「先把事件表跑通」是两件事；
 但字段先占住，将来加求值器时文件格式不必再动一次。
@@ -405,16 +452,20 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
 | `PLG5006` | 装配 | handler 表里的动词，插件没提供 | 已落 |
 | `PLG5007` | 装配 | 同一个 `插件.动词` 被绑到两个码 | 已落 |
 | `PLG3008`–`PLG3013` | 注册 | handler 缺回调 / 多给 `expand` / 没声明事件 / 动词为空 / 字段放错 / 两个 handler 抢一个动词 | 已落 |
-| `BIN2010` | 装载 | 事件表损坏：越界偏移、时间倒序、`eventCount` 对不上 | 已落 |
-| `BIN2012` | 装载 | `mode` 不认识（含 v17 写到 `1`） | 已落 |
+| `PLG3018`–`PLG3021` | 注册 | method 缺 `drive` / 多给 expand 等 / 占用内核四个名字 / 两个插件同名方法 | 已落 |
+| `BIN2010` | 装载 | 事件表损坏：越界偏移、时间倒序、`eventCount` 对不上、方法号未登记 | 已落 |
+| `BIN2012` | 装载 | `mode` 不认识（含 v18 写到 `1`） | 已落 |
 | `BIN2013` | 编译 | 插件 action 超过 `0xFFFF` 或 handler 数超限 | 已落 |
+| `BIN2014` | 编译 | 方法表：号小于 `0x10`、或同一份文件里重号 | 已落 |
 | `WM6010` | 谱面 | `=[operation:N]` 的 `N` 不在 1~64 | 已落 |
+| `WM6013` | 编译 | 一份文件里的编译方法超过 240 种（`0x10`–`0xFF` 用尽） | 已落 |
 | `RUN3001` | 播放 | 事件表没有按时间排好（游标拒走） | 已落 |
 | `RUN3002` | 播放 | 事件的动作在 handler 表里没有绑定 | 已落 |
 | `RUN3003` | 播放 | 插件 handler 返回 0（带插件原话） | 已落 |
 | `RUN3004` | 播放 | `call` 指向的事件 id 不存在 | 已落 |
 | `RUN3005` | 播放 | 游标状态不一致：`call` 嵌套超过 8 层 | 已落 |
 | `RUN3006` | 播放 | handler 写的值无处可落：名字窗口没有，或事件没对准窗口 | 已落 |
+| `RUN3007` | 播放 | 事件用了方法号，但方法没被装订（插件缺失 / 没有这个方法 / 方法返回 0） | 已落 |
 
 `PLG5008`（插件换号）随 ABI 10 删除：号不再由插件定义，就没有「换」这回事。
 `RUN3xxx` 的 note 统一带「由 `plugins\xxx.dll` 报告」，编号仍归 `RUN`：
@@ -437,11 +488,14 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
 | 3 | `api` | 提供 API 层扩展，供别的插件调用（附属插件的前提） |
 
 位之间是「能做更多」的关系，不是「二选一」。`play` 位为 1 但 handler 表里没有它的 action 是合法的
-（这个谱面没用它的动词），不算错。
+（这个谱面没用它的动词），不算错。`method` 落在 `play` 那一级：它提供的是播放期的一次回调，
+只是回调的次数从「一次」变成「跨度里每帧一次」。
 
 ## 14. 本版不做
 
 - **live 求值**（第 11 节）：只留字段。
+- **内核自己的 `tween` / `eval` 驱动**：方法通道已经能把跨度交给插件，但内核还没写这两个走法，
+  谱面里写 `<compile=tween>` 仍然被 `WM6011` 拒绝——先让插件的方法跑起来，再补内核的。
 - **快照落盘**：只在内存里活一次会话。
 - **per-track 模式**：先按整张谱面选 bake / live，按轨道选留到以后。
 - **`jump`**：不做，理由见第 5 节。
@@ -468,3 +522,8 @@ R(seed, id, n) = splitmix64(seed ^ (id * 0x9E3779B97F4A7C15) ^ n) 的高 53 位 
    对象还不能被事件对准——谱面里没有对象作用域，那要先有语法。
 8. `v17`：把内容搬进记录（`property` / `rowFrom` / `rowTo`），payload 从此只装插件参数；
    读 `v16` 时解包那三个 `i32` 填进去。（已做）
+9. `v18` 方法通道：`WmEntry::drive`（ABI 14）、记录加 `endMs`、文件加方法表、游标加活动表与 `DriveActive`，
+   装载路径（`--check` 与 `.wmb` 播放）补上 `BindHandlers` / `BindMethods`。（已做）
+   - 跨度取块：方法事件的 `endMs` 是它所在块的末尾（块内最晚停下的那一刻），起点是块最早的一刻；
+     块级的 `<compile=…>` 会被块内每一条语句继承，但只有事件能接手，普通语句照常烘成行。
+   - 写死在语句头上的 `<compile=方法名>` 而该语句不是事件 → `WM1007`；块继承来的名字静默落到行上。

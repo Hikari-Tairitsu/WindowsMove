@@ -10,7 +10,7 @@
 
 1. [插件是什么](#1-插件是什么)
 2. [契约](#2-契约)
-3. [四类扩展点](#3-四类扩展点)
+3. [六类扩展点](#3-六类扩展点)
 4. [被拒绝的三类](#4-被拒绝的三类)
 5. [内核替你做什么](#5-内核替你做什么)
 6. [烘焙的规矩](#6-烘焙的规矩)
@@ -43,7 +43,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 
 **"装好了"不等于"打开了"**：`plugins.txt` 里装着、但谱面没写 `#plugin` 的插件，它的名字一律不可见。这是故意的——同一份谱面在不同机器上不能因为"谁多装了一个插件"而表现不同。
 
-**能扩展的五件事**，一句话对照：
+**能扩展的六件事**，一句话对照：
 
 | 种类 | 你交什么 | 谱面里长什么样 | 谁把它变成数据 |
 | --- | --- | --- | --- |
@@ -52,10 +52,11 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 | `track` | 一串数字（时间 + 控制点） | `bezierMove(0, 2000, …)` | 内核按自己的规则解单位、参考、坐标系、组，再采样成行 |
 | `function` | 一个纯函数 `double f(u)` | `tangent(group: 1, mod: sine)` | 内核在编译期采样成行 |
 | `handler` | 一个回调 `int f(event, clock, out)` | 你声明的动词（见 3.5） | 编译器写成事件行，**播放时**才调用你 |
+| `method` | 一个逐帧驱动 `int f(event, clock, out)` | `<compile=你的名字>`（见 3.6） | 编译器把名字记进方法表，事件说"用第几个方法"，**播放时**跨整个跨度每帧问你 |
 
 前四者的共同点：**最终都变成内核认得的普通数据**（路径命令、谱面文本、采样行），所以播放器不需要你，`.wmb` 也不需要你——除非你主动往 `.wmb` 里塞自己的字节（见 [7](#7-wmb-数据块)）。
 
-`handler` 是唯一**留在播放期**的通道：它不把动作烘焙成数字，而是把"某一刻要发生什么"写成事件，播放到那一刻再问你。代价是这个插件从"编译完就可以丢掉"变成了"播这份 `.wmb` 就必须在"。
+`handler` 是"某一刻"的通道：它不把动作烘焙成数字，而是把"这一刻要发生什么"写成事件，播放到那一刻再问你。`method` 是"一段时间"的通道：它不改事件是什么，只改事件**怎么走完**——同一个事件，用你的方法就意味着播到跨度里每一帧都要来问你一次。两者的代价一样：插件从"编译完就可以丢掉"变成了"播这份 `.wmb` 就必须在"。
 
 ---
 
@@ -66,7 +67,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 13
+#define WMOVE_PLUGIN_ABI 14
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -96,12 +97,13 @@ typedef struct WmEntry {
     const wchar_t* name;
     int            kind;
     void*          user;    // 原样传回给你
-    WmExpandFn     expand;  // 除 function / handler 外都必须给
+    WmExpandFn     expand;  // 除 function / handler / method 外都必须给
     WmExpandFn     render;  // 目前只能是 NULL
     WmCurveFn      curve;   // 仅 function，其它必须 NULL
     WmHandlerFn    handler; // 仅 handler，其它必须 NULL
     const WmEventDecl* events;   // 仅 handler：你答的事件，每项 = flags + 动词
     int            eventCount;
+    WmDriveFn      drive;   // 仅 method：事件跨度里每帧调一次，其它必须 NULL
 } WmEntry;
 ```
 
@@ -135,7 +137,7 @@ typedef struct WmParamDecl {
 }
 ```
 
-**能省的事**：不用写时间——事件落在它所在作用域的起点（这个块最早的一刻，这里是 500 ms）；不用处理引号、`4bt`、`0.5pt`、`off`——编译器按 `type` 读成 `f64` / `i32` / 字符串池偏移，按声明顺序写进 payload（`docs/WMB-EVENTS.md` 第 7 节）；**也不用说它能怎么走完**：`once` / `tween` / `sample` / `eval` 是 `.wmb` 里的列，由编译器照播放器的能力填（现在只有 `once`），和事件编号一样不是插件的事。**不能省的事**：动词与参数要如实——编译器照这份签名读语句，读不进去就报谱面错误，插件永远不用解析文本。
+**能省的事**：不用写时间——事件落在它所在作用域的起点（这个块最早的一刻，这里是 500 ms）；不用处理引号、`4bt`、`0.5pt`、`off`——编译器按 `type` 读成 `f64` / `i32` / 字符串池偏移，按声明顺序写进 payload（`docs/WMB-EVENTS.md` 第 7 节）；**也不用说它能怎么走完**：`once` / `tween` / `sample` / `eval` 是 `.wmb` 里的列，由编译器照播放器的能力填，和事件编号一样不是插件的事——除非你想自己提供一种走法，那是另一类扩展点（`method`，见 3.6），不是在这份声明里写。**不能省的事**：动词与参数要如实——编译器照这份签名读语句，读不进去就报谱面错误，插件永远不用解析文本。
 
 `kind` 取值：
 
@@ -149,12 +151,14 @@ typedef struct WmParamDecl {
 | `WM_ENTRY_FUNCTION` | 6 | 可用（不需要 `expand`） |
 | `WM_ENTRY_TRACK` | 7 | 可用 |
 | `WM_ENTRY_HANDLER` | 8 | 可用（不需要 `expand`，但必须声明 `events`） |
+| `WM_ENTRY_METHOD` | 9 | 可用（不需要 `expand`，但必须给 `drive`） |
 
 规则由内核在注册时逐条检查，任何一条不符整个插件都不被接受：
 
 - `name` 不能空；同一个插件内 `(kind, name)` 不能重复（比较不区分大小写）。
 - `kind == FUNCTION` → `curve` 必须非空；`expand` 可空。
 - `kind == HANDLER` → `handler` 必须非空，`events` 至少一项；`expand` 必须为空（参数由编译器原样写进事件，没有可烘焙的文本）。
+- `kind == METHOD` → `drive` 必须非空（`PLG3018`）；`expand` / `handler` / `curve` / `events` 必须为空（`PLG3019`）；名字不能是内核自己的四种走法（`PLG3020`）；也不能与已装插件的方法重名（`PLG3021`）。
 - 动词不能空（`PLG3011`）。
 - 动词撞名字 → `PLG3013`，**同一插件内、和别的已装插件之间都查**。号不查：它是编译器按文件发的。
 - 其它 `kind` → `expand` 必须非空；`curve` / `handler` / `events` 必须为空（`PLG3012`）。
@@ -266,7 +270,7 @@ typedef struct WmUnits {
 
 ---
 
-## 3. 五类扩展点
+## 3. 六类扩展点
 
 ### 3.1 `shape`：参数化轮廓
 
@@ -421,21 +425,60 @@ const WmEntry kEntries[] = {
 typedef struct WmEvent {
     unsigned int   id;
     unsigned short action;      // 哪个动词：0x0100 以上，就是你声明的那个
-    unsigned char  opcode;      // 怎么走完：1 once / 2 tween / 3 sample / 4 eval
+    unsigned char  opcode;      // 怎么走完：1 once / 2 tween / 3 sample / 4 eval / 0x10+ 方法
     unsigned char  flags;
     unsigned char  targetKind;
     unsigned int   targetIndex;
     double         timeMs;
     const void*    payload;
     unsigned int   payloadLen;
+    double         endMs;       // 跨度到此为止（ABI 14）；once 事件等于 timeMs
 } WmEvent;
 ```
 
 `action` 回答"这是你哪个动词"，`opcode` 回答"这一刻是落地一次、跨一段时间缓动、读采样行、还是现算"。
 ABI 10 之前两者挤在一个 `opcode` 字段里，于是"插件事件能不能缓动"这种问题在字段层面根本问不出来。
-现在 `opcode != 1` 时你要准备好在 `[timeMs, timeMs + 时长]` 上被多次调用，时长取自 payload（自己去读）。
+现在 `opcode != 1` 时你要准备好在 `[timeMs, endMs)` 上被多次调用；`endMs` 由谱面的块给出（块内最后一条语句停在哪，跨度就在哪结束），不需要你去 payload 里翻时长。
 
 **它是能力和代价一起长的一级台阶**：前四类插件编完就可以从机器上删掉，`handler` 不行——`.wmb` 声明了它、事件表指向它，缺了就不播。
+
+### 3.6 `method`：事件怎么走完
+
+`handler` 说的是"这一刻要发生什么"，`method` 说的是"**这件事怎么进行下去**"。同一个事件，让内核按采样行播是一种样子，让它每帧来问你一次是另一种样子——后者就写在谱面的 `<compile=…>` 里。
+
+```cpp
+int Wobble(void* user, const WmEvent* ev, const WmClock* clock, WmOut* out, WmError* error) {
+    const double u = (clock->nowMs - ev->timeMs) / (ev->endMs - ev->timeMs);  // 跨度里的进度
+    out->emit_number(out->user, L"x", 640.0 + 60.0 * std::sin(u * 6.283185307)); 
+    return 1;   // 0 会让播放器报 RUN3007
+}
+const WmEntry kEntries[] = {
+    { L"wobble", WM_ENTRY_METHOD, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0, &Wobble },
+};
+```
+
+谱面里：
+
+```
+#plugin my-methods(1.0)
+<window=(0), compile=wobble>{
+    movePosition(0, 800, 0, 0, 100, 100)
+    spin()
+}
+```
+
+规则：
+
+- **名字由你起，号不由你起**。谱面写 `<compile=wobble>`，编译器认出这是 `my-methods` 的方法，给它一个 `0x10` 以上的号，写进这份 `.wmb` 的方法表（`号 → 插件 + 方法名 + 版本`）。装载时照表装订成函数指针，运行期不查字符串、不看装载顺序。
+- **`once` / `tween` / `sample` / `eval` 四个名字是内核的**，插件不能叫这个（`PLG3020`）；它们分别占用号 1–4，插件从 `0x10` 起。
+- **方法的参数就是事件本身**。你不声明参数、不读谱面文本——`WmEvent` 里的 `payload` 是那个事件自己的参数，由它的 handler 声明决定。
+- **跨度真的会到**。事件的 `endMs` 是它所在块的末尾（块内最晚停下的那一刻）；播放器只在你被放进的 `[timeMs, endMs)` 里每帧调你一次，走到 `endMs` 就把你移出去，`Advance` 到更早的时刻也不会再算进来。
+- **`clock->nowMs` 是唯一的时间来源**。帧率是机器的，seek 可能直接落进跨度中段，所以不能用"这次减上次"算进度，只能拿绝对时刻和 `timeMs` / `endMs` 比。
+- **只作用于事件**。方法会被块继承到块内每一条语句，但只有事件（handler 动词）能被方法接手；普通语句照常烘成采样行。写在语句头上的 `<compile=…>` 若指的还是方法，谱面直接报 `WM1007`——那是作者在要求一件不存在的事。
+- **返回 0 = 出事**。写 `WmError`，播放层报 `RUN3007`。不要静默吞掉。
+- **写窗口的那一套和 handler 完全一样**（`emit_number`，`x` / `y` / `width` / `height`），离开跨度时你写的值留到本次播放结束。
+
+**为什么方法要单独一类**：把它塞进 handler 会让"这个动词叫什么"和"这件事怎么进行"混成一个声明；而分成两类之后，一个写交互的插件可以只管事件（`handler`），另一个只提供走法（`method`），谱面用 `<compile=…>` 把两者接起来。
 
 ---
 
@@ -604,8 +647,12 @@ easings      = easings.dll
 | function 没曲线 | 插件 "x" 的 "sine" 声称是 function，却没有给出曲线函数 |
 | 非 function 没 expand | 插件 "x" 的 "star" 没有提供 expand（编译期烘焙），插件必须自己完成这件事 |
 | 非 function 给了曲线 | 插件 "x" 的 "star" 不是 function，却给了曲线函数 |
-| 种类编号不认识 | 插件 "x" 的 "y" 类型编号 9 不认识 |
+| 种类编号不认识 | 插件 "x" 的 "y" 类型编号 10 不认识 |
 | entry 重复 | 插件 "x" 重复提供 shape.star |
+| method 没驱动器 | `PLG3018`：插件 "x" 的 "wobble" 声称是 method，却没有给出驱动器 |
+| method 带了别的东西 | `PLG3019`：`expand` / `handler` / `curve` / `events` 一样都不能给 |
+| method 抢了内核的名字 | `PLG3020`：`once` / `tween` / `sample` / `eval` 归内核，换名字 |
+| 两个插件同名方法 | `PLG3021`：`<compile=…>` 只能写一个名字，名字必须唯一 |
 | 拒收种类 | 插件 "x" 提供了 style.glow，可是 内核没有特效层…：这一版不收这个扩展点 |
 
 使用阶段（谱面报错，你写的话术会被转述）：
@@ -639,6 +686,7 @@ easings      = easings.dll
 | 11 | `WmEvent` 的 `opcode` 拆成 `action` + `opcode`（新增一个 `unsigned char`，结构体变宽） | "事件是什么"与"事件怎么走完"从此分开：`action` 是你的动词号，`opcode` 说 once / tween / sample / eval。`.wmb` 同步升到 v16，旧 v15 文件读进来时自动翻译。按 10 编的插件要重编 |
 | 12 | `WmEventDecl` 加 `params` / `paramCount` / `opcodes` | 不可归约的动词要自带完整方案：编译器照签名读参数、写 payload，`opcodes` 说你能怎么走完。半份声明在注册期就被拒（`PLG3014`–`PLG3017`）。`.wmb` 不动，仍是 v17；按 11 编的插件要重编 |
 | 13 | `WmEventDecl` 去掉 `opcodes` | 和 10 里那个号同一个理由：`once` / `tween` / `sample` / `eval` 是文件里的一列，由编译器照播放器能驱动什么来填。原来那一位其实从不单独决定什么——编译器总要和自己的掩码取交集——所以是拿插件问了一件文件的事。`PLG3015` 随之停发。`.wmb` 不动；按 12 编的插件要重编 |
+| 14 | `WM_ENTRY_METHOD` 开通：`WmEntry` 加 `drive`（`WmDriveFn`），`WmEvent` 加 `endMs` | 插件第一次能**提供"怎么走完"**，而不只是"这一刻做什么"：`<compile=名字>` 选它，`.wmb` v18 给每个事件记跨度 `[timeMs, endMs)`，播放层在跨度里逐帧调 `drive`。`endMs` 放在结构体末尾，所以按 13 编的 `WmEvent` 聚合初始化仍能编译，但装载时会被 ABI 拒绝——重编即可 |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 

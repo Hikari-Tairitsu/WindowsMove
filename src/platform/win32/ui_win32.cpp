@@ -478,6 +478,15 @@ bool LoadChartFromFile(const std::wstring& path, bool playNow) {
             SetStatus(error);   // already a rendered diagnostic, with its PLG code
             return false;
         }
+        // The file's handler and method tables say who answers which number. The
+        // numbers used to be resolved only in the self-test, which meant a played
+        // .wmb reached its first plugin event and stopped with RUN3002 -- the table
+        // was there, nobody had bound it.
+        if (!wmove::plugins::BindHandlers(compiled.handlers, error) ||
+            !wmove::plugins::BindMethods(compiled.methods, error)) {
+            SetStatus(error);
+            return false;
+        }
         g_compiled = compiled;
         g_compiledActive = true;
 

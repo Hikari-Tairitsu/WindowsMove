@@ -225,6 +225,11 @@ struct CompiledEvent {
     std::uint32_t rowTo = 0;        // last sample row it owns
     std::uint32_t payload = 0;      // offset into CompiledChart::payloadPool
     std::uint32_t payloadLen = 0;   // 0 = no arguments
+    // v18: where it stops. Equal to timeMs for a way of being carried out that
+    // happens at one moment. A span is what makes a per-frame method possible at
+    // all: without it the player knows when to start and never when to stop, and
+    // a plugin method would either run forever or guess.
+    double        endMs = 0.0;
 };
 
 // How an action is carried out. This is what <compile=...> sets; it says nothing
@@ -237,6 +242,13 @@ enum EventOpcode : int {
     kOpkSample = 3,   // the rows are baked; the player reads the table
     kOpkEval = 4,     // no rows, no endpoints: recompute at every t
 };
+
+// Where a method number the kernel did not write starts. 1..4 above are the
+// kernel's own ways and keep those numbers forever, because files already say so;
+// 0x10 upward are handed out per file to the plugin methods that file reaches,
+// and a file that carries one says which plugin in its method table.
+constexpr std::uint8_t kOpkPluginBase = 0x10;
+constexpr std::uint8_t kOpkPluginLast = 0xFF;
 
 // What an event does to the timeline. pure and stateful are exclusive: the first
 // can be recomputed at any t, the second has to be replayed to get there.
@@ -324,6 +336,29 @@ struct HandlerUse {
 bool AssignHandlers(const std::vector<HandlerUse>& uses,
                     std::vector<CompiledHandler>& table, std::wstring& error);
 
+// One row of the file's method table: a method number the events carry, and who
+// answers it. The number is the compiler's, handed out 0x10 upward in first-use
+// order -- 1..4 belong to the kernel's own four ways and are never written here.
+struct CompiledMethod {
+    std::uint8_t code = 0;
+    std::wstring plugin;
+    std::wstring name;
+    int          version = 0;
+};
+
+// One method a chart reaches, in the order the statements reach it.
+struct MethodUse {
+    std::wstring plugin;
+    std::wstring name;
+    int          version = 0;
+};
+
+// The same bargain as AssignHandlers, for the other half of "how": 0x10, 0x11, …
+// in first-use order, one row per (plugin, method). Fails with `WM6013` when a
+// chart asks for more than 240 methods, which is a generated chart too.
+bool AssignMethods(const std::vector<MethodUse>& uses,
+                   std::vector<CompiledMethod>& table, std::wstring& error);
+
 struct CompiledChart {
     double durationMs = 0.0;
     // Table resolution, and the kernel's decision alone. 4 ms is the convention
@@ -371,6 +406,7 @@ struct CompiledChart {
     std::vector<std::uint8_t>    payloadPool;   // the events' arguments, TLV
     std::vector<std::wstring>    stringPool;    // expressions and names, by offset
     std::vector<CompiledHandler> handlers;      // plugin opcodes this file uses
+    std::vector<CompiledMethod>  methods;       // v18: ways this file carries events out
 
     bool Empty() const { return windows.empty() || durationMs <= 0.0; }
     int SlotOf(int windowIndex) const;

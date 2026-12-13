@@ -79,6 +79,12 @@
  * answers (`events`), it must be able to rebuild its state when the player seeks
  * backwards, and its failures are reported at playback (`RUN3xxx`), not at parse
  * time.
+ *
+ * WM_ENTRY_METHOD is the other playback-side kind, one step further out: a
+ * handler answers one event at one moment, a method *is* the way an event is
+ * carried out, frame by frame across its span. The kernel's own four ways stay
+ * where they are; a method adds a fifth for the charts that need one, and the
+ * file records which plugin owns each number.
  */
 
 #ifndef WMOVE_PLUGIN_H
@@ -127,8 +133,15 @@ extern "C" {
  *      asked of the wrong side -- same mistake as the number in 9, and answered
  *      the same way. What the plugin owns is the verb and its arguments; how the
  *      event is carried out is the compiler's column to fill, and a plugin built
- *      for 12 must lose the field and be rebuilt. */
-#define WMOVE_PLUGIN_ABI 13
+ *      for 12 must lose the field and be rebuilt.
+ * 14 -- `WM_ENTRY_METHOD` exists, so `WmEntry` grows `drive`, and `WmEvent` grows
+ *      `endMs`. A method is how an event is carried out, when the kernel's four
+ *      ways are not enough: the player calls `drive` once per frame for as long as
+ *      the playhead is inside the event's span, so a plugin can animate instead of
+ *      answering one question at one moment. The span had to reach the event
+ *      first: until 14 a row carried only its start, and a per-frame method with
+ *      no end would never know when to stop. `.wmb` v18 carries it. */
+#define WMOVE_PLUGIN_ABI 14
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -170,7 +183,25 @@ typedef enum WmEntryKind {
      * payload as they are. It must declare its events (`events`, `eventCount`):
      * each one's verb is what the chart writes, each one's number is what the
      * file remembers. */
-    WM_ENTRY_HANDLER = 8
+    WM_ENTRY_HANDLER = 8,
+    /* Playback-side code that runs for a while instead of once. A method is the
+     * answer to "how is this event carried out" when the kernel's four ways
+     * (`once` / `tween` / `sample` / `eval`) are not the way the author means: a
+     * chart writes `<compile=shake>` and the compiler records, in the file's
+     * method table, that this event's number belongs to this plugin's `shake`.
+     *
+     * The kernel keeps four numbers (1..4) and hands out the rest -- 0x10 upward
+     * -- while compiling, so the plugin never picks one and installing plugins in
+     * a different order cannot change what an old file means. `drive` is called
+     * once per frame while the playhead is inside the event's span `[timeMs,
+     * endMs)`; whatever it writes through `WmOut` lands on the target the way a
+     * handler's write does. A method that cannot survive being called at an
+     * arbitrary frame rate must round its own output instead of counting frames.
+     *
+     * The four kernel names are reserved: a plugin registering `once`, `tween`,
+     * `sample` or `eval` is refused, because the chart would then mean two
+     * different things depending on whether that plugin happened to be installed. */
+    WM_ENTRY_METHOD = 9
 } WmEntryKind;
 
 /* One named argument exactly as the chart wrote it, trimmed but not parsed.
@@ -359,6 +390,12 @@ typedef struct WmEvent {
     double         timeMs;       /* when on the master timeline, absolute */
     const void*    payload;      /* TLV records, may be NULL when payloadLen 0 */
     unsigned int   payloadLen;
+    /* Where the event stops. Equal to `timeMs` for a way of being carried out
+     * that happens at one moment (`once`, `sample`); later for one that runs for
+     * a while (`tween`, a plugin method). It is the event's own field, not the
+     * plugin's: the compiler resolved it from the scope the statement sat in, and
+     * a driver that ignores it is choosing to run past its end. */
+    double         endMs;
 } WmEvent;
 
 /* The clock the player is asking the question at. `nowMs` is the playhead, not
@@ -424,6 +461,27 @@ typedef struct WmOut {
  * player thread, one at a time, in time order. */
 typedef int (*WmHandlerFn)(void* user, const WmEvent* event, const WmClock* clock,
                            WmOut* out, WmError* error);
+
+/* WM_ENTRY_METHOD only. Same call, different clock: `clock->nowMs` advances every
+ * frame and `clock->durationMs` is the span, so a driver is asked "draw this
+ * moment of it" rather than "do this". Called from the first frame at or after
+ * `event->timeMs` up to, but not including, `event->endMs`.
+ *
+ * Two consequences the plugin has to live with, both of them the price of running
+ * during playback:
+ *
+ *   - The frame rate is the machine's, not the chart's. A driver that counts its
+ *     own calls animates differently on a fast and a slow machine; one that works
+ *     from `nowMs` and `durationMs` does not. This is the same reason `WmClock`
+ *     hands out a seed instead of letting a plugin call `rand()`.
+ *   - A seek may arrive in the middle of the span. The player does not replay the
+ *     frames it skipped -- there is nothing to replay, a driver is a function of
+ *     time -- so the first call after a seek has a `nowMs` that is not one frame
+ *     after the previous one. Use `nowMs`, never the difference between calls.
+ *
+ * A driver that returns 0 stops playback with `RUN3003`, the way a handler does. */
+typedef int (*WmDriveFn)(void* user, const WmEvent* event, const WmClock* clock,
+                         WmOut* out, WmError* error);
 
 /* WM_ENTRY_HANDLER only: one argument of one event verb.
  *
@@ -522,6 +580,13 @@ typedef struct WmEntry {
     WmHandlerFn    handler;
     const WmEventDecl* events;
     int            eventCount;
+    /* WM_ENTRY_METHOD only; NULL elsewhere. `name` is the method name a chart
+     * writes in `<compile=…>`, and it is the whole declaration: a method has no
+     * verbs and no events of its own, because it is not a verb -- it is a way of
+     * carrying out whatever verb the statement already used. That is also why a
+     * method needs no `expand`: there is no text to produce, only frames to
+     * drive. */
+    WmDriveFn      drive;
 } WmEntry;
 
 typedef struct WmPluginInfo {

@@ -57,6 +57,10 @@ struct CursorOutcome {
 //           the cursor has nothing to execute
 //   eval    recompute at every t; there is no evaluator yet, so this is stepped
 //           over the same way
+//   0x10+   a method: the row's number names a plugin's driver, called once per
+//           frame while the playhead is inside [timeMs, endMs). Nothing is
+//           written at the moment it starts -- the frame that crosses the start
+//           is already inside the span, so the first call happens then.
 //
 // Seek is not "advance backwards". The table says how each action behaves when
 // the playhead has to be rebuilt (EventFlags): pure actions are skipped, because
@@ -86,10 +90,23 @@ private:
     bool   Fire(const CompiledEvent& ev, double nowMs, bool rebuild, CursorOutcome& out);
     bool   FireById(std::uint32_t id, double nowMs, bool rebuild, CursorOutcome& out,
                     int depth);
+    // One call into a plugin, whether it is the handler of a `once` event or the
+    // driver of a span. Shared so the clock, the sink and the failure report read
+    // the same for both -- a method is not a second kind of plugin call, it is the
+    // same call asked again a frame later.
+    bool   Deliver(const CompiledEvent& ev, double nowMs, WmHandlerFn fn, void* user,
+                   const std::wstring& plugin, const std::wstring& name, bool isMethod,
+                   CursorOutcome& out);
+    // Drives every span the playhead is still inside, this frame.
+    bool   DriveActive(double positionMs, CursorOutcome& out);
 
     const CompiledChart* chart_ = nullptr;
     std::size_t          index_ = 0;
     double               lastMs_ = 0.0;
+    // Rows the playhead is inside of: indices into chart_->events, in table order,
+    // added when the walk crosses their start and dropped once it reaches their
+    // end. Only span events (a plugin method today) ever enter it.
+    std::vector<std::size_t> active_;
 };
 
 }  // namespace wmove

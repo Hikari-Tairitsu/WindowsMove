@@ -222,6 +222,18 @@ int RunCheckCompiled(const std::wstring& file) {
         PrintFailure(error);
         return 1;
     }
+    // …and every number the events use has to reach the code that answers it. A
+    // .wmb that names a verb or a method nobody installed is a file that cannot be
+    // played, so --check says so here rather than letting the player discover it at
+    // the frame where the event would have run.
+    if (!wmove::plugins::BindHandlers(c.handlers, error)) {
+        PrintFailure(error);
+        return 1;
+    }
+    if (!wmove::plugins::BindMethods(c.methods, error)) {
+        PrintFailure(error);
+        return 1;
+    }
     wmove::diag::FlushPending();
     printf("[OK] compiled ");
     WriteStdout(file);

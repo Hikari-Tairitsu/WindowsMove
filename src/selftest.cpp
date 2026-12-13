@@ -120,6 +120,33 @@ int FailHandler(void* user, const WmEvent* event, const WmClock* clock, WmOut* o
     return 0;
 }
 
+// A method: called once per frame, not once per event. It writes the fraction of
+// the span the playhead is through, so the test can tell "driven" from "driven
+// the right number of times at the right moments" -- a driver called every frame
+// with the same time would pass the first check and fail this one.
+int gDriveCalls = 0;
+double gDriveLastNow = 0.0;
+double gDriveLastSpan = 0.0;
+double gDriveLastValue = 0.0;
+
+int WobbleDrive(void* user, const WmEvent* event, const WmClock* clock, WmOut* out,
+                WmError* error) {
+    (void)user;
+    (void)error;
+    if (event == nullptr || clock == nullptr || out == nullptr || out->emit_number == nullptr) {
+        return 0;
+    }
+    ++gDriveCalls;
+    gDriveLastNow = clock->nowMs;
+    gDriveLastSpan = clock->durationMs;
+    const double u = clock->durationMs > 0.0
+                         ? (clock->nowMs - event->timeMs) / clock->durationMs
+                         : 0.0;
+    gDriveLastValue = u;
+    out->emit_number(out->user, L"x", u);
+    return 1;
+}
+
 } // namespace
 
 // A curve entry for the tests. It is the same arithmetic the kernel used to
@@ -4444,6 +4471,129 @@ int RunSelfTest() {
         } else {
             printf("[OK] handler output: a write lands where a sample row would, only on its "
                    "window, and a name the window lacks is reported\n");
+        }
+    }
+    // The method channel, end to end: a plugin registers a way of carrying an
+    // event out, a chart names it in <compile=…>, the file records which number
+    // belongs to it, and the cursor drives it across the event's span. Four things
+    // have to hold and each fails differently: the name resolves, the number is the
+    // file's, the span reaches the event, and the driver stops when the span does.
+    {
+        const WmEventDecl wobbleEvents[] = { { 1, L"spin", nullptr, 0 } };
+        const WmEntry methodEntries[] = {
+            { L"spinner", WM_ENTRY_HANDLER, nullptr, nullptr, nullptr, nullptr, &PingHandler,
+              wobbleEvents, 1 },
+            { L"wobble", WM_ENTRY_METHOD, nullptr, nullptr, nullptr, nullptr, nullptr,
+              nullptr, 0, &WobbleDrive },
+        };
+        const WmPluginInfo methodInfo{ WMOVE_PLUGIN_ABI, L"selftest-method", L"1.0",
+                                       methodEntries, 2, nullptr };
+        std::wstring addWhy;
+        std::wstring activateWhy;
+        std::wstring parseWhy;
+        bool added = false;
+        bool named = false;
+        bool drivable = false;
+        {
+            added = wmove::plugins::AddPlugin(methodInfo, L"selftest", addWhy);
+            std::vector<wmove::PluginRequirement> needs;
+            for (const wmove::plugins::Plugin& known : wmove::plugins::List()) {
+                if (!wmove::plugins::IsActive(known.name)) {
+                    continue;
+                }
+                wmove::PluginRequirement need;
+                need.name = known.name;
+                needs.push_back(std::move(need));
+            }
+            const std::vector<wmove::PluginRequirement> previous = needs;
+            wmove::PluginRequirement mine;
+            mine.name = L"selftest-method";
+            needs.push_back(std::move(mine));
+            if (added && wmove::plugins::Activate(needs, activateWhy)) {
+                // The four names the kernel keeps are not on offer to plugins, and
+                // the method is reachable by name before any chart mentions it.
+                named = wmove::plugins::KernelMethodOpcode(L"tween") == 2 &&
+                        wmove::plugins::KernelMethodOpcode(L"Wobble") == 0;
+                wmove::plugins::MethodSource source;
+                std::wstring why;
+                drivable = wmove::plugins::FindMethod(L"wobble", source, why) &&
+                           source.plugin == L"selftest-method" &&
+                           source.drive == &WobbleDrive;
+
+                const std::wstring text =
+                    L"#plugin selftest-method(1.0)\n"
+                    L"Units:ms\nDuration:400\nCoordUnits:px\n"
+                    L"createWindow(index: 0, x: 0, y: 0, width: 200, height: 100, layer: 0)\n"
+                    L"<window=(0), compile=wobble>{\n"
+                    L"    movePosition(0, 400, 0, 0, 100, 100)\n"
+                    L"    spin()\n"
+                    L"}\n";
+                wmove::Chart chart;
+                if (ParseCase(text, chart, parseWhy) && chart.handlerEvents.size() == 1) {
+                    const wmove::CompiledChart compiled = wmove::CompileChart(chart, 4.0);
+                    bool rowOk = compiled.methods.size() == 1 &&
+                                 compiled.methods[0].code >= 0x10 &&
+                                 compiled.methods[0].plugin == L"selftest-method" &&
+                                 compiled.methods[0].name == L"wobble" &&
+                                 compiled.methods[0].version == 100;
+                    std::uint8_t code = 0;
+                    double endMs = 0.0;
+                    for (const wmove::CompiledEvent& ev : compiled.events) {
+                        if (ev.action == 0x0100) {
+                            code = ev.opcode;
+                            endMs = ev.endMs;
+                        }
+                    }
+                    // The span is the block: it starts at 0 ms and stops at 400,
+                    // which is the block's last timed moment.
+                    const bool spanOk = code == compiled.methods[0].code &&
+                                        endMs > 399.5 && endMs < 400.5;
+
+                    // Bind the way a load does, then walk: three frames inside the
+                    // span, one at its end -- where the driver must not run.
+                    std::wstring bindWhy;
+                    const bool bound = wmove::plugins::BindMethods(compiled.methods, bindWhy) &&
+                                       wmove::plugins::MethodAt(code) != nullptr &&
+                                       wmove::plugins::MethodAt(code)->fn == &WobbleDrive;
+                    wmove::EventCursor cursor;
+                    cursor.Bind(&compiled);
+                    gDriveCalls = 0;
+                    wmove::CursorOutcome out;
+                    const bool walked = cursor.Advance(0.0, out) && cursor.Advance(200.0, out) &&
+                                        cursor.Advance(399.0, out);
+                    const int inside = gDriveCalls;
+                    const bool fractions = std::fabs(gDriveLastNow - 399.0) < 1e-9 &&
+                                           std::fabs(gDriveLastSpan - 400.0) < 1e-9 &&
+                                           gDriveLastValue > 0.99 && out.emitted.size() >= 3;
+                    const bool stopped = cursor.Advance(400.0, out) && gDriveCalls == inside;
+                    if (!(rowOk && spanOk && bound && walked && inside == 3 && fractions &&
+                          stopped && named && drivable)) {
+                        printf("[FAIL] method channel: row %d, span %d, bound %d, walked %d, "
+                               "inside %d, fractions %d, stopped %d, named %d, find %d\n",
+                               rowOk ? 1 : 0, spanOk ? 1 : 0, bound ? 1 : 0, walked ? 1 : 0,
+                               inside, fractions ? 1 : 0, stopped ? 1 : 0, named ? 1 : 0,
+                               drivable ? 1 : 0);
+                        WriteStdout(L"  why: " + addWhy + L" / " + activateWhy + L" / " +
+                                    parseWhy + L"\n");
+                        ++failures;
+                    } else {
+                        printf("[OK] method channel: <compile=note> names a plugin's way, the "
+                               "file numbers it from 0x10, the block gives the span, and the "
+                               "driver stops at its end\n");
+                    }
+                } else {
+                    printf("[FAIL] method channel: the chart did not parse\n");
+                    WriteStdout(L"  why: " + parseWhy + L"\n");
+                    ++failures;
+                }
+                wmove::plugins::Deactivate();
+                std::wstring restoreWhy;
+                wmove::plugins::Activate(previous, restoreWhy);
+            } else {
+                printf("[FAIL] method channel: plugin %d / activate\n", added ? 1 : 0);
+                WriteStdout(L"  why: " + addWhy + L" / " + activateWhy + L"\n");
+                ++failures;
+            }
         }
     }
     {

@@ -84,6 +84,7 @@ const std::vector<CodeInfo> kCodes = {
     { L"WM6010", Level::Error, L"步骤号越界" },
     { L"WM6011", Level::Error, L"编译方式未实现" },
     { L"WM6012", Level::Error, L"插件事件种类过多" },
+    { L"WM6013", Level::Error, L"编译方法种类过多" },
 
     // WM7xxx -- animateParameter, showObject, controlState.
     { L"WM7001", Level::Error, L"参数名不认识" },
@@ -145,6 +146,10 @@ const std::vector<CodeInfo> kCodes = {
     // never let the answer decide anything it did not already know.
     { L"PLG3016", Level::Error, L"事件参数顺序不对" },
     { L"PLG3017", Level::Error, L"事件参数重名" },
+    { L"PLG3018", Level::Error, L"method 没有驱动器" },
+    { L"PLG3019", Level::Error, L"method 多给了字段" },
+    { L"PLG3020", Level::Error, L"method 用了内核的名字" },
+    { L"PLG3021", Level::Error, L"两个插件抢一个方法名" },
 
     // PLG4xxx -- reserved for faults inside a plugin's own expand / render.
     // (Today those come up through the chart layer, quoting the plugin's words.)
@@ -184,6 +189,7 @@ const std::vector<CodeInfo> kCodes = {
     { L"BIN2010", Level::Error, L"事件表损坏" },
     { L"BIN2012", Level::Error, L"编译模式不认识" },
     { L"BIN2013", Level::Error, L"事件码空间用尽" },
+    { L"BIN2014", Level::Error, L"方法表的号不成立" },
 
     // RUN1xxx -- starting playback: nothing to drive, or nothing left to drive.
     { L"RUN1001", Level::Error, L"没有可播窗口" },
@@ -200,6 +206,7 @@ const std::vector<CodeInfo> kCodes = {
     { L"RUN3004", Level::Error, L"事件调用的目标不存在" },
     { L"RUN3005", Level::Error, L"事件游标状态不一致" },
     { L"RUN3006", Level::Error, L"handler 写的值无处可落" },
+    { L"RUN3007", Level::Error, L"事件要用的编译方法没有绑定" },
 };
 
 std::wstring& EntryReadable() {
