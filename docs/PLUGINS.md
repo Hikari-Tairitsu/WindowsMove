@@ -440,6 +440,8 @@ typedef struct WmEvent {
 ABI 10 之前两者挤在一个 `opcode` 字段里，于是"插件事件能不能缓动"这种问题在字段层面根本问不出来。
 现在 `opcode != 1` 时你要准备好在 `[timeMs, endMs)` 上被多次调用；`endMs` 由谱面的块给出（块内最后一条语句停在哪，跨度就在哪结束），不需要你去 payload 里翻时长。
 
+今天能给插件动词的走法是 `once` 与 `tween`：前者调一次，后者在整段里每帧调一次，`clock->nowMs` 与 `clock->durationMs` 就是全部你要知道的。`<compile=sample>` 对插件动词没有意义（那是内核查行），`<compile=eval>` 与 `tween` 等价因此也只收 `tween`，两者都是 `WM6011`。默认（`auto`）是 `once`——不会因为 `tween` 上线就把既有谱面里的插件事件默默变成跨度。
+
 **它是能力和代价一起长的一级台阶**：前四类插件编完就可以从机器上删掉，`handler` 不行——`.wmb` 声明了它、事件表指向它，缺了就不播。
 
 ### 3.6 `method`：事件怎么走完

@@ -147,6 +147,30 @@ int WobbleDrive(void* user, const WmEvent* event, const WmClock* clock, WmOut* o
     return 1;
 }
 
+// The same thing for a plugin verb: a handler whose event runs across a span is
+// called once per frame, and the fraction it writes proves it was handed a span
+// and a playhead, not a single moment.
+int gSpanCalls = 0;
+double gSpanLastNow = 0.0;
+double gSpanLastSpan = 0.0;
+
+int SpanHandler(void* user, const WmEvent* event, const WmClock* clock, WmOut* out,
+                WmError* error) {
+    (void)user;
+    (void)error;
+    if (event == nullptr || clock == nullptr || out == nullptr || out->emit_number == nullptr) {
+        return 0;
+    }
+    ++gSpanCalls;
+    gSpanLastNow = clock->nowMs;
+    gSpanLastSpan = clock->durationMs;
+    const double u = clock->durationMs > 0.0
+                         ? (clock->nowMs - event->timeMs) / clock->durationMs
+                         : 0.0;
+    out->emit_number(out->user, L"u", u);
+    return 1;
+}
+
 } // namespace
 
 // A curve entry for the tests. It is the same arithmetic the kernel used to
@@ -4093,25 +4117,26 @@ int RunSelfTest() {
 
         // What the kernel can drive is the only remaining half: a chart may only
         // ask for a way of running an event the player implements, and today that
-        // is `once` and nothing else, because the cursor has no per-frame path and
-        // no evaluator.
+        // is `once` and `tween` -- one moment, or every frame of a span. `sample`
+        // is the kernel reading its own rows and `eval` would mean what tween
+        // already means to a plugin, so neither is on offer.
         const std::uint16_t supported = wmove::plugins::HandlerOpcodeSupport();
-        const bool onceOnly = supported == (1u << 1);
+        const bool driveMask = supported == ((1u << 1) | (1u << 2));
 
         if (!bound || !called || !missingVerb || !doubleBound || !tooOld || !notInstalled ||
             !freeNumber || !noCallback || !bakedAnyway || !noVerbs || !strayHandler ||
             !duplicateVerb || !clashRefused || !numberTaken ||
-            !unknownType || !countWithoutTable || !positionalLate || !twinNames || !onceOnly) {
+            !unknownType || !countWithoutTable || !positionalLate || !twinNames || !driveMask) {
             printf("[FAIL] handler channel: bound %d, called %d, missing %d, double %d, old %d, "
                    "absent %d, freenum %d, no-fn %d, bake %d, no-events %d, stray %d, "
                    "dupverb %d, clash %d, taken %d, bad-type %d, half-sig %d, "
-                   "late-pos %d, twin %d, once-only %d\n",
+                   "late-pos %d, twin %d, drive-mask %d\n",
                    bound ? 1 : 0, called ? 1 : 0, missingVerb ? 1 : 0, doubleBound ? 1 : 0,
                    tooOld ? 1 : 0, notInstalled ? 1 : 0, freeNumber ? 1 : 0, noCallback ? 1 : 0,
                    bakedAnyway ? 1 : 0, noVerbs ? 1 : 0, strayHandler ? 1 : 0,
                    duplicateVerb ? 1 : 0, clashRefused ? 1 : 0, numberTaken ? 1 : 0,
                    unknownType ? 1 : 0, countWithoutTable ? 1 : 0,
-                   positionalLate ? 1 : 0, twinNames ? 1 : 0, onceOnly ? 1 : 0);
+                   positionalLate ? 1 : 0, twinNames ? 1 : 0, driveMask ? 1 : 0);
             WriteStdout(L"  bind:  " + why + L"\n  clash: " + clashWhy + L"\n  taken: " +
                         takenWhy + L"\n");
             ++failures;
@@ -4596,6 +4621,127 @@ int RunSelfTest() {
             }
         }
     }
+    // A plugin verb across a span. `<compile=tween>` on a block says "the events
+    // in here run every frame from the block's start to its last moment"; the
+    // animation beside them still bakes, because a baked file that also stored the
+    // endpoints would hold the same numbers twice. Two verbs are declared with
+    // different flags -- one pure, one external -- because a span has no moment to
+    // replay: seeking into it asks the plugin again either way, and the flags must
+    // not suppress that.
+    {
+        const WmEventDecl spanEvents[] = { { 1, L"tick", nullptr, 0 }, { 4, L"tock", nullptr, 0 } };
+        const WmEntry spanEntry{ L"ticker",  WM_ENTRY_HANDLER, nullptr, nullptr, nullptr,
+                                 nullptr,    &SpanHandler,     spanEvents, 2 };
+        const WmPluginInfo spanInfo{ WMOVE_PLUGIN_ABI, L"selftest-span", L"1.0", &spanEntry, 1,
+                                     nullptr };
+        std::wstring addWhy;
+        std::wstring activateWhy;
+        std::wstring parseWhy;
+        std::wstring plainWhy;
+        const bool added = wmove::plugins::AddPlugin(spanInfo, L"selftest", addWhy);
+        std::vector<wmove::PluginRequirement> needs;
+        for (const wmove::plugins::Plugin& known : wmove::plugins::List()) {
+            if (!wmove::plugins::IsActive(known.name)) {
+                continue;
+            }
+            wmove::PluginRequirement need;
+            need.name = known.name;
+            needs.push_back(std::move(need));
+        }
+        const std::vector<wmove::PluginRequirement> previous = needs;
+        wmove::PluginRequirement mine;
+        mine.name = L"selftest-span";
+        needs.push_back(std::move(mine));
+        if (added && wmove::plugins::Activate(needs, activateWhy)) {
+            const std::wstring head =
+                L"#plugin selftest-span(1.0)\n"
+                L"Units:ms\nDuration:400\nCoordUnits:px\n"
+                L"createWindow(index: 0, x: 0, y: 0, width: 200, height: 100, layer: 0)\n";
+            wmove::Chart spanned;
+            const bool parsed =
+                ParseCase(head + L"<window=(0), compile=tween>{\n"
+                                 L"    movePosition(0, 400, 0, 0, 100, 100)\n"
+                                 L"    tick()\n"
+                                 L"    tock()\n"
+                                 L"}\n",
+                          spanned, parseWhy);
+            wmove::Chart plain;
+            const bool plainOk = ParseCase(head + L"<window=(0)>{\n"
+                                                  L"    movePosition(0, 400, 0, 0, 100, 100)\n"
+                                                  L"    tick()\n"
+                                                  L"}\n",
+                                           plain, plainWhy);
+            if (parsed && plainOk) {
+                const wmove::CompiledChart one = wmove::CompileChart(spanned, 4.0);
+                const wmove::CompiledChart two = wmove::CompileChart(plain, 4.0);
+                std::uint8_t tickCode = 0;
+                std::uint8_t tockCode = 0;
+                double       tickEnd = 0.0;
+                for (const wmove::CompiledEvent& ev : one.events) {
+                    if (ev.action == 0x0100) {
+                        tickCode = ev.opcode;
+                        tickEnd = ev.endMs;
+                    } else if (ev.action == 0x0101) {
+                        tockCode = ev.opcode;
+                    }
+                }
+                std::uint8_t plainCode = 0;
+                for (const wmove::CompiledEvent& ev : two.events) {
+                    if (ev.action == 0x0100) {
+                        plainCode = ev.opcode;
+                    }
+                }
+                // Auto does not climb to tween: a plugin verb without <compile=…>
+                // is still one moment, or every existing chart would silently
+                // become a span the day the kernel taught a handler to be driven.
+                const bool coded = tickCode == wmove::kOpkTween && tockCode == wmove::kOpkTween &&
+                                   tickEnd > 399.5 && tickEnd < 400.5 &&
+                                   plainCode == wmove::kOpkOnce;
+
+                std::wstring bindWhy;
+                const bool bound = wmove::plugins::BindHandlers(one.handlers, bindWhy);
+                wmove::EventCursor cursor;
+                cursor.Bind(&one);
+                gSpanCalls = 0;
+                wmove::CursorOutcome out;
+                const bool walked = cursor.Advance(0.0, out) && cursor.Advance(200.0, out) &&
+                                    cursor.Advance(399.0, out);
+                const int inside = gSpanCalls;   // two verbs, three frames each
+                const bool fractions = std::fabs(gSpanLastNow - 399.0) < 1e-9 &&
+                                       std::fabs(gSpanLastSpan - 400.0) < 1e-9;
+                const bool stopped = cursor.Advance(400.0, out) && gSpanCalls == inside;
+                // Seeking backwards into the span: both verbs come back, external
+                // flag and all, because a span is a function of the playhead.
+                const bool reentered = cursor.Seek(200.0, out) && gSpanCalls == inside + 2;
+                const bool still = cursor.Advance(400.0, out) && gSpanCalls == inside + 2;
+                if (!(coded && bound && walked && inside == 6 && fractions && stopped &&
+                      reentered && still)) {
+                    printf("[FAIL] handler span: coded %d, bound %d, walked %d, inside %d, "
+                           "fractions %d, stopped %d, reentered %d, still %d\n",
+                           coded ? 1 : 0, bound ? 1 : 0, walked ? 1 : 0, inside,
+                           fractions ? 1 : 0, stopped ? 1 : 0, reentered ? 1 : 0, still ? 1 : 0);
+                    WriteStdout(L"  why: " + addWhy + L" / " + activateWhy + L" / " + parseWhy +
+                                L" / " + bindWhy + L"\n");
+                    ++failures;
+                } else {
+                    printf("[OK] handler span: <compile=tween> carries a plugin verb across the "
+                           "block, the handler runs every frame, and a seek back into the span "
+                           "asks it again\n");
+                }
+            } else {
+                printf("[FAIL] handler span: the chart did not parse\n");
+                WriteStdout(L"  why: " + parseWhy + L" / " + plainWhy + L"\n");
+                ++failures;
+            }
+            wmove::plugins::Deactivate();
+            std::wstring restoreWhy;
+            wmove::plugins::Activate(previous, restoreWhy);
+        } else {
+            printf("[FAIL] handler span: plugin %d / activate\n", added ? 1 : 0);
+            WriteStdout(L"  why: " + addWhy + L" / " + activateWhy + L"\n");
+            ++failures;
+        }
+    }
     {
         const WmEntry pairEntry{ L"arc", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr };
         const WmPluginInfo pairInfo{ WMOVE_PLUGIN_ABI, L"selftest-track-pair", L"1.0",
@@ -4967,24 +5113,32 @@ int RunSelfTest() {
             refusedWith(L"<compile=tween>movePosition(0, 1000, 0, 0, 500, 500)\n", L"WM6011");
         const bool liveRefused =
             refusedWith(L"<compile=live>movePosition(0, 1000, 0, 0, 500, 500)\n", L"WM6011");
-        // The block form inherits, so a statement inside does not need to repeat
-        // it -- and the refusal names the statement's own line.
-        const bool blockRefused = refusedWith(
-            L"<compile=eval>{\n    movePosition(0, 1000, 0, 0, 500, 500)\n}\n", L"WM6011");
+        // The block form inherits, and inheritance stops at a statement that bakes:
+        // a block saying "what runs here spans" still holds the animation those
+        // events drive, so the animation bakes and nothing is refused. Written on
+        // the statement's own line, it is the author asking, and refused above.
+        wmove::Chart blockChart;
+        std::wstring blockWhy;
+        const bool blockBaked = parseOne(L"<compile=eval>{\n    movePosition(0, 1000, 0, 0, 500, 500)\n}\n",
+                                         blockChart, blockWhy) &&
+                                !blockChart.clocks.empty() &&
+                                blockChart.clocks[0].moves.size() == 1;
         const bool unknownRefused =
             refusedWith(L"<compile=turbo>movePosition(0, 1000, 0, 0, 500, 500)\n", L"WM1007");
 
-        if (!sampleOk || !autoOk || !tweenRefused || !liveRefused || !blockRefused ||
+        if (!sampleOk || !autoOk || !tweenRefused || !liveRefused || !blockBaked ||
             !unknownRefused) {
             printf("[FAIL] compile modes: sample %d, auto %d, tween %d, live %d, block %d, "
                    "unknown %d\n",
                    sampleOk ? 1 : 0, autoOk ? 1 : 0, tweenRefused ? 1 : 0, liveRefused ? 1 : 0,
-                   blockRefused ? 1 : 0, unknownRefused ? 1 : 0);
-            WriteStdout(L"  plain:  " + plainWhy + L"\n  auto:   " + autoWhy + L"\n");
+                   blockBaked ? 1 : 0, unknownRefused ? 1 : 0);
+            WriteStdout(L"  plain:  " + plainWhy + L"\n  auto:   " + autoWhy + L"\n  block:  " +
+                        blockWhy + L"\n");
             ++failures;
         } else {
-            printf("[OK] compile modes: sample is accepted, tween/eval refused as unimplemented, "
-                   "unknown names rejected\n");
+            printf("[OK] compile modes: tween/eval on an animation statement are refused where "
+                   "written, a block's word bakes the animation instead, and unknown names are "
+                   "rejected\n");
         }
     }
 

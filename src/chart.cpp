@@ -1632,6 +1632,12 @@ struct Call {
     // inheritance stops at it -- but `<compile=wobble>` written on a `move` is the
     // author asking for something that cannot happen, and that is refused.
     bool         compileNameExplicit = false;
+    // …and whether *any* `<compile=…>` was written on this line, kernel names
+    // included. The same rule covers `tween` / `eval`: a block may say "what runs
+    // in here is carried across a span", and the animation inside it still has to
+    // bake, because a baked file that also wrote the endpoints would hold the same
+    // numbers twice. Written on the line itself, it is refused (WM6011).
+    bool         compileWritten = false;
     // The block this statement sits in, 0 = top level. Only a handler event asks
     // -- its moment is the start of its scope, and that is resolved after every
     // other statement has been timed.
@@ -4645,6 +4651,10 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                    ? pendingCompileName
                                    : (blocks.empty() ? std::wstring()
                                                      : blocks.back().compileName));
+        // Written by the author for *this* statement, as opposed to inherited from
+        // a block: either on the line itself or on the `<…>` line just above it.
+        // A block's word arrives through `blocks.back()` and is inheritance.
+        const bool callCompileWritten = item.hasCompile || pendingHasCompile;
         pendingHasClock = false;
         pendingWindows.clear();
         pendingHasReference = false;
@@ -4827,7 +4837,8 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                  callTo };
         nc.compile = callCompile;
         nc.compileName = callCompileName;
-        nc.compileNameExplicit = item.hasCompile && !item.compileName.empty();
+        nc.compileNameExplicit = callCompileWritten && !callCompileName.empty();
+        nc.compileWritten = callCompileWritten;
         nc.block = blocks.empty() ? 0 : blocks.back().serial;
         if (!blocks.empty() && blocks.back().transform >= 0) {
             nc.transform = blocks.back().transform;
@@ -5213,20 +5224,25 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                                                                                   : 4;
                 const wchar_t* asked = wanted == 3 ? L"sample" : (wanted == 2 ? L"tween" : L"eval");
                 if ((supported & (1u << wanted)) == 0) {
+                    // `tween` is on offer, so the only refusals left are the two
+                    // ways that need rows: `sample` reads the kernel's table, and
+                    // `eval` would mean the same thing tween already means here --
+                    // the plugin's value is a function of `nowMs` either way.
+                    const wchar_t* note = (wanted == 3)
+                        ? L"（sample 是内核读采样行，插件的动词没有行可读）"
+                        : L"（eval 对插件动词与 tween 等价——值本来就是按 nowMs 现算的，"
+                          L"要跨度请写 <compile=tween>）";
                     error = AtCode(L"WM6011", call.line,
                                    L"“" + call.name + L"” 要求用 " + asked + L" 编译，但这一版" +
-                                       L"播放器驱动不了 " + asked +
-                                       L"（handler 事件现在只有 once：在它所在时刻叫一次）");
+                                       L"驱动不了 " + asked + note);
                     return false;
                 }
                 opcode = wanted;
-            } else if ((supported & (1u << 3)) != 0) {
-                opcode = 3;
-            } else if ((supported & (1u << 2)) != 0) {
-                opcode = 2;
-            } else if ((supported & (1u << 4)) != 0) {
-                opcode = 4;
             }
+            // `auto` for a plugin verb is `once`: a verb happens at one moment
+            // unless the chart says otherwise. The mask says what *can* be driven,
+            // not what to prefer -- picking the most capable way by default would
+            // turn every plugin event into a span the first time tween landed.
 
             // The arguments, read against the declaration. Positional ones are
             // matched in declaration order among the unnamed slots; named ones by
@@ -5477,11 +5493,23 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
         if (call.compile != CompileMode::Tween && call.compile != CompileMode::Eval) {
             continue;
         }
+        // Inherited from a block, `tween` / `eval` stops at a statement that bakes,
+        // for the same reason a method name does: the block usually holds both the
+        // events and the animation they drive, and only the events can be carried
+        // across a span. Written here, it is the author asking for something the
+        // compiler will not do behind their back.
+        if (!call.compileWritten) {
+            continue;
+        }
         const wchar_t* asked = call.compile == CompileMode::Tween ? L"tween" : L"eval";
         error = AtCode(L"WM6011", call.line,
-                       L"“" + call.name + L"” 要求用 " + asked + L" 编译，但这一版只实现了 sample；" +
-                           L"去掉 <compile=…> 或写成 <compile=sample>，" + asked +
-                           L" 要等运行期求值器上线");
+                       L"“" + call.name + L"” 要求用 " + asked +
+                           L" 编译，但这一条是动画语句，只走 sample：" +
+                           (call.compile == CompileMode::Tween
+                                ? L"tween 事件要在文件里存端点，而烘好的采样行本身就是端点之间的每一步——"
+                                  L"再存一份就是同一组数目的第二份拷贝。<compile=tween> 给的是插件动词"
+                                : L"eval 属于 live 模式：不烘行、播放期现场算，这一版没有求值器，"
+                                  L"装载器也不认 live 文件（BIN2012）。去掉 <compile=…> 或写成 sample"));
         return false;
     }
 
@@ -8351,11 +8379,13 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 any = true;
             }
             // The other end of the same block, and only for an event that runs:
-            // a method is driven while the playhead is inside [start, end), and the
-            // block is the one thing in the language that already says how long
-            // something lasts. An event that happens at one moment would be lying
-            // if it claimed a span, so it keeps end == start.
-            if (!ev.methodName.empty() && any && last > ev.timeMs) {
+            // a method or a `<compile=tween>` verb is driven while the playhead is
+            // inside [start, end), and the block is the one thing in the language
+            // that already says how long something lasts. An event that happens at
+            // one moment would be lying if it claimed a span, so it keeps
+            // end == start.
+            const bool runs = !ev.methodName.empty() || ev.opcode == 2 || ev.opcode == 4;
+            if (runs && any && last > ev.timeMs) {
                 ev.endMs = last;
             }
         }

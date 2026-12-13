@@ -37,6 +37,26 @@ void EmitNumber(void* user, const wchar_t* property, double value) {
 
 std::wstring Number(std::uint32_t v) { return std::to_wstring(v); }
 
+// An event that lasts instead of happening: a plugin method (opcode 0x10 and up),
+// or a plugin verb the chart asked to run across a span (`<compile=tween>`, ABI
+// 14). The span has to be real -- an event whose end equals its start has no
+// frames to be driven in, so it is fired once like any other.
+//
+// A kernel `set` with opcode tween/eval is not a span here: the compiler does not
+// write one, because in a baked file the endpoints would be a second copy of the
+// rows underneath, and in live mode -- where they would be the only copy -- there
+// is no loader yet (BIN2012).
+bool IsSpan(const CompiledEvent& ev) {
+    if (ev.endMs <= ev.timeMs) {
+        return false;
+    }
+    if (ev.opcode >= kOpkPluginBase) {
+        return true;
+    }
+    return ev.action >= static_cast<std::uint16_t>(kActPluginBase) &&
+           (ev.opcode == kOpkTween || ev.opcode == kOpkEval);
+}
+
 // Case-folded comparison: a handler may write `X` on one frame and `x` on the
 // next, and both mean the same window edge.
 bool SameText(const std::wstring& a, const wchar_t* b) {
@@ -143,22 +163,17 @@ bool EventCursor::Walk(double positionMs, bool rebuild, CursorOutcome& out) {
     while (index_ < rows.size() && rows[index_].timeMs <= positionMs + kDueSlack) {
         const std::size_t at = index_++;
         const CompiledEvent& ev = rows[at];
-        if (rebuild) {
-            // Rebuilding is not replaying the experience: an action that touches
-            // the outside world must not happen twice, and a pure one has no
-            // state to restore because any t recomputes it.
-            if ((ev.flags & kEventExternal) != 0) {
-                continue;
-            }
-            if ((ev.flags & kEventPure) != 0 && ev.opcode != kOpkOnce &&
-                ev.opcode < kOpkPluginBase) {
-                continue;
-            }
-        }
         // A span is not fired, it is entered: the frame that crosses the start is
         // already inside it, so DriveActive below is what calls the driver -- this
         // frame, and every frame until the end.
-        if (ev.opcode >= kOpkPluginBase) {
+        //
+        // Rebuilding enters it again, and the filters below are deliberately not
+        // consulted first. A span has no moment to replay: everything it does is a
+        // function of `nowMs`, which is why `external` -- "the world must not see
+        // this twice" -- says nothing about it. Skipping a running span on a seek
+        // would freeze the picture at whatever the last pre-seek frame wrote, which
+        // is a worse lie than asking the driver once.
+        if (IsSpan(ev)) {
             bool already = false;
             for (const std::size_t seen : active_) {
                 if (seen == at) {
@@ -170,6 +185,17 @@ bool EventCursor::Walk(double positionMs, bool rebuild, CursorOutcome& out) {
                 active_.push_back(at);
             }
             continue;
+        }
+        if (rebuild) {
+            // Rebuilding is not replaying the experience: an action that touches
+            // the outside world must not happen twice, and a pure one has no
+            // state to restore because any t recomputes it.
+            if ((ev.flags & kEventExternal) != 0) {
+                continue;
+            }
+            if ((ev.flags & kEventPure) != 0 && ev.opcode != kOpkOnce) {
+                continue;
+            }
         }
         if (!Fire(ev, positionMs, rebuild, out)) {
             return false;
@@ -196,17 +222,36 @@ bool EventCursor::DriveActive(double positionMs, CursorOutcome& out) {
             active_.erase(active_.begin() + static_cast<std::ptrdiff_t>(k));
             continue;
         }
-        const plugins::MethodBinding* binding = plugins::MethodAt(ev.opcode);
-        if (binding == nullptr) {
-            out.ok = false;
-            out.code = L"RUN3007";
-            out.text = L"RUN3007 事件 " + Number(ev.id) + L" 要用的编译方法 " +
-                       Number(ev.opcode) + L" 没有绑定：这份 .wmb 的方法表里没有它";
-            return false;
-        }
-        if (!Deliver(ev, positionMs, binding->fn, binding->user, binding->plugin,
-                     binding->method, true, out)) {
-            return false;
+        const plugins::MethodBinding* binding = nullptr;
+        if (ev.opcode >= kOpkPluginBase) {
+            binding = plugins::MethodAt(ev.opcode);
+            if (binding == nullptr) {
+                out.ok = false;
+                out.code = L"RUN3007";
+                out.text = L"RUN3007 事件 " + Number(ev.id) + L" 要用的编译方法 " +
+                           Number(ev.opcode) + L" 没有绑定：这份 .wmb 的方法表里没有它";
+                return false;
+            }
+            if (!Deliver(ev, positionMs, binding->fn, binding->user, binding->plugin,
+                         binding->method, true, out)) {
+                return false;
+            }
+        } else {
+            // A plugin verb carried across a span: same call, every frame, and the
+            // handler computes its own value from `nowMs` -- it has its parameters
+            // in the payload, so no endpoint has to travel in the file.
+            const plugins::HandlerBinding* handler = plugins::HandlerAt(ev.action);
+            if (handler == nullptr) {
+                out.ok = false;
+                out.code = L"RUN3002";
+                out.text = L"RUN3002 事件要的动作 " + Number(ev.action) +
+                           L" 没有绑定：这份 .wmb 的 handler 表里没有它";
+                return false;
+            }
+            if (!Deliver(ev, positionMs, handler->fn, handler->user, handler->plugin,
+                         handler->verb, false, out)) {
+                return false;
+            }
         }
         ++k;
     }

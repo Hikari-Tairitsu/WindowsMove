@@ -11,9 +11,11 @@
 - 示例谱面导览 → `charts\README.md`
 - 本文件 → 按时间追加的开发流水、构建陷阱、设计裁定、待办
 
-当前状态：`.wmb` v18（事件表：`action` 说做什么、`opcode` 说怎么做、`property`/`rowFrom`/`rowTo` 说清内容）；插件 ABI 14（`WmEvent` 拆 `action` + `opcode`；
-事件号由编译器预处理时按文件发，handler 通道已装订，播放器游标 `EventCursor` 已跑起来）；
-谱面侧新增尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval`，这版只实现 `sample`，其余报 `WM6011`）；
+当前状态：`.wmb` v18（事件表：`action` 说做什么、`opcode` 说怎么做、`property`/`rowFrom`/`rowTo` 说清内容、
+`timeMs`/`endMs` 说清跨度）；插件 ABI 14（`WmEvent` 拆 `action` + `opcode`；`WM_ENTRY_HANDLER` 给"做什么"、
+`WM_ENTRY_METHOD` 给"怎么走完"；事件号与方法号都由编译器按文件发，handler 表与方法表装订好，
+播放器游标 `EventCursor` 已跑起来）；谱面侧尖括号键 `compile=`（`auto`/`sample`/`tween`/`eval` + 插件方法名，
+动画语句走 `sample`，插件事件可走 `once` 或 `tween` 跨度，其余组合报 `WM6011`）；
 随构建产出的插件三个（`basic-shapes` 1.1、
 `path-move` 1.0、`easings` 1.0），另有编进程序的 `star-pack` 1.1 与核心插件 `motion` 1.1；
 `--selftest` 全绿。git 远端 `origin` = github.com/Hikari-Tairitsu/WindowsMove，
@@ -5360,3 +5362,61 @@ ABI 8 起 `WmOut::emit_number` 就有位置，游标也一直在收，但收下�
 4. 同一句柄多窗口作用域（`<window=(0,1)>`）下 handler 事件只记第一个窗口。
 5. 随机 / 增量动画在事件表口径下的语义（`seedMode` / `seedValue` / splitmix64）仍待讨论。
 6. 语句动词与 handler 动词同名（不同插件）仍是先到先得，没有编译期报错。
+
+========================================================
+2026-12-13 · 插件动词的跨度：`<compile=tween>` 与 seek 语义
+========================================================
+
+【这一轮补掉的三笔欠账】
+1. 插件动词可以用 `<compile=tween>`：`HandlerOpcodeSupport()` 从 `1<<1` 扩成 `(1<<1)|(1<<2)`。
+   含义是"跨整个块逐帧叫同一个 handler"。插件的参数在 payload 里只有一份，任何一帧的值都由
+   `nowMs` 算出，所以不需要在文件里存端点——它不是"采样的影子"。`eval` 对插件动词与 tween 等价，
+   因此只收 `tween`；`sample` 是内核读行，也不给。
+2. seek 落进跨度中段：跨度**无条件**重新入表并立刻驱动一次。`Walk` 里跨度分支被提到 rebuild 的
+   `external` / `pure` 过滤之前；`pure` 过滤条件简化为 `(flags & kEventPure) && opcode != kOpkOnce`。
+   理由：跨度没有"一刻"可重放，它每一帧做的一切都是 `nowMs` 的函数；跳过只会在 seek 后留下
+   上一帧的陈旧画面。`external`（"世界不能看第二次"）说的是那一刻，不是跨度。
+3. `auto` 对插件动词固定 `once`（此前按掩码优先级挑，开了 tween 会把所有插件事件默认变成跨度）。
+
+【语义边界】
+- 动画语句（`movePosition` 等）仍然只走 `sample`；`<compile=tween>` 直接写在它们头上是 `WM6011`，
+  文案讲清"端点与烘出的行是同一组数的两份拷贝"。`eval` 那文案讲 live 模式没有求值器、装载器拒 `BIN2012`。
+- 继承规则与方法名一致：块级的 `tween` / `eval` 让块里的**事件**跑成跨度，块里的动画照常烘成行；
+  只有写在语句自己这一行（含紧邻的 `<…>` 行）才报 `WM6011`。
+  判据是两个字段：`Call::compileWritten`（这一行是否写了任何 `<compile=…>`）与 `Call::compileNameExplicit`。
+
+【实现落点】
+- `src/cursor.cpp`：匿名命名空间 `IsSpan()`（`endMs > timeMs` 且（`opcode >= kOpkPluginBase`
+  或（`action >= kActPluginBase` 且 `opcode` 是 tween/eval）））；`Walk` 跨度入表前置；
+  `DriveActive` 分两条路——`opcode >= 0x10` 走 `MethodAt`（缺绑定 `RUN3007`），否则走
+  `HandlerAt`（缺绑定 `RUN3002`），都经同一个 `Deliver`。
+- `src/chart.cpp`：跨度的 `endMs` 对 `!methodName.empty() || opcode == 2 || opcode == 4` 生效；
+  handler 通道的 `auto` 固定 `once`；`Call` 加 `compileWritten`；烘焙语句的 `WM6011` 分原因文案。
+- `src/selftest.cpp`：`gSpanCalls` / `SpanHandler`；新用例 "handler span"（一个 pure 动词 `tick`、
+  一个 external 动词 `tock`，块级 `<compile=tween>`：两个都 `opcode 2`、`endMs≈400`、
+  `Advance(0/200/399)` 各 3 次、`Advance(400)` 停、`Seek(200)` 两个都再驱动一次；
+  同一语句不带 `<compile>` 时 `opcode 1`）。
+- 旧用例跟着改口径：`handler channel` 的 `once-only` 变成 `drive-mask`（`once|tween`）；
+  `compile modes` 里块级 `<compile=eval>{ movePosition }` 现在**成功**（继承不报错），
+  语句级 tween/eval 仍拒绝。
+
+【踩的坑】
+- 语句头上的 `<compile=…>` 在解析器里不是 `Item::hasCompile`，而是"挂起"（pending）到下一句；
+  第一版用 `item.hasCompile` 判断"作者写了"，于是 `<compile=tween>movePosition` 被静默烘成行。
+  判据必须是 `item.hasCompile || pendingHasCompile`。
+- 编译期两处：`BindHandlers` 收的是 `CompiledChart::handlers` 向量，不是整张图（C2664）；
+  方法分支里的 `why` 遮蔽外层 `why`（C4456，改 `note`）。
+
+【验证】
+- build92 失败（上面两处），build93 成功但自测 2 failure（旧口径），build94 `[OK]`；
+  `--selftest` 0 failure；14 张谱面 `--check` 全 OK；`--diff` 与基线一致
+  （shape-blend 0.0006 @3236、shape-morph 0.0002 @500，其余 0）。
+- 手工核对：`<compile=tween>movePosition(...)` → `WM6011`；`<compile=tween>{ movePosition(...) }` → OK。
+
+【仍然欠着】
+1. 内核动画语句的 `tween` / `eval` 仍未实现（语义上还缺 live 求值器 + `mode=1` 装载器，或新的端点存储段）。
+2. `writes_` 在 seek 回退时不回滚（照"留到本次播放结束"）。
+3. 同一句柄多窗口作用域（`<window=(0,1)>`）下 handler 事件只记第一个窗口。
+4. 随机 / 增量动画在事件表口径下的语义仍未拍板。
+5. 语句动词与 handler 动词同名（不同插件）仍是先到先得。
+6. 对象不能被 handler / 方法写：语言里没有对象作用域。

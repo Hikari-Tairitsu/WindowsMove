@@ -17,6 +17,16 @@
 
 ## 2026-12-13
 
+### 插件动词也能跨整段：`<compile=tween>`
+
+- `<compile=tween>` 现在对**插件事件**有效：那条 handler 事件带 `opcode = 2` 与块末尾的 `endMs`，播放器在 `[起点, 终点)` 里每帧调一次同一个 handler，`clock->nowMs` / `clock->durationMs` 就是全部信息。插件的参数在 payload 里只有一份，每一帧的值都由 `nowMs` 算出，所以没有端点在文件里存第二份——它不是采样的影子。
+- `HandlerOpcodeSupport()` 开出 `once | tween`。`<compile=sample>` / `<compile=eval>` 对插件动词仍是 `WM6011`（前者是内核读行，后者与 tween 等价）。
+- **`auto` 对插件动词固定 `once`**：不会因为 tween 上线，就让既有谱面里的插件事件默默变成跨度。
+- 内核动画语句（`movePosition` 等）仍只走 `sample`：`<compile=tween>` 直接写在它们头上是 `WM6011`，理由是烘过的文件里端点与烘出的行是同一组数的两份拷贝。**块级继承不报错**：`<compile=tween>{ … }` 里的动画照常烘成行，只有事件接手跨度——块通常既说"这些事件跨整段"，也装着它们驱动的动画。方法名同一条规矩（`WM1007`）。
+- seek 语义明确：**跨度没有可重放的一刻**，所以重建时一律重新入表并立刻驱动一次；`pure` / `external` 的过滤只作用于 `once` 事件。`external`（"世界不能看第二次"）说的是那一刻，不是跨度。
+- 自测新增 "handler span"：`<compile=tween>{ movePosition(...) tick() tock() }`（一个 pure 动词、一个 external 动词），断言两个事件都是 `opcode 2` + `endMs ≈ 400`、`Advance(0/200/399)` 各驱动 3 次、`Advance(400)` 停下、`Seek(200)` 两个都再驱动一次；并断言不带 `<compile>` 的同一语句是 `opcode 1`。
+- `.wmb` 与 ABI 不变（仍是 v18 / 14）。
+
 ### 编译方法：事件怎么走完，插件也能交（ABI 14，破坏性）
 
 - 新增扩展点 `WM_ENTRY_METHOD`：`WmEntry` 末尾加 `WmDriveFn drive`。方法只说"这件事怎么进行下去"，不声明事件、不读谱面文本；注册期 `PLG3018`（没给驱动器）/ `PLG3019`（多给了 expand / handler / curve / events）/ `PLG3020`（占了 `once` / `tween` / `sample` / `eval` 的名字）/ `PLG3021`（两个插件同名方法）。

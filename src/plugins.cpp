@@ -1020,12 +1020,17 @@ int PackPluginVersion(const std::wstring& text) {
 }
 
 std::uint16_t HandlerOpcodeSupport() {
-    // What the player can drive today. The cursor walks the table once and calls
-    // the handler with `durationMs = 0`; there is no per-frame path for a tween
-    // and no evaluator for `eval`. Claiming more here would be the exact thing
-    // this mask exists to prevent: a chart asking for a way of running an event
-    // that nobody implements.
-    return static_cast<std::uint16_t>(1u << 1);   // once
+    // What the player can drive today. `once` fires the handler at its moment;
+    // `tween` makes it a span -- the same handler, called once per frame inside
+    // [timeMs, endMs) with the span on the clock, because the handler already has
+    // its parameters in the payload and can compute any frame's value from
+    // `nowMs`. That is the whole difference between the two for a plugin event.
+    //
+    // `eval` is not offered: for a plugin event it would mean exactly what tween
+    // means, and for a kernel statement it means live mode, which has no
+    // evaluator -- BIN2012 refuses such a file. `sample` is the kernel's own way
+    // of reading rows and is not a way to call a handler.
+    return static_cast<std::uint16_t>((1u << 1) | (1u << 2));   // once, tween
 }
 
 bool CurveProvided(std::wstring_view name) {
