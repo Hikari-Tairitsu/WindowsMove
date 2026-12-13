@@ -5179,3 +5179,46 @@ ABI 9 让插件自报事件号（`0x0100` 起共用命名空间）。用户否�
 - `docs/SYNTAX.md` 新增 4.2「插件事件：不可归约的动词」。
 - `docs/PLUGINS.md` 3.5 补了谱面侧写法与"能省 / 不能省"。
 - `CHANGELOG.md` 新条目；`docs/ERRORS.md` 的 `WM6012` 早就在表里。
+
+========================================================
+2026-12-13 · ABI 13：事件怎么走完，插件不管
+========================================================
+
+【用户的话】
+「handler 里的 action 编号和 opcode 都是编译器给的；换句话说，插件作者
+不需要管 wmb 会放什么」
+
+前半句已经是事实（ABI 10 把号收归编译器）。所以这句真正动手的是后半句：
+ABI 12 让插件在 `WmEventDecl::opcodes` 里声明"我能 once / tween / sample /
+eval 哪些"，等于拿插件问了一件**文件**的事，和当年那个号是同一个错误。
+
+【做了什么】
+- `WmEventDecl` 去掉 `opcodes`；`WMOVE_PLUGIN_ABI` 12 → 13。
+- `plugins.h` 的 `EventDecl` 去掉 `opcodes`；`HandlerOpcodeSupport()` 保留，
+  含义收窄成"播放器能驱动什么"（今天仍是只有 once），不再与声明取交集。
+- `plugins.cpp`：删 PLG3015 两处拒绝；注册时只核参数表。
+- `chart.cpp`：opcode 只看 `HandlerOpcodeSupport()`。auto 按 sample > tween >
+  eval > once 挑；`<compile=…>` 要了掩码外的东西就 `WM6011`，消息只说播放器
+  驱动不了，不再提插件声明。顺带删掉只服务于旧消息的 `opcodeNames` lambda。
+- `diagnostics.cpp`：PLG3015 从码表移除，留注释说明为何退休。
+- 自测：14 处 `WmEventDecl` 初始化去掉 `1 << 1`；"handler channel" 里删掉
+  `noOpcode` 断言，`onceOnly` 留下（它测的是播放器掩码，本来就该留）。
+- 文档：PLUGINS.md（结构体、能省/不能省、ABI 表第 13 行、头文件常量）、
+  WMB-EVENTS.md（§9 标题与结构体、ABI 13 段）、ERRORS.md（PLG3015 停用、
+  WM6011 加插件事件那条说明）、SYNTAX.md 4.2 的 `compile=` 一条、
+  CHANGELOG（新条目 + 版本表 ABI 从 11 改到 13）。
+
+【验证】
+- build84 `[OK]`；`--selftest` `[PASS] (0 failure(s))`。
+- 14 张谱面 `--check` 全 OK；`--diff` 与基线一致（shape-blend 0.0006 @3236 ms、
+  shape-morph 0.0002 @500 ms，其余 0）。
+
+【为什么这条路是对的】
+走法只有两层知道：编译器写哪一列，播放器读哪一列。插件在播放期拿到的
+`WmEvent` 里本来就有 `opcode`，它照着做就是了——今天永远是 `once`。哪天
+播放器长出 per-frame 路径，编译器换一列，插件代码一行不动。声明里留一位，
+反而逼插件去猜内核的实现进度。
+
+【还没做的】
+- 同上：handler 输出仍没上屏（属性名 → 对象属性 的映射），
+  tween / eval 没有驱动，语句动词与 handler 动词同名还没有编译期报错。

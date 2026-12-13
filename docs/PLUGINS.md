@@ -66,7 +66,7 @@ plugins\my-thing\my_thing.cpp   →   bin\plugins\my-thing.dll
 ### 2.1 ABI
 
 ```c
-#define WMOVE_PLUGIN_ABI 12
+#define WMOVE_PLUGIN_ABI 13
 ```
 
 结构体形状一变就加一。插件报的 `abi` 与程序不等，**装载时就被拒绝**，不会被调用进去。这样旧 DLL 不会用错误的布局去读新字段。
@@ -113,7 +113,6 @@ typedef struct WmEventDecl {
     const wchar_t*     verb;     // 谱面里写的动词（号由编译器发，见 3.5）
     const WmParamDecl* params;   // 参数签名；编译器照它读语句、写 payload
     int                paramCount;
-    unsigned short     opcodes;  // 你能怎么走完：1<<1 once / 1<<2 tween / 1<<3 sample / 1<<4 eval
 } WmEventDecl;
 
 typedef struct WmParamDecl {
@@ -136,8 +135,7 @@ typedef struct WmParamDecl {
 }
 ```
 
-**能省的事**：不用写时间——事件落在它所在作用域的起点（这个块最早的一刻，这里是 500 ms）；不用处理引号、`4bt`、`0.5pt`、`off`——编译器按 `type` 读成 `f64` / `i32` / 字符串池偏移，按声明顺序写进 payload（`docs/WMB-EVENTS.md` 第 7 节）。**不能省的事**：`opcodes` 要如实——声明了哪一位，就得真能那样跑；谱面要 `<compile=…>` 时只会在「你声明的」和「这一版播放器驱动得了的」交集里挑，挑不到就把两边都点名（`WM6011`）。
-```
+**能省的事**：不用写时间——事件落在它所在作用域的起点（这个块最早的一刻，这里是 500 ms）；不用处理引号、`4bt`、`0.5pt`、`off`——编译器按 `type` 读成 `f64` / `i32` / 字符串池偏移，按声明顺序写进 payload（`docs/WMB-EVENTS.md` 第 7 节）；**也不用说它能怎么走完**：`once` / `tween` / `sample` / `eval` 是 `.wmb` 里的列，由编译器照播放器的能力填（现在只有 `once`），和事件编号一样不是插件的事。**不能省的事**：动词与参数要如实——编译器照这份签名读语句，读不进去就报谱面错误，插件永远不用解析文本。
 
 `kind` 取值：
 
@@ -640,6 +638,7 @@ easings      = easings.dll
 | 10 | `WmEventDecl` 去掉 `opcode`，只剩 `flags` + `verb` | 号回到编译器：预处理时按首次出现顺序发 `0x0100` 起，写进该文件的 handler 表，播放层照表找；插件的可安装性只取决于动词名。按 9 编的插件要重编 |
 | 11 | `WmEvent` 的 `opcode` 拆成 `action` + `opcode`（新增一个 `unsigned char`，结构体变宽） | "事件是什么"与"事件怎么走完"从此分开：`action` 是你的动词号，`opcode` 说 once / tween / sample / eval。`.wmb` 同步升到 v16，旧 v15 文件读进来时自动翻译。按 10 编的插件要重编 |
 | 12 | `WmEventDecl` 加 `params` / `paramCount` / `opcodes` | 不可归约的动词要自带完整方案：编译器照签名读参数、写 payload，`opcodes` 说你能怎么走完。半份声明在注册期就被拒（`PLG3014`–`PLG3017`）。`.wmb` 不动，仍是 v17；按 11 编的插件要重编 |
+| 13 | `WmEventDecl` 去掉 `opcodes` | 和 10 里那个号同一个理由：`once` / `tween` / `sample` / `eval` 是文件里的一列，由编译器照播放器能驱动什么来填。原来那一位其实从不单独决定什么——编译器总要和自己的掩码取交集——所以是拿插件问了一件文件的事。`PLG3015` 随之停发。`.wmb` 不动；按 12 编的插件要重编 |
 
 跨版本不兼容是**故意的**：ABI 不同就装载失败，不会拿着错位的结构体去调用。重新编译一次即可。
 

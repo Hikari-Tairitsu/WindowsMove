@@ -42,20 +42,19 @@ struct EventParam {
 };
 
 // One event a Kind::Handler entry answers: the chart verb that produces it, the
-// arguments it takes, how it survives a seek (kEventFlags) and which ways of
-// being carried out it implements (bits of 1 << EventOpcode). The number is the
-// compiler's to hand out per file, so it is deliberately absent here.
+// arguments it takes, and how it survives a seek (kEventFlags). The number is the
+// compiler's to hand out per file, so it is deliberately absent here -- and so is
+// the opcode, for the same reason: which column the file records is a decision
+// about the file, not a fact about the plugin.
 //
-// All four are part of the same promise. A handler verb is the one thing in the
-// language with no other layer behind it -- nothing reduces it to kernel
-// statements -- so a declaration that names a verb but not its arguments, or
-// claims a way of running it that the handler cannot do, is a hole the compiler
-// would otherwise fall into at playback time.
+// The remaining two are part of the same promise. A handler verb is the one thing
+// in the language with no other layer behind it -- nothing reduces it to kernel
+// statements -- so a declaration that names a verb but not its arguments is a
+// hole the compiler would otherwise fall into at playback time.
 struct EventDecl {
     std::uint8_t  flags = 0;
     std::wstring  verb;
     std::vector<EventParam> params;
-    std::uint16_t opcodes = 0;     // bit (1 << EventOpcode)
 };
 
 struct Entry {
@@ -192,11 +191,11 @@ bool FindEvent(std::wstring_view verb, EventSource& out, std::wstring& why);
 // the handler table is built from the declarations while the chart is parsed.
 int PackPluginVersion(const std::wstring& text);
 
-// What the player can actually drive, as bits of (1 << EventOpcode). A handler
-// may declare more than this -- its own harness might -- but a chart can only
-// ask for what both sides can do. One number, one place: the compile step
-// intersects the declaration with this and names the missing half when the
-// intersection is empty.
+// What the player can actually drive, as bits of (1 << EventOpcode). The plugin
+// has no say in it: an event the file carries is one the player itself either
+// knows how to run or does not, and the compile step writes only what this mask
+// allows. One number, one place -- a chart that asks for a way outside it is told
+// the player cannot drive it.
 std::uint16_t HandlerOpcodeSupport();
 
 // Expands statement.<name>(params) into chart text. Fails with `why` when the

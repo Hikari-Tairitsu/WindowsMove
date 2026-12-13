@@ -114,15 +114,21 @@ extern "C" {
  *      once, tween, sample, eval). The kernel already keeps them apart in the
  *      file; a handler now sees the same two facts instead of one number that
  *      meant the first and was named after the second.
- * 12 -- `WmEventDecl` grows `params` / `paramCount` (the argument signature) and
- *      `opcodes` (the ways of being carried out this plugin implements). A
+ * 12 -- `WmEventDecl` grows `params` / `paramCount`, the argument signature. A
  *      handler verb is the one thing in the language no other layer can finish
  *      on the plugin's behalf: there is no expansion to reduce it to, so the
- *      plugin has to own the whole chain -- how the chart spells it, what its
- *      arguments mean, and which of `once` / `tween` / `sample` / `eval` it can
- *      actually carry out. A declaration that leaves any of the three empty is
- *      refused while the plugin registers, not discovered on the night it runs. */
-#define WMOVE_PLUGIN_ABI 12
+ *      plugin has to own how the chart spells it and what its arguments mean.
+ *      A declaration that leaves either empty is refused while the plugin
+ *      registers, not discovered on the night it runs.
+ * 13 -- `WmEventDecl` loses `opcodes`. It had asked the plugin which of `once` /
+ *      `tween` / `sample` / `eval` it implements, and then never let the answer
+ *      decide anything on its own: the compiler picked from the intersection
+ *      with the player's own mask. So the field was a question about the file
+ *      asked of the wrong side -- same mistake as the number in 9, and answered
+ *      the same way. What the plugin owns is the verb and its arguments; how the
+ *      event is carried out is the compiler's column to fill, and a plugin built
+ *      for 12 must lose the field and be rebuilt. */
+#define WMOVE_PLUGIN_ABI 13
 
 /* What an entry extends. Names are scoped by kind, so `shape.star` and
  * `statement.star` never collide. */
@@ -489,21 +495,6 @@ typedef struct WmEventDecl {
      * `required` is 0, and is then simply absent from the payload. */
     const WmParamDecl* params;
     int            paramCount;
-    /* Which ways of being carried out this plugin implements, as bits of
-     * `1 << EventOpcode`: bit 1 once, bit 2 tween, bit 3 sample, bit 4 eval. This
-     * is the plugin's half of a two-sided fact, and it is not a hint: the kernel
-     * keeps its own mask of what the player can actually drive, a chart's
-     * <compile=...> is answered from the intersection, and an empty intersection
-     * is refused with both halves named. Without <compile=...> the highest way in
-     * the intersection is chosen -- sample before tween before eval before once.
-     *
-     * The bit has to mean something. `once` means the handler is called once at
-     * the moment and the picture is whatever it wrote; `tween` means it is called
-     * again as the moment approaches, with `clock.durationMs` set; `eval` means
-     * every frame; `sample` means the rows are baked and the handler is only told
-     * where they are. Declaring one it does not implement is the same kind of
-     * mistake as declaring a verb it does not answer. */
-    unsigned short opcodes;
 } WmEventDecl;
 
 typedef struct WmEntry {

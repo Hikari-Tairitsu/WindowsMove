@@ -231,7 +231,7 @@ payload 是**插件私有**的一串 TLV：`u8 tag` + `u8 保留` + `u16 len` + 
 - 文件中不存任何依赖信息，运行期只按表内顺序执行，不做拓扑判断。
 - 隐式排序只存在于「作者没说话」的场合；作者一写 `=[operation:N]`，第 3 级自动让位。
 
-## 9. 插件侧（ABI 12）
+## 9. 插件侧（ABI 13）
 
 `WmEntry` 换三个成员，`WmPluginInfo` 不变：
 
@@ -240,13 +240,12 @@ payload 是**插件私有**的一串 TLV：`u8 tag` + `u8 保留` + `u16 len` + 
 typedef int (*WmHandlerFn)(void* user, const WmEvent* ev, const WmClock* clock,
                            WmOut* out, WmError* error);
 
-/* 一个事件：插件说清动词、参数和它能怎么走完——号由编译器发。 */
+/* 一个事件：插件说清动词和参数——号与走法都由编译器填。 */
 typedef struct WmEventDecl {
     unsigned char      flags;    /* 1 pure / 2 stateful / 4 external */
     const wchar_t*     verb;     /* 谱面里写的动词 */
     const WmParamDecl* params;   /* 参数签名：编译器照它读语句、写 payload */
     int                paramCount;
-    unsigned short     opcodes;  /* 1<<1 once / 1<<2 tween / 1<<3 sample / 1<<4 eval */
 } WmEventDecl;
 
 typedef struct WmParamDecl {
@@ -333,7 +332,12 @@ handler 要记状态就记在自己那边；seek 重建时内核按第 10 节回
 `Deactivate()` 会清空全部绑定，因为那些指针指向的插件表已经不存在了。
 
 ABI 12 起，「不可归约的动词要自带完整方案」写进了声明本身：`params` 是编译器读语句的依据（插件不必解析文本），
-`opcodes` 是它能执行的走法。两者缺一，注册期就拒（`PLG3014`–`PLG3017`）——一件事要么三层都通，要么当场说不通。
+缺了就在注册期被拒（`PLG3014` / `PLG3016` / `PLG3017`）——一件事要么三层都通，要么当场说不通。
+
+ABI 13 把 `opcodes` 从声明里拿掉了。它问的是"你能怎么走完"，可编译器从来不照它单独决定：总要和自己的掩码取交集，
+而自己的掩码才是唯一说话算数的那半。所以那一位其实是拿插件问了一件**文件**的事——和 ABI 10 里那个事件号一样，
+答案该由编译期填、写进文件，插件不必知道 `.wmb` 里放了什么。今天 `once` 是唯一能被驱动的走法；
+`<compile=tween>` 之类在编译期被 `WM6011` 拒掉时，怪的是播放器，不是插件。
 
 ## 10. 播放语义
 

@@ -5063,10 +5063,11 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
     // statements, a track becomes rows, a curve becomes samples -- but a handler
     // verb has no such layer. So the compiler builds the whole row here: which
     // plugin answers, what the arguments mean (the declaration says; the plugin
-    // does not parse text), and how the event is carried out. Anything left
-    // undone at this point would only surface as a call nobody can make at
-    // playback, which is exactly the failure mode the declaration exists to
-    // remove.
+    // does not parse text), and how the event is carried out -- the last of which
+    // it decides alone, from what the player drives, because that is a fact about
+    // the file rather than about the plugin. Anything left undone at this point
+    // would only surface as a call nobody can make at playback, which is exactly
+    // the failure mode the declaration exists to remove.
     //
     // The statement leaves `calls` after this pass: downstream there is nothing
     // that could dispatch it, so leaving it would turn a working event into
@@ -5084,21 +5085,6 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
                 }
             }
             return true;
-        };
-        const auto opcodeNames = [](std::uint16_t bits) {
-            std::wstring out;
-            const struct { int bit; const wchar_t* name; } names[] = {
-                { 1, L"once" }, { 2, L"tween" }, { 3, L"sample" }, { 4, L"eval" } };
-            for (const auto& one : names) {
-                if ((bits & (1u << one.bit)) == 0) {
-                    continue;
-                }
-                if (!out.empty()) {
-                    out += L" / ";
-                }
-                out += one.name;
-            }
-            return out.empty() ? std::wstring(L"无") : out;
         };
         const auto putRecord = [](std::vector<std::uint8_t>& out, std::uint8_t tag,
                                   const std::uint8_t* bytes, std::size_t size) {
@@ -5135,44 +5121,34 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             }
             const plugins::EventDecl& decl = *source.decl;
 
-            // How it is carried out. Two sides have to agree, and neither may
-            // quietly stand in for the other: the plugin says what its handler
-            // implements, the kernel says what the player can drive, and a chart
-            // asks for something in the intersection or is told why not.
-            const std::uint16_t supported =
-                static_cast<std::uint16_t>(decl.opcodes & plugins::HandlerOpcodeSupport());
+            // How it is carried out. The plugin is not asked: it owns the verb and
+            // what its arguments mean, while which column the file records is the
+            // compiler's to choose -- the same division as the number. So the
+            // question is only ever what the player can drive, and today that is
+            // `once`: the handler is called at the moment and the picture is
+            // whatever it wrote. A chart that asks for another way is told the
+            // player cannot drive it, not that the plugin refused.
+            const std::uint16_t supported = plugins::HandlerOpcodeSupport();
             std::uint8_t opcode = 1;
             if (call.compile != CompileMode::Auto) {
                 const std::uint8_t wanted = (call.compile == CompileMode::Sample) ? 3
                                            : (call.compile == CompileMode::Tween) ? 2
                                                                                   : 4;
                 const wchar_t* asked = wanted == 3 ? L"sample" : (wanted == 2 ? L"tween" : L"eval");
-                if ((decl.opcodes & (1u << wanted)) == 0) {
-                    error = AtCode(L"WM6011", call.line,
-                                   L"“" + call.name + L"” 要求用 " + asked + L" 编译，但插件 “" +
-                                       source.plugin + L"” 没有实现这种走法（它只声明了 " +
-                                       opcodeNames(decl.opcodes) + L"）");
-                    return false;
-                }
                 if ((supported & (1u << wanted)) == 0) {
                     error = AtCode(L"WM6011", call.line,
-                                   L"“" + call.name + L"” 要求用 " + asked + L" 编译，插件能，但这一版" +
-                                       L"播放器还驱动不了 " + asked + L"（现在只有 once）");
+                                   L"“" + call.name + L"” 要求用 " + asked + L" 编译，但这一版" +
+                                       L"播放器驱动不了 " + asked +
+                                       L"（handler 事件现在只有 once：在它所在时刻叫一次）");
                     return false;
                 }
                 opcode = wanted;
-            } else {
-                if (supported == 0) {
-                    error = AtCode(L"WM6011", call.line,
-                                   L"“" + call.name + L"” 是插件 “" + source.plugin +
-                                       L"” 的事件，但它的 handler 声明的走法（" +
-                                       opcodeNames(decl.opcodes) + L"）这一版播放器一种也驱动不了");
-                    return false;
-                }
-                opcode = (supported & (1u << 3)) != 0   ? 3
-                         : (supported & (1u << 2)) != 0 ? 2
-                         : (supported & (1u << 4)) != 0 ? 4
-                                                        : 1;
+            } else if ((supported & (1u << 3)) != 0) {
+                opcode = 3;
+            } else if ((supported & (1u << 2)) != 0) {
+                opcode = 2;
+            } else if ((supported & (1u << 4)) != 0) {
+                opcode = 4;
             }
 
             // The arguments, read against the declaration. Positional ones are

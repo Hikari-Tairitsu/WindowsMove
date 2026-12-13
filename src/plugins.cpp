@@ -294,26 +294,12 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                     }
                     added.params.push_back(std::move(param));
                 }
-                // How it is carried out. Zero would mean "the plugin answers this
-                // verb but has no way to run it", which is a declaration with a
-                // hole in it: the compiler could write the event and the player
-                // would have nothing to call it as.
-                if (decl.opcodes == 0) {
-                    error = Problem(L"PLG3015", where,
-                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                    L"” 的 “" + decl.verb + L"” 没说它能怎么走完",
-                                    L"填 WmEventDecl::opcodes（1<<1 once / 1<<2 tween / "
-                                    L"1<<3 sample / 1<<4 eval），至少一位");
-                    return false;
-                }
-                if ((decl.opcodes >> 5) != 0) {
-                    error = Problem(L"PLG3015", where,
-                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
-                                    L"” 的 “" + decl.verb + L"” 声明了不存在的走法",
-                                    L"opcodes 只有第 1..4 位有意义（once / tween / sample / eval）");
-                    return false;
-                }
-                added.opcodes = decl.opcodes;
+                // How it is carried out is not asked here. The plugin owns the
+                // verb and what its arguments mean; which column the file records
+                // -- once, tween, sample, eval -- is the compiler's to choose from
+                // what the player drives, exactly like the number. It used to be a
+                // bit mask in this declaration, and it never decided anything: the
+                // compiler intersected it with the player's own mask anyway.
                 entry.events.push_back(std::move(added));
             }
             entry.handler = raw.handler;
