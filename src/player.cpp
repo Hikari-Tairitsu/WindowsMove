@@ -570,11 +570,23 @@ void WindowPlayer::Seek(double ms) {
         runError_ = why;
         return;
     }
+    // The rebuild starts from nothing -- a value written before the seek belongs
+    // to a moment the playhead has left -- and then whatever the replay wrote
+    // lands on top, exactly as it would have on the way in.
+    writes_.clear();
+    if (!FoldWrites()) {
+        const std::wstring why = runError_;
+        Stop();
+        runError_ = why;
+        return;
+    }
     pausedMs_ = target;
     if (!paused_) {
         startSeconds_ = platform::NowSeconds() - (target + AudioOffsetMs()) / speed_ / 1000.0;
     }
-    Apply(target);
+    // Draw straight from the rebuilt state. Walking the table again here would
+    // drive every span still in progress a second time for the same `nowMs`.
+    Draw(target);
 }
 
 void WindowPlayer::Resume() {
@@ -720,6 +732,12 @@ void WindowPlayer::Apply(double positionMs) {
         runError_ = why;
         return;
     }
+    // A step that turned into a rebuild starts from nothing: whatever the
+    // previous playhead had written belongs to a stretch of the score that the
+    // rebuild either replayed (and wrote again below) or deliberately skipped.
+    if (cursorOutcome_.rebuilt) {
+        writes_.clear();
+    }
     // ...and what it wrote has to be placed before the windows are recomputed,
     // or the frame would show the previous value.
     if (!FoldWrites()) {
@@ -728,6 +746,10 @@ void WindowPlayer::Apply(double positionMs) {
         runError_ = why;
         return;
     }
+    Draw(positionMs);
+}
+
+void WindowPlayer::Draw(double positionMs) {
     ApplyZOrder(false);
     // Refresh the object lists first: moving/resizing a window repaints its
     // screen-space objects synchronously, and that paint should use the

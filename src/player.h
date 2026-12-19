@@ -113,6 +113,12 @@ private:
     // their animateParameter values), in ascending object index.
     std::vector<DrawnObject> ObjectsAt(double positionMs, int windowIndex) const;
     void   Apply(double positionMs);
+    // Places every window at `positionMs` with what is already in hand. The
+    // cursor has stepped this instant by the time it is called -- by Apply when
+    // time moved, by Seek right after its own rebuild -- so a seek must not walk
+    // the table a second time: that would drive every running span twice for the
+    // same `nowMs`.
+    void   Draw(double positionMs);
     void   ApplyTo(WindowState& st, double positionMs);
     // Refresh the objects painted inside the player-made stage windows. Static
     // objects compare equal every frame, so only real changes repaint.

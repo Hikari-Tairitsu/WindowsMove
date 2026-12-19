@@ -150,6 +150,8 @@ const std::vector<CodeInfo> kCodes = {
     { L"PLG3019", Level::Error, L"method 多给了字段" },
     { L"PLG3020", Level::Error, L"method 用了内核的名字" },
     { L"PLG3021", Level::Error, L"两个插件抢一个方法名" },
+    { L"PLG3022", Level::Error, L"扩展点占了内核语句的名字" },
+    { L"PLG3023", Level::Error, L"扩展点与另一层共用语句名" },
 
     // PLG4xxx -- reserved for faults inside a plugin's own expand / render.
     // (Today those come up through the chart layer, quoting the plugin's words.)

@@ -5446,14 +5446,31 @@ bool ParseChartText(const std::wstring& text, Chart& chart, std::wstring& error)
             // What it is addressed to. A statement scoped to windows speaks for
             // the first of them; an unscoped one is addressed to nothing, which a
             // handler is expected to refuse rather than guess at.
-            made.targetKind = call.windows.empty() ? 0 : 1;
-            made.targetIndex = call.windows.empty() ? 0u
-                                                    : static_cast<std::uint32_t>(call.windows.front());
+            // What it is addressed to. A statement scoped to several windows
+            // speaks for each of them -- the same event once per window, the way
+            // an animation statement becomes one track per window. Anything else
+            // would make `<window=(0,1)>` mean "the first one" without saying so.
+            // An unscoped statement is addressed to nothing, which a handler is
+            // expected to refuse rather than guess at.
             for (const std::vector<std::uint8_t>& one : encoded) {
                 made.payload.insert(made.payload.end(), one.begin(), one.end());
             }
             made.texts = std::move(texts);
-            chart.handlerEvents.push_back(std::move(made));
+            std::vector<int> targets;
+            for (const int w : call.windows) {
+                if (std::find(targets.begin(), targets.end(), w) == targets.end()) {
+                    targets.push_back(w);
+                }
+            }
+            if (targets.empty()) {
+                targets.push_back(-1);   // "no window", kept as the single case
+            }
+            for (const int target : targets) {
+                HandlerEvent one = made;
+                one.targetKind = (target < 0) ? 0 : 1;
+                one.targetIndex = (target < 0) ? 0u : static_cast<std::uint32_t>(target);
+                chart.handlerEvents.push_back(std::move(one));
+            }
             // The number space is 0x0100..0xFFFE, and the kinds of event a file
             // can name is bounded by it. Checked here so the compile pass can hand
             // out numbers without a failure path nobody would ever see.

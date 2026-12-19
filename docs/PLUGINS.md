@@ -161,6 +161,10 @@ typedef struct WmParamDecl {
 - `kind == METHOD` → `drive` 必须非空（`PLG3018`）；`expand` / `handler` / `curve` / `events` 必须为空（`PLG3019`）；名字不能是内核自己的四种走法（`PLG3020`）；也不能与已装插件的方法重名（`PLG3021`）。
 - 动词不能空（`PLG3011`）。
 - 动词撞名字 → `PLG3013`，**同一插件内、和别的已装插件之间都查**。号不查：它是编译器按文件发的。
+- **一个语句名只归一层**（`PLG3022` / `PLG3023`）：
+  - `HANDLER` 的动词不能叫内核语句名（`movePosition`、`createWindow`、`animateParameter` …）。内核先认走句首那个字，这样的 handler 会被装上去、永远轮不到调用——注册期就拒（`PLG3022`）。
+  - `HANDLER` 的动词也不能与任何 `STATEMENT` / `TRACK` 的名字相同，反过来也一样（`PLG3023`），两种注册顺序都查。
+  - **内核语句名可以由 `STATEMENT` / `TRACK` 来答**：核心插件 `motion` 就是六条 `WM_ENTRY_TRACK` 答 `movePosition / move / controlSize / size / controlState / state`——内核认动词、插件供数字。别把这条规矩读成"不许碰内核名字"。
 - 其它 `kind` → `expand` 必须非空；`curve` / `handler` / `events` 必须为空（`PLG3012`）。
 - 未知的 `kind` 值、以及 2 / 3 / 5 三种拒收种类，都直接报错。
 
@@ -655,6 +659,7 @@ easings      = easings.dll
 | method 带了别的东西 | `PLG3019`：`expand` / `handler` / `curve` / `events` 一样都不能给 |
 | method 抢了内核的名字 | `PLG3020`：`once` / `tween` / `sample` / `eval` 归内核，换名字 |
 | 两个插件同名方法 | `PLG3021`：`<compile=…>` 只能写一个名字，名字必须唯一 |
+| handler 占了内核语句名 | `PLG3022`：语句名归内核，handler 装上去也永远轮不到调用，换动词或改用 track |
 | 拒收种类 | 插件 "x" 提供了 style.glow，可是 内核没有特效层…：这一版不收这个扩展点 |
 
 使用阶段（谱面报错，你写的话术会被转述）：

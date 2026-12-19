@@ -96,6 +96,108 @@ const wchar_t* KindName(Kind kind) {
 
 namespace {
 
+// The statement names the kernel answers before any plugin is asked. A plugin
+// that takes one of these would register, look installed, and never be called:
+// the chart reduces the statement itself and never reaches the plugin table.
+// The list mirrors the dispatcher in `chart.cpp`; keeping it here rather than
+// calling into the chart layer is deliberate -- registration happens without a
+// chart, and a plugin must not be accepted on a name that cannot reach it.
+bool KernelStatementName(std::wstring_view name) {
+    static const wchar_t* kNames[] = {
+        L"createWindow", L"create_window", L"window",
+        L"createClock",  L"create_clock",
+        L"adjustClock",  L"adjust",
+        L"tangent",
+        L"bindWindow",   L"bind_window",
+        L"movePosition", L"move",
+        L"controlSize",  L"size",
+        L"controlState", L"state",
+        L"animateParameter", L"animate_parameter", L"animateParam",
+        L"createObject", L"create_object", L"object",
+        L"createShape",  L"create_shape",  L"shape",
+        L"createColor",  L"create_color",  L"color",
+        L"showObject",   L"show_object",   L"show",
+    };
+    for (const wchar_t* one : kNames) {
+        if (SameName(one, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Which other layer already answers a statement name, if any. A chart statement
+// begins with one word, and exactly one layer may own it: the kernel's own
+// statements first, then a `statement` / `track` plugin that reduces it, and
+// only then a `handler` verb. Sharing a word between two of those means one of
+// them is unreachable, and which one depends on the order the compiler happens
+// to look -- so it is refused at the door instead of at the first puzzling
+// chart. `mine` is the plugin still being built, so its earlier entries count
+// too; entries of its own kind are skipped because PLG3007 already names those.
+std::wstring StatementNameTaken(std::wstring_view name, const Plugin& mine, Kind mineKind) {
+    if (KernelStatementName(name)) {
+        return L"内核的语句";
+    }
+    const auto scan = [&](const Plugin& p, const std::wstring& label) -> std::wstring {
+        for (const Entry& e : p.entries) {
+            if (e.kind == mineKind) {
+                continue;
+            }
+            if ((e.kind == Kind::Statement || e.kind == Kind::Track) &&
+                SameName(e.name, name)) {
+                return label + L"的 " + KindName(e.kind) + L" “" + e.name + L"”";
+            }
+        }
+        return std::wstring();
+    };
+    std::wstring why = scan(mine, L"这个插件");
+    if (!why.empty()) {
+        return why;
+    }
+    for (const Plugin& other : Table()) {
+        why = scan(other, L"插件 “" + other.name + L"”");
+        if (!why.empty()) {
+            return why;
+        }
+    }
+    return std::wstring();
+}
+
+// The other direction, for a `statement` / `track` entry that is being added
+// after some handler already answers the same word: that handler would become
+// unreachable, so the reduction is refused instead. (Kernel names are fine here
+// -- `motion` answers `movePosition` on purpose.)
+std::wstring HandlerVerbTaken(std::wstring_view name, const Plugin& mine) {
+    const auto scan = [&](const Plugin& p, const std::wstring& label) -> std::wstring {
+        for (const Entry& e : p.entries) {
+            if (e.kind != Kind::Handler) {
+                continue;
+            }
+            for (const EventDecl& d : e.events) {
+                if (SameName(d.verb, name)) {
+                    return label + L"的 handler 动词 “" + d.verb + L"”";
+                }
+            }
+        }
+        return std::wstring();
+    };
+    std::wstring why = scan(mine, L"这个插件");
+    if (!why.empty()) {
+        return why;
+    }
+    for (const Plugin& other : Table()) {
+        why = scan(other, L"插件 “" + other.name + L"”");
+        if (!why.empty()) {
+            return why;
+        }
+    }
+    return std::wstring();
+}
+
+} // namespace
+
+namespace {
+
 // One install problem, stamped with its code. There is no chart line to point at
 // here -- the fault is in a DLL or in plugins.txt -- so the "file" is the DLL, and
 // the renderer drops the source line and the caret on its own.
@@ -240,6 +342,20 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
                         return false;
                     }
                 }
+                // One word, one owner. A handler verb that already belongs to the
+                // kernel or to a reducing plugin would compile fine and then never
+                // be reached, with nothing anywhere saying why.
+                const std::wstring taken = StatementNameTaken(decl.verb, plugin, Kind::Handler);
+                if (!taken.empty()) {
+                    const bool kernel = taken == L"内核的语句";
+                    error = Problem(kernel ? L"PLG3022" : L"PLG3023", where,
+                                    L"插件 “" + plugin.name + L"” 的 “" + raw.name +
+                                        L"” 把动词命名为 “" + decl.verb + L"”，" +
+                                        (kernel ? L"这是内核自己的语句" : L"这个名字已经归 " + taken),
+                                    kernel ? L"内核的语句在插件之前就被认走了：改用别的动词名"
+                                           : L"一个语句名只能归一层；改名，或者让出这个名字");
+                    return false;
+                }
                 EventDecl added;
                 added.flags = decl.flags;
                 added.verb = decl.verb;
@@ -353,6 +469,22 @@ bool AddPlugin(const WmPluginInfo& info, const std::wstring& origin, std::wstrin
             }
             entry.drive = raw.drive;
         } else {
+            // A `statement` / `track` plugin may take a kernel statement's name on
+            // purpose: `motion` answers `movePosition` and `controlSize` by
+            // supplying the numbers the kernel then bakes. That is the design, so
+            // the kernel's names are not refused here. What is refused is taking a
+            // word a handler already answers -- whichever of the two registered
+            // second, one of them would be unreachable.
+            if (entry.kind == Kind::Statement || entry.kind == Kind::Track) {
+                const std::wstring taken = HandlerVerbTaken(entry.name, plugin);
+                if (!taken.empty()) {
+                    error = Problem(L"PLG3023", where,
+                                    L"插件 “" + plugin.name + L"” 把 " + KindName(entry.kind) +
+                                        L" 命名为 “" + entry.name + L"”，这个名字已经归 " + taken,
+                                    L"一个语句名只能归一层；改名，或者让出这个名字");
+                    return false;
+                }
+            }
             if (raw.expand == nullptr) {
                 // The whole bargain rests on this: a plugin that cannot bake
                 // cannot be carried into a .wmb, so it is not accepted at all.

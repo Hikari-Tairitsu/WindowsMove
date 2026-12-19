@@ -128,6 +128,7 @@ bool EventCursor::Advance(double positionMs, CursorOutcome& out) {
     if (chart_ == nullptr) {
         return true;
     }
+    out.rebuilt = false;
     if (positionMs < lastMs_) {
         return Seek(positionMs, out);
     }
@@ -138,6 +139,7 @@ bool EventCursor::Seek(double positionMs, CursorOutcome& out) {
     if (chart_ == nullptr) {
         return true;
     }
+    out.rebuilt = true;
     index_ = 0;
     lastMs_ = 0.0;
     active_.clear();

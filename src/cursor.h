@@ -39,6 +39,11 @@ struct CursorOutcome {
     std::wstring           text;
     int                    called = 0;    // plugin handlers reached
     int                    failed = 0;    // of those, how many returned 0
+    // True when this step rebuilt the table instead of walking forward. The host
+    // uses it to forget what the previous playhead had written: a rebuild is not
+    // a replay, and a value from an event the rebuild suppressed -- or from one
+    // that has not happened yet at the new moment -- must not stay on screen.
+    bool                   rebuilt = false;
     std::vector<NumberEmit> emitted;
 };
 

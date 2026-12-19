@@ -4115,6 +4115,21 @@ int RunSelfTest() {
                      .events = twins, .eventCount = 1 },
             L"selftest-handler-twin", L"PLG3017");
 
+        // One word, one owner. `motion` answers `movePosition` by supplying the
+        // numbers the kernel then bakes, so a handler taking that name would be
+        // installed and never called -- refused at the door, not at the first
+        // chart that silently did nothing.
+        const WmEventDecl kernelWord[] = { { 1, L"movePosition", nullptr, 0 } };
+        const bool shadowedByKernel = refuseEntry(
+            WmEntry{ .name = L"shadow", .kind = WM_ENTRY_HANDLER, .handler = &PingHandler,
+                     .events = kernelWord, .eventCount = 1 },
+            L"selftest-handler-shadow", L"PLG3022");
+        // ...and the other way round: a track may not take a word a handler
+        // already answers. `ping` is the verb this very block registered.
+        const bool trackedOverHandler = refuseEntry(
+            WmEntry{ L"ping", WM_ENTRY_TRACK, nullptr, &TrackExpand, nullptr, nullptr },
+            L"selftest-track-shadow", L"PLG3023");
+
         // What the kernel can drive is the only remaining half: a chart may only
         // ask for a way of running an event the player implements, and today that
         // is `once` and `tween` -- one moment, or every frame of a span. `sample`
@@ -4126,17 +4141,19 @@ int RunSelfTest() {
         if (!bound || !called || !missingVerb || !doubleBound || !tooOld || !notInstalled ||
             !freeNumber || !noCallback || !bakedAnyway || !noVerbs || !strayHandler ||
             !duplicateVerb || !clashRefused || !numberTaken ||
-            !unknownType || !countWithoutTable || !positionalLate || !twinNames || !driveMask) {
+            !unknownType || !countWithoutTable || !positionalLate || !twinNames ||
+            !shadowedByKernel || !trackedOverHandler || !driveMask) {
             printf("[FAIL] handler channel: bound %d, called %d, missing %d, double %d, old %d, "
                    "absent %d, freenum %d, no-fn %d, bake %d, no-events %d, stray %d, "
                    "dupverb %d, clash %d, taken %d, bad-type %d, half-sig %d, "
-                   "late-pos %d, twin %d, drive-mask %d\n",
+                   "late-pos %d, twin %d, kernel-word %d, track-word %d, drive-mask %d\n",
                    bound ? 1 : 0, called ? 1 : 0, missingVerb ? 1 : 0, doubleBound ? 1 : 0,
                    tooOld ? 1 : 0, notInstalled ? 1 : 0, freeNumber ? 1 : 0, noCallback ? 1 : 0,
                    bakedAnyway ? 1 : 0, noVerbs ? 1 : 0, strayHandler ? 1 : 0,
                    duplicateVerb ? 1 : 0, clashRefused ? 1 : 0, numberTaken ? 1 : 0,
                    unknownType ? 1 : 0, countWithoutTable ? 1 : 0,
-                   positionalLate ? 1 : 0, twinNames ? 1 : 0, driveMask ? 1 : 0);
+                   positionalLate ? 1 : 0, twinNames ? 1 : 0, shadowedByKernel ? 1 : 0,
+                   trackedOverHandler ? 1 : 0, driveMask ? 1 : 0);
             WriteStdout(L"  bind:  " + why + L"\n  clash: " + clashWhy + L"\n  taken: " +
                         takenWhy + L"\n");
             ++failures;
@@ -4671,7 +4688,17 @@ int RunSelfTest() {
                                                   L"    tick()\n"
                                                   L"}\n",
                                            plain, plainWhy);
-            if (parsed && plainOk) {
+            // One scope, two windows: the handler event speaks for each of them,
+            // exactly the way an animation statement becomes one track per window.
+            wmove::Chart wide;
+            const bool wideOk = ParseCase(head + L"createWindow(index: 1, x: 300, y: 0, width: 200, "
+                                                 L"height: 100, layer: 0)\n"
+                                                  L"<window=(0,1), compile=tween>{\n"
+                                                  L"    movePosition(0, 400, 0, 0, 100, 100)\n"
+                                                  L"    tick()\n"
+                                                  L"}\n",
+                                           wide, plainWhy);
+            if (parsed && plainOk && wideOk) {
                 const wmove::CompiledChart one = wmove::CompileChart(spanned, 4.0);
                 const wmove::CompiledChart two = wmove::CompileChart(plain, 4.0);
                 std::uint8_t tickCode = 0;
@@ -4698,6 +4725,28 @@ int RunSelfTest() {
                                    tickEnd > 399.5 && tickEnd < 400.5 &&
                                    plainCode == wmove::kOpkOnce;
 
+                // Two windows in one scope: two events, one per window, each with
+                // the whole block as its span.
+                const wmove::CompiledChart both = wmove::CompileChart(wide, 4.0);
+                bool sawWindow0 = false;
+                bool sawWindow1 = false;
+                bool wideOk2 = wide.handlerEvents.size() == 2;
+                for (const wmove::CompiledEvent& ev : both.events) {
+                    if (ev.action != 0x0100) {
+                        continue;
+                    }
+                    wideOk2 = wideOk2 && ev.opcode == wmove::kOpkTween && ev.endMs > 399.5 &&
+                              ev.targetKind == 1;
+                    if (ev.targetIndex == 0) {
+                        sawWindow0 = true;
+                    } else if (ev.targetIndex == 1) {
+                        sawWindow1 = true;
+                    } else {
+                        wideOk2 = false;
+                    }
+                }
+                const bool perWindow = wideOk2 && sawWindow0 && sawWindow1;
+
                 std::wstring bindWhy;
                 const bool bound = wmove::plugins::BindHandlers(one.handlers, bindWhy);
                 wmove::EventCursor cursor;
@@ -4711,22 +4760,27 @@ int RunSelfTest() {
                                        std::fabs(gSpanLastSpan - 400.0) < 1e-9;
                 const bool stopped = cursor.Advance(400.0, out) && gSpanCalls == inside;
                 // Seeking backwards into the span: both verbs come back, external
-                // flag and all, because a span is a function of the playhead.
-                const bool reentered = cursor.Seek(200.0, out) && gSpanCalls == inside + 2;
-                const bool still = cursor.Advance(400.0, out) && gSpanCalls == inside + 2;
+                // flag and all, because a span is a function of the playhead. And
+                // the step says it rebuilt -- that is what the host uses to forget
+                // what the previous playhead wrote.
+                const bool seekRebuilt =
+                    cursor.Seek(200.0, out) && out.rebuilt && gSpanCalls == inside + 2;
+                const bool still =
+                    cursor.Advance(400.0, out) && gSpanCalls == inside + 2 && !out.rebuilt;
                 if (!(coded && bound && walked && inside == 6 && fractions && stopped &&
-                      reentered && still)) {
+                      seekRebuilt && still && perWindow)) {
                     printf("[FAIL] handler span: coded %d, bound %d, walked %d, inside %d, "
-                           "fractions %d, stopped %d, reentered %d, still %d\n",
+                           "fractions %d, stopped %d, rebuilt %d, still %d, wide %d\n",
                            coded ? 1 : 0, bound ? 1 : 0, walked ? 1 : 0, inside,
-                           fractions ? 1 : 0, stopped ? 1 : 0, reentered ? 1 : 0, still ? 1 : 0);
+                           fractions ? 1 : 0, stopped ? 1 : 0, seekRebuilt ? 1 : 0,
+                           still ? 1 : 0, perWindow ? 1 : 0);
                     WriteStdout(L"  why: " + addWhy + L" / " + activateWhy + L" / " + parseWhy +
                                 L" / " + bindWhy + L"\n");
                     ++failures;
                 } else {
                     printf("[OK] handler span: <compile=tween> carries a plugin verb across the "
-                           "block, the handler runs every frame, and a seek back into the span "
-                           "asks it again\n");
+                           "block, the handler runs every frame, a scope of two windows gives two "
+                           "events, and a seek back into the span asks it again\n");
                 }
             } else {
                 printf("[FAIL] handler span: the chart did not parse\n");

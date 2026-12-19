@@ -26,7 +26,7 @@
 
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-12-13
+最后更新：2026-12-19
 ========================================================
 
 【一句话】
@@ -1518,7 +1518,7 @@ addObject 增加统一缩放 scale，形状可以独立设置宽高 / 半径；�
 
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-12-13（六组对象写法）
+最后更新：2026-12-19（六组对象写法）
 ========================================================
 
 【本轮：object 参数模型重做成六组，旧写法保留为 legacy】
@@ -1623,7 +1623,7 @@ WindowsMove 交接文档  (HANDOFF)
 
 ========================================================
 WindowsMove 交接文档  (HANDOFF)
-最后更新：2026-12-13（六组成为唯一写法，旧代码全部归档）
+最后更新：2026-12-19（六组成为唯一写法，旧代码全部归档）
 ========================================================
 
 【本轮：删掉 legacy，六组是唯一写法】
@@ -5420,3 +5420,58 @@ ABI 8 起 `WmOut::emit_number` 就有位置，游标也一直在收，但收下�
 4. 随机 / 增量动画在事件表口径下的语义仍未拍板。
 5. 语句动词与 handler 动词同名（不同插件）仍是先到先得。
 6. 对象不能被 handler / 方法写：语言里没有对象作用域。
+========================================================
+2026-12-19 · 重理运行流程之前：把「会悄悄做错事」的三处修掉
+========================================================
+
+【为什么这一轮不加特性】
+用户宣布接下来要「从运行流程全部重新理一遍」，所以这一轮只做一件事：
+把播放路径上「不报错但做错」的缺陷清掉，让当前代码成为可信基线。
+
+【三处缺陷（都是读代码读出来的，不是猜的）】
+1. 多窗口作用域：`chart.cpp` 构造 `HandlerEvent` 时写死 `targetIndex = windows.front()`，
+   而同一文件里动画语句是 `for (const int w : targets) AttachWindowTrack(...)`。
+   同一句 `<window=(0,1)>`，动画走两路、事件走一路，且没有任何提示。
+2. seek 后写值残留：`player.cpp::Seek` 只 `cursor_.Seek` + `Apply`，`writes_` 从不清空。
+   重建会抑制 `external` 的 once 事件，窗口上于是留着「新时刻并未发生的事件」写下的值。
+3. seek 双驱动：`Seek` 调 `cursor_.Seek`（内部 `Walk` 末尾已 `DriveActive` 一次），
+   随后 `Apply` 又 `Advance` → 再 `Walk` → `DriveActive`，同一 `nowMs` 上跨度跑两遍。
+   自测没抓到，是因为自测直接调 `EventCursor::Seek`，不走 `WindowPlayer`。
+4. 名字先到先得：`plugins.cpp` 注册 handler 动词时只查同插件重复与跨插件重名，
+   不查是否撞内核语句名。而 `CompileChart` 顺序是 `TrackProvided` → 内核语句 → `FindEvent`，
+   所以插件声明 `movePosition` 会注册成功、永远不被调用。
+
+【一个差点写错的反向验证】
+最初给 `statement` / `track` 也加了「不得占内核语句名」，这会把核心插件 `motion` 直接拒掉——
+`kMotionEntries` 就是六条 `WM_ENTRY_TRACK` 答 `movePosition / move / controlSize / size /
+controlState / state`，内核认动词、插件给数字，这是设计。于是撤回该检查，只留两个方向：
+handler 动词撞内核语句名或撞任何 statement/track → `PLG3022`；
+statement/track 撞已存在的 handler 动词 → `PLG3023`（两种注册顺序都覆盖）。
+
+【改动落点】
+- `src/cursor.h` / `cursor.cpp`：`CursorOutcome` 加 `bool rebuilt`（重建不是重放）。
+- `src/player.h` / `player.cpp`：`Apply` 拆出私有 `Draw(positionMs)`；`Apply` 在
+  `cursorOutcome_.rebuilt` 时先清 `writes_` 再折；`Seek` = 重建 → 清写值 → 折写值 → 更新时间基 → `Draw`，
+  不再二次走表。`writes_` 常态「留到本次播放结束」不变。
+- `src/chart.cpp`：`HandlerEvent` 先装 payload/texts，再对 `call.windows` 去重，空则放哨兵 -1，
+  逐窗口复制并填 `targetKind/targetIndex`。
+- `src/plugins.cpp`：`KernelStatementName()`（镜像 `chart.cpp` 派发器语句名表，含全部别名）、
+  `StatementNameTaken()`、`HandlerVerbTaken()`；注册期两处插桩。清单为什么放这一层：
+  注册发生在没有谱面的时候，调用层拿不到。
+- `src/diagnostics.cpp`：`PLG3022` / `PLG3023`。
+- `src/selftest.cpp`：`handler span` 扩成两窗口（`wide` 谱面、`perWindow` 断言两条事件
+  `opcode 2` / `endMs>399.5` / `targetIndex` 恰为 0 和 1）；原 `reentered` 拆成 `seekRebuilt`
+  （`out.rebuilt` 为真）与 `still`（`Advance(400)` 后为假）；`handler channel` 新增
+  `shadowedByKernel`（PLG3022）与 `trackedOverHandler`（PLG3023）。
+
+【验证】
+- build95 `[OK]`；`--selftest` 0 failure；14 张谱面 `--check` 全 OK；
+  `--diff` 与基线完全一致（shape-blend 0.0006 @3236、shape-morph 0.0002 @500，其余 0）。
+- 文档同步：`CHANGELOG.md`（2026-12-19 一节）、`docs/ERRORS.md`（PLG3022/3023 码表 + 说明）。
+
+【仍然欠着（下一轮「重理运行流程」的输入）】
+1. 内核动画语句的 `tween` / `eval` 仍未实现（缺 live 求值器 + `mode=1` 装载器，或端点存储段；会动文件格式）。
+2. 随机 / 增量动画在事件表口径下的语义仍未拍板。
+3. 对象不能被 handler / 方法写：语言里没有对象作用域，`kTargetObject` 从未被语句产出。
+4. `writes_` 的「留到本次播放结束」是否仍是想要的语义（本轮只在重建时清空）。
+5. 插件能力四级台阶（translate → compile → play → api）与附属插件尚未在代码里落位，只在设计上定了。
