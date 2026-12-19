@@ -20,6 +20,7 @@
 | 数值 | double 字面量，可带指数。单位与坐标系由指令给出，**语句里不写单位** |
 | 字符串 | `"…"`，支持 `\"` `\\`。颜色就是字符串 |
 | 值 | 标量 \| 元组 `(…)` \| 元组套元组 |
+| 键值分隔符 | 一律 `:`（`键:值`）；`=` 只出现在 `#define` 的名字与主体之间 |
 | 键 | 与标识符同一套规则；本语言没有限定名（无 `a::b`、无 `a:b`） |
 
 ---
@@ -66,8 +67,8 @@
 ```
 
 - 语序：**修饰在前、动词居中、宾语在后**——一句谱面就是一句及物句
-- 主体可省略：`{ … }`、`=> hero.x { … }`、`<compile=tween>{ … }` 都是合法语句
-- 键值一律 `=`；三种括号内没有例外
+- 主体可省略：`{ … }`、`=> hero.x { … }`、`<compile:tween>{ … }` 都是合法语句
+- 键值一律 `:`；`=` 只属于定义（`#define`），`:` 只属于键值，`=>` 只属于宾语
 - **宾语的必要性由动词声明给**：语法上永远可选，链接期硬判——该写没写、不该写写了、
   写了但形态不对（动作动词收了对象却没收到成员），都是错误
 
@@ -88,7 +89,7 @@
 | `< >` | 修饰词：作用域与编译方式 | **继承** | 内核封闭集合 |
 | `[ ]` | 代词：批次 | **不继承** | 内核封闭集合 |
 
-参数表：位置参数在前，命名参数在后，逗号分隔。
+参数表：位置参数在前，命名参数在后（`键:值`），逗号分隔。修饰词与代词的内部同样写 `键:值`，例如 `<reference:mainWindow>`。
 
 ---
 
@@ -103,8 +104,8 @@
 ```
 #module library
 #define hero = object
-attach(component=transform, position=(0,0), scale=(1,1)) => hero
-attach(component=renderer, fill="#A78BFA") => hero
+attach(component:transform, position:(0,0), scale:(1,1)) => hero
+attach(component:renderer, fill:"#A78BFA") => hero
 ```
 
 ```
@@ -113,8 +114,8 @@ attach(component=renderer, fill="#A78BFA") => hero
 #include "library.wmc"
 
 => hero.renderer.opacity {
-    animate(0, 900, from=0, to=1)
-    tangent(mod=cubic-out)
+    animate(0, 900, from:0, to:1)
+    tangent(mod:cubic-out)
 }
 ```
 
