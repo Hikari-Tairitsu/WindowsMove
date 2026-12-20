@@ -5653,3 +5653,7 @@ kind（采样/命令/自定义）与 opcode 本是同一件事，已合并：动
 wmb 定为三块：events（事件表）、actions（动作区）、resources（资源区，唯一字节池；原 payloads 更名，插件数据也在这里）。
 动作记录仍 24 字节：next:i32 / slot:u32 / member:u16 / opcode:u8 / 保留:u8 / action:u16 / resOff:u32 / resLen:u32。
 插入接口同步：insert(时刻, opcode, 目标, 载荷)、sample/command/raw 降为简写。
+【2026-12-20 · 大采样优化：资源区按块排】
+不另开段（撤回"大采样另开段"的旧主张）。资源区内按块排：≤4KiB 块 8 字节对齐，>4KiB 块 4096 对齐，
+大块零拷贝（播放器拿 resOff 当指针用，不 memcpy）。收尾排池大块先放、小块后放，填充浪费最小。
+resOff 因此不连续递增，接口只承诺"偏移+长度"。§8 未定项从 7 条减到 6 条。
