@@ -59,7 +59,8 @@
 | 单元表 | 展开过的文件、谁包含谁、首次出现位置 |
 | 未解析表 | 查不到、重名、版本不足、宾语形态不符的全部问题，一次报全 |
 
-符号表的层：`verb` / `component` / `property` / `method` / `modifier` / `pronoun` / `content`。
+符号表的层与 §5 的五张表一一对应：`verb` / `handler` / `component` / `prefab` / `modifier`。
+`enum` 型修饰词的取值域（旧写法里的 `method`）不单列一张表，作为该修饰词的一项挂在它下面。
 
 ## 3 · 五个判据
 
@@ -79,24 +80,158 @@
 模块内部没有“私有”概念：模块里凡是 `#define` 的名字都导出，没有 `#define` 的东西
 根本没有名字（造东西必须命名）。将来若要私有，需新增专门的写法，不靠约定。
 
-## 5 · 成分表的字段
+## 5 · 成分表的内容表单
 
-链接器只读表，不读代码。每类成分的字段：
+链接器只读表，不读代码。五类成分各有一张表，字段如下。**每一条都必须是声明出来的**——实现里不许
+「其实认识这个名字」，凡没进表的名字，一律当作不存在。
+
+### 5.1 公共头
+
+五类共用前四项，后面才是各自的字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `name` | 符号 | 唯一键，不带命名空间，全局唯一 |
+| `owner` | 内核 / 插件 ID / 单元 | 谁提供的；模块提供的记单元名 |
+| `version` | 版本 | 提供者版本；内核记内核版本 |
+| `kind` | `verb` / `handler` / `component` / `prefab` / `modifier` | 哪张表 |
+
+`owner` 与 `version` 分开记，是因为两者的判法不同：`owner` 决定“在不在场”（插件没加载就没有它的表），
+`version` 决定“够不够新”（在场但太旧，是另一个错误）。
+
+### 5.2 动词（`verb`）
 
 ```
-verb      { name, owner, version, class: spawn|action|own,
-            receiver: none|object|member|any, inherits }
-modifier  { name, owner, valueKind, inherits }
-
-pronoun   { name, owner, target: table }
-component { name, owner, version, properties[], verbs[] }
-property  { name, type }
-method    { name, owner, version }
+verb {
+  name, owner, version, kind=verb,
+  class      : spawn | action | own
+  receiver   : none | object | member | any
+  params     : [ { key, type, required, default?, range? } ]
+  pronoun    : none | group | operation | any
+  span       : bool          // 是否需要起止两端
+  emits      : { max, opcode? }
+  desugar    : none | 名字     // 有糖的话，展开由谁做
+  ctx        : bool          // 能不能改上下文（只有上下文档能置真）
+}
 ```
 
-`receiver` 就是“宾语必要性”的来源；`inherits` 是继承权的唯一来源，
-不在实现里硬编码“哪些修饰词会往下传”。
+几个字段的来由：
 
+- **`class`**：`spawn` 生成（无时间，编译期求值）、`action` 动作（必有区间，播放期求值）、
+  `own` 对象自己的动词（由组件提供，调用写成 `对象.动词`）
+- **`receiver`**：宾语必要性的唯一来源。`none` 表示不许写宾语（对象动词大多如此），`object` 只收对象，
+  `member` 只收成员路径，`any` 两者都收。语句写了什么、该不该写，全按这个字段判，不另设规则
+- **`params`**：参数键随动词入场——动词解出来了，键自然就有了，链接器不必单列一张参数表。
+  `type` 只做“是不是这个形状”的判断，**具体值合不合法不在这里判**
+- **`pronoun`**：这句接不接 `[group:…]` / `[operation:…]`。不接却写了，是链接的错，不是运行时的宽容
+- **`span`**：`action` 必须为真（动作必有区间）；`spawn` 必为假
+- **`emits`**：最多能发几条事件、默认用什么 opcode。这是给编译期参考的**声明**，链接器只检查它填了没有
+- **`ctx`**：只有要改后续读法的动词才置真（如 `transform`）。置真意味着它走上下文档、必须提供 `enter`/`leave`
+
+### 5.3 不可归约动词（`handler`）
+
+归约不了的那些，直接声明成“这一句交给谁执行”：
+
+```
+handler {
+  name, owner, version, kind=handler,
+  entry      : 导出符号名
+  receiver   : none | object | member | any
+  params     : [ { key, type, required } ]     // 原样交给 handler
+  emits      : { max }                         // 能吐几条：1 / n / 不定
+  resource   : [ { name, kind, optional } ]    // 需要什么资源
+}
+```
+
+与 `verb` 的差别只有两处：没有 `class`（它天然是动作类，必有区间）、多一个 `entry`。
+
+`entry` 这个字段值得单独说：它**不在符号表里**，而是 DLL 导出表里的一个函数名。所以这个名字要查两份表——
+符号表说“这个动词存在”，导出表说“接它的那个函数真的在”。少查一份，就会出现“声明齐全、一点就崩”。
+
+### 5.4 组件（`component`）
+
+对象由组件拼出来，组件的名字与内容也归链接：
+
+```
+component {
+  name, owner, version, kind=component,
+  params  : [ { key, type, required, default?, range? } ]   // 挂载时给的配置
+  members : [ { name, type, animatable } ]                  // 宾语路径的终点
+  verbs   : [ 名字 ]                                        // 这个组件带来的对象动词
+}
+```
+
+`params` 与 `members` 不是一回事，混了就写不清楚：
+
+| | `params` | `members` |
+| --- | --- | --- |
+| 什么时候给 | 挂载组件时 | 动作里当宾语 |
+| 变不变 | 一般不变，是配置 | 可动，是动画的对象 |
+| 谁读 | 组件自己 | 播放器按参数号写 |
+
+`verbs[]` 里列的名字会被**展开成 `verb` 条目**（`class=own`，`receiver=none`，`owner` 沿用组件提供者），
+展开后与别处声明的动词同处一张符号表、同守“一名一主”。这样一个对象动词在哪儿都只有一条通道，
+也不需要在查表时特殊关照“这是组件里的动词”。
+
+### 5.5 预制对象（`prefab`）
+
+模块 `#define` 出来的、已经装配好的对象：
+
+```
+prefab {
+  name, owner(单元), version, kind=prefab,
+  components : [ { name, params? } ]           // 已挂的组件，带默认配置
+  params     : [ { key, type, default } ]      // 实例化时可覆盖的项
+  abstract   : bool                            // 只能被继承、不能直接出现在谱面
+}
+```
+
+`params` 是“实例化时允许改什么”的白名单。谱面里对预制对象的参数改写，只认白名单里的键——
+没进白名单的键不是“悄悄生效”，是错误。这样模块作者能控制自己的东西被改成什么样。
+
+### 5.6 修饰词（`modifier`）
+
+```
+modifier {
+  name, owner, version, kind=modifier,
+  value     : none | scalar | enum | text | pair | raw
+  scope     : statement | block | both
+  inherits  : bool             // 继承权的唯一来源
+  exclusive : 组名              // 同组互斥，如 unit
+  channel   : 通道名
+}
+```
+
+- **`inherits`** 是继承权的唯一来源。实现里不许硬编码“哪些修饰词往下传”——表里说是真才传
+- **`exclusive`** 解决“同一个键能不能写两遍”：同组内写了两个不同的值即为错误（`<unit:s>` 与 `<unit:ms>`
+  同时出现没有意义），不同组各管各的
+- **`scope`** 决定它能不能挂在块上。只能挂在语句上的修饰词写成块级，是链接的错
+- **`value: enum` 的取值域**（比如 `<compile:…>` 的方法名）跟着修饰词一起判，链接器查的是
+  “这个方法名在提供者的表里有没有”，不查它内部怎么实现
+
+### 5.7 判据靠哪些字段
+
+五个判据不是五遍扫描，是对着同一张表问五个问题，各自只用到特定字段：
+
+| 判据 | 看哪些字段 | 报错 | 说明 |
+| --- | --- | --- | --- |
+| 存在 | `name` | `LNK2001` | 符号表里没有这个名字 |
+| 唯一 | `name` + `owner` | `LNK2002` | 同一个名字有两个主人（不引入命名空间，冲突即报） |
+| 归属 | `owner` + active 集合 | `LNK2003` | 符号来自一个没加载的插件 |
+| 宾语 | `receiver` | `LNK3001` | 该写没写、不该写写了、形态不对 |
+| 版本 | `version` | `LNK3002` | `#plugin x(1.2+)` 没被满足 |
+
+错误码只是把 §7 那条“层名与阶段同名”的约定落到具体编号上，编号本身随时可调——
+要紧的是**每条错都能指回一个字段**，不用去猜是哪一步判的。
+
+### 5.8 明确不判的
+
+| 不判 | 为什么 |
+| --- | --- |
+| 参数值合不合法、在不在 `range` 里 | 值域是语义，归编译 |
+| 对象挂没挂某个组件 | 那是构造，归预处理/编译（见 §6） |
+| 采样、opcode、编译方式 | 这些是编译阶段的产物 |
+| 语句顺序、块嵌套是否合法 | 结构问题归预处理器（`PRE3xxx`） |
 ## 6 · 边界上的两个实例
 
 ```
@@ -119,4 +254,5 @@ method    { name, owner, version }
    属链接，实现跟上时迁过去
 2. 模块与谱面的名字表是否共用一张（当前主张共用）
 3. `#using` 去留（与“无命名空间”冲突，主张废除）
-4. 成分表里 `class=own` 的动词如何与组件的 `verbs[]` 合并
+4. ~~`class=own` 的动词如何与组件的 `verbs[]` 合并~~：已定——`verbs[]` 在链接期展开成 `verb` 条目
+   （`class=own`、`receiver=none`），与别处声明的动词同处一张表、同守一名一主，见 §5.4

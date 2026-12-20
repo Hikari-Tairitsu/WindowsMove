@@ -5674,3 +5674,10 @@ t 是 u64 毫秒，绝对时刻、从 begin 起算；宽度只为止上限不改
 糖就是"通道里多走几步"；后端只做需要遍历时间轴的活（烘焙/合并/排序拓扑/打包收池），不解释语法也不解释 opcode——
 "解析器决定是什么，后端决定放在哪"。七条悬案全部落定并列成索引表。§0–§8 全章无未定项，
 后续可进入语法细则（GRAMMAR.md 扩写）。
+【2026-12-20 · LINKER.md §5 成分表内容表单落定】
+重写 §5（原只给一行伪结构）。§5.1 公共头 {name, owner, version, kind}；§5.2 verb{ class, receiver, params[], pronoun,
+span, emits{max,opcode?}, desugar, ctx }；§5.3 handler{ entry, receiver, params[], emits, resource[] }（entry 不在符号表，
+在 DLL 导出表，须查两份）；§5.4 component{ params[] 挂载配置, members[] 宾语终点, verbs[] 展开为 own 动词 }；
+§5.5 prefab{ components[], params[] 覆盖白名单, abstract }；§5.6 modifier{ value, scope, inherits, exclusive 组名, channel }；
+§5.7 五判据→字段→错误码（LNK2001 未找到 / 2002 重名 / 2003 未加载 / 3001 宾语 / 3002 版本）；§5.8 明确不判。
+§2 符号表层改为与五张表一一对应；§7 第 4 条（own 与 verbs[] 合并）标为已定。
