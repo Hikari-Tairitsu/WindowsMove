@@ -5647,3 +5647,9 @@ action:u16 / payloadOff:u32 / payloadLen:u32）、payloads 段（字节池，不
 读取路径：events 二分 → 链走 actions → payloads 取载荷。未定项收敛为 7 条（摊糖位置、大采样是否另开段、
 后端分界、栈帧嵌套、私有段分块、begin 前的控制事件、t 用 u32 还是 u64）。
 WMB-EVENTS.md 顶部加注：该文描述现行 v18，新格式见 COMPILER.md §6–§7。
+【2026-12-20 · kind 与 opcode 合并；wmb 三段】
+kind（采样/命令/自定义）与 opcode 本是同一件事，已合并：动作记录里只留 opcode（u8），"取采样/实时求值/交 handler"
+是它的取值 0x00/0x01/0x02，0x03–0x3F 内核保留，0x40–0xFF 插件自定。
+wmb 定为三块：events（事件表）、actions（动作区）、resources（资源区，唯一字节池；原 payloads 更名，插件数据也在这里）。
+动作记录仍 24 字节：next:i32 / slot:u32 / member:u16 / opcode:u8 / 保留:u8 / action:u16 / resOff:u32 / resLen:u32。
+插入接口同步：insert(时刻, opcode, 目标, 载荷)、sample/command/raw 降为简写。
