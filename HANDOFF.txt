@@ -5904,3 +5904,9 @@ GRAMMAR 新增 §8（原 §8 未定顺延为 §9）：里面只能写数字、`+
 用户：不是双 `$`，一侧只需要单 `$`。全库把 `$$…$$` 改成 `$…$`（GRAMMAR 12 处、COMPILER 6 处），并改写两处措辞：词法续行条"式子没闭合（`$` 只开没收）同样续行"、§8 开头"两侧各一个 `$`（不是两个）"。
 【2026-12-26 · animate 加 expr】
 用户：给 animateParameter 加 `expr`。落成 GRAMMAR §8 新增小节"落到哪：`animate` 的 `expr`"：`animate(t1,t2, expr:$…$)`，写了 expr 就不写 from/to（同写是错）、不接 tangent（附着到带 expr 的动作上是错）、区间仍是生效范围且区间外按端点夹取（与采样动作端点保持同一读法）、式子里的 t 是绝对时刻所以要自行减偏移、不含 t 的 expr 折叠成常数动作（from = to = 它）、wmb 里是 opcode 0x01 + 资源区脚本。报错段补"expr 与 from/to 同写、tangent 附着带 expr 的动作"算组合冲突，同一条码。COMPILER §2 动词行补 expr → 实时求值动作的例子。
+【2026-12-26 · 撤掉 tangent：缓动交给 expr + 预制数学函数】
+用户：expr 的存在使 tangent 变得不必要；预制数学函数就够满足切线。
+GRAMMAR §4 示例去掉 `tangent(mod:cubic-out)`（改成单行 `{ animate(...) } => …`）；§5 附着行改成"内核当前没有这样的动词，这一类留给插件"，并新增"内核不提供 tangent"一段：缓动不做成动词，`from`/`to` 只有线性一种走法，要曲线就写 `expr`（cubic-out 在 0–900 ms 上 = `$1 - pow(1 - t / 900, 3)$`）；原计划把缓动打包成 easings 插件也作废（pow/sin/sqrt 已在函数集里）。附着这一类判据不变，只是内核暂无成员。
+§8 里"也不接 tangent"改成"缓动不是动词"；报错段的组合冲突只留"expr 与 from/to 同写"。
+COMPILER §9 对照表把 tangent 行换成"一条 animate(…, expr:$…$) → 一段后缀式脚本 + opcode 0x01"；§8.2 合并判据由"参数与缓动是否相容"改为"参数是否相容"。LINKER §5.2 attach 例去掉 tangent、标注留给插件。
+待定：`$…$` 只有一个变量 `t`（绝对时刻），写进度要 `(t - t1) / (t2 - t1)`；要不要再加一个区间进度变量（如 u，起点 0 终点 1、自动夹取），等用户定。
