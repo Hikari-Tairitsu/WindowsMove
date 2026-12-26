@@ -19,7 +19,7 @@
 | 注释 | `//` 到行尾；`/* */` 可跨行。`#` 不是注释 |
 | 指令 | `#` 起（允许缩进）+ 名字 + 空格分隔的参数；**不吃括号** |
 | 标识符 | 字母、数字、`-`、`_`。查名规范化 = 小写 + 去非字母数字（`cubic-out` = `cubicout`） |
-| 数值 | double 字面量，可带指数。单位与坐标系由指令给出，**语句里不写单位** |
+| 数值 | `double` 字面量，可带指数。**时间带单位后缀**：`38ms`、`1.5s`、`2m`、`75b`；不带后缀是毫秒。空间量不带单位（比例或像素由参数定，见 `COMPONENTS.md`） |
 | 字符串 | `"…"`，支持 `\"` `\\`。颜色就是字符串 |
 | 值 | 标量 \| 元组 `(…)` \| 元组套元组 |
 | 键值分隔符 | 一律 `:`（`键:值`）；`=` 只出现在 `#define` 的名字与主体之间 |
@@ -81,10 +81,14 @@
 ### 时间
 
 - 时间只在 `begin` 之后存在，且一律是**绝对时刻**——`begin` 那一刻为 0，不写相对量
-- 默认单位**毫秒**；要按秒读，在语句或块上加 `<unit:s>`（修饰词，继承）
-- 它的值域只有 **`s` / `ms` / `m`**——都是固定倍率，编译期一次乘完，`wmb` 里只有毫秒。
-  **没有 `beat`**：一拍多长由运行时的 `clock.bpm` 决定，编译期算不出来，谱面时刻不按拍写
-  （拍是计时器的读法，见 `docs/COMPONENTS.md` §3）
+- **单位写在数字里**，做后缀：`38ms`、`1.5s`、`2m`、`75b`。不带后缀是毫秒。
+  这只是书写方式，**读出来都是绝对时间**，编译期统一换算成毫秒落进 `wmb`
+- **没有 `unit` 修饰词了**。单位跟着数字走，不跟着块走；一处想换单位，就改那个数字本身
+- `b` 是拍。一拍多长由 bpm 决定，所以**这一段用哪个 clock 解释**要靠修饰词点出来：
+  `<clock:对象名>{ … }`，后面接一个挂了 `clock` 的对象；不写就用全局设置（默认 120）。
+  细则见 `docs/COMPONENTS.md` §3
+- `b` 的换算发生在编译期，用的是**那一刻生效的 bpm**。若这段谱面里 bpm 被动画改过，`b` 不跟着变——
+  它是书写便利，不是音乐时间轴。要"跟着变速"得让时刻在运行期才算，那是另一件事，现在没做
 
 ---
 
@@ -119,8 +123,8 @@
 所以路径不像"带点的标签"，更像"从根走到叶子"的一串地址：
 
 ```
-hero.renderer.opacity
-└─对象┘└─组件─┘└─参数┘
+hero.transformer.position
+└─对象┘└──组件───┘└─参数┘
 ```
 
 **每走一段，是在当前结构的成员表里查一段。** 结构套结构，所以路径可以任意深，只要每一段都落在
@@ -135,9 +139,9 @@ hero.renderer.opacity
 所以下面这些都是同一种写法，只是深度不同：
 
 ```
-hero.renderer.opacity            对象 → 组件 → 参数
-arm.hand.fill                   对象 → 子对象 → 子对象 → 参数
-objA.transformer.angle.x         对象 → 组件 → 参数(结构) → 字段
+hero.transformer.position        对象 → 组件 → 参数
+arm.hand.transformer.position    对象 → 子对象 → 组件 → 参数
+objA.transformer.position.x      对象 → 组件 → 参数(结构) → 字段
 ```
 
 **`angle` 这种参数本身就是结构**，`x` 是它的一个字段。有时把三个数分成 `.x .y .z` 写比塞成元组更直观，
@@ -224,13 +228,13 @@ objA.transformer.angle.x   →   (slot: objA, member: transformer 的 angle.x �
 组件自己的动词，调用目标是一条路径，不是单个名字：
 
 ```
-hero.renderer.flash(0, 600, fill:"#FFF")      // 直接调用，不要宾语
+hero.clock.reset()                            // 直接调用，不要宾语
 ```
 
 它的 `receiver` 是 `none`——路径已经把"谁、用哪个组件、做什么"说全了，再写 `=>` 就是重复。
 
 这类动词**不是另一类动词**，只是接收者是路径：它到底是生成、动作还是附着，看它产出什么，
-由组件在 `LINKER.md` §5.2 的 `class` 字段声明。写 `hero.renderer.flash` 这种形态，
+由组件在 `LINKER.md` §5.2 的 `class` 字段声明。写 `hero.clock.reset` 这种形态，
 只说明"这件事归这个组件管"，不说明它动的是对象还是参数。
 
 ### 歧义与解析顺位
@@ -321,7 +325,7 @@ using library           // 引入该模块的全部导出
 1. **修饰词必须写在动词之前**。"修饰在前"不是排版习惯，是因果——决定读法的东西得先到，
    否则那句话已经按默认读法读完了
 2. **修饰词自己从不产生事件、不进载荷**。它没有"值"要交给播放器；它只改路径。
-   `<unit:s>` 改时间怎么读，`<transform:(a, b)>` 改坐标怎么解，`<compile:…>` 选编法——
+   `<clock:hero>` 指定这一段的拍按谁的 bpm 读，`<transform:(a, b)>` 改坐标怎么解，`<compile:…>` 选编法——
    三者都是沉默的，除非被修饰的语句真的发了事件
 3. **修饰词能继承，参数不能**。读法是一种"这一段都这么读"的状态，所以天然会延续到块里的每条语句；
    数据是一条语句一次的东西，传下去没有意义
@@ -354,6 +358,9 @@ using library           // 引入该模块的全部导出
 ```
 
 - 值是**一对**引用（`pair`），逗号分隔，顺序是"源, 目标"
+- **只包一组语句时，`transform` 就是转移块的简写**：`<transform:(a, b)>{ 语句 } ` 与
+  `{ 语句 } ~> { 语句 }` 等价——两端写的是同一批语句，编译器把它当"源侧与目标侧各写一遍"来读。
+  所以不需要为"只有一边"再发明一种写法；真的只有一边，那就不是过渡，别写 `transform`
 - `world` 是保留名，指全局坐标系/屏幕坐标系，不用为它造对象
 - 两个引用对象**只被读**：编译期取它们的初始位置与变换；如果它们在播放期自己也在动，那么这段变换
   需要**实时求值**（`opcode 0x01`），而不是烘焙成采样——这正好是回放期要算、编译期不知道的那类事
@@ -376,7 +383,7 @@ using library           // 引入该模块的全部导出
 
 generateObject(hero) {
     attachComponent(transformer, position:(0, 0, 0))
-    attachComponent(renderer, fill:"#A78BFA")
+    attachComponent(clock, bpm:120)
 }
 ```
 
@@ -387,15 +394,15 @@ generateObject(hero) {
 
 generateObject(hero) {
     attachComponent(transformer, position:(0, 0, 0))
-    attachComponent(renderer, fill:"#A78BFA")
+    attachComponent(clock, bpm:120)
 }
 
 begin
 
 {
-    animate(0, 900, from:0, to:1)
+    animate(0ms, 900ms, from:0, to:1)
     tangent(mod:cubic-out)
-} => hero.renderer.opacity
+} => hero.transformer.position.x
 ```
 
 ---
@@ -437,7 +444,7 @@ begin
 
 `begin` 不在三类里。它是**界标**，不是动词：把「还没有时间」与「时间开始」切开。谱面恰好一个，模块零个。
 
-旧说法里的「对象动词」不再单列一类——它只是**接收者是路径**的一种写法（`hero.renderer.flash(…)`），
+旧说法里的「对象动词」不再单列一类——它只是**接收者是路径**的一种写法（`hero.clock.reset()`），
 按它产出什么归入三类之一，由声明方在 `LINKER.md` §5.2 的 `class` 字段写死。
 
 - 造东西必须命名：`generateObject` 的第一个位置参数就是名字
@@ -453,7 +460,7 @@ begin
 ```
 generateObject(hero, time:0) {
     attachComponent(transformer, position:(12,30,7))
-    attachComponent(renderer, fill:"#A78BFA")
+    attachComponent(clock, bpm:120, unit:ms)
 }
 ```
 

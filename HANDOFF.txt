@@ -5877,3 +5877,11 @@ COMPONENTS §3：`params` 改为"无"，`unit` 挪进 `members`（动法 跳变�
 与 `clock.unit` 不是一回事：修饰词是编译期把数字乘成毫秒，写完即弃；`clock.unit` 是运行期 timer 读数的单位，一直在。
 顺出的真问题：`<unit:beat>` 编译期无法换算（拍长由可变的 bpm 定）。故收窄修饰词值域为 s/ms/m，`beat` 只归 `clock.unit`。
 改到：GRAMMAR §1 时间条补值域与理由；COMPONENTS §3 加"和修饰词不是一回事"一段；COMPILER §7.1 说明补"只支持固定倍率"。
+【2026-12-26 · 单位写进数字，修饰词改 clock，transform 单组语句 = 转移块】
+用户否决"修饰词给单位"这条路，改为：
+- 单位写进数字本身做后缀：`38ms`、`1.5s`、`2m`、`75b`，不带后缀是毫秒；一律解释为绝对时刻，编译期换算成毫秒落进 wmb。**没有 `unit` 修饰词了**。
+- 修饰词改为 `clock`：`<clock:对象名>{ … }` 指定这一段里 `b` 按哪个对象的 bpm 换算；不写取全局设置（默认 120）。`b` 的换算取编译期那一刻的 bpm，谱面里 bpm 被动画改过时 `b` 不跟着变（书写便利，不是音乐时间轴）。
+- `transform` 只包一组语句时 ≡ 转移块：`<transform:(a,b)>{ 语句 }` 与 `{ 语句 } ~> { 语句 }` 等价，编译器按"两侧各写一遍"读；真只有一边就不是过渡，别写 transform。
+改到：GRAMMAR §0 数值行、§1 时间四条（重写）、§3 括号作用例与 transform 节；COMPONENTS §3 用"三件事对照表"（数字后缀 / 修饰词 clock / clock.unit）替换原"和 `<unit:s>` 不是一回事"段；COMPILER §2 表格例、§3.1 上下文钩子举例、§7.1；LINKER §1 内核基础集把 `unit` 换成 `clock`、§5.6 exclusive 例换 `<clock:hero>`/`<clock:villain>`、§5.9 措辞；PREPROCESSOR §2.4。
+顺带清掉 docs 里对已废 `renderer`/`fill`/`opacity` 的示例依赖：路径深度的例子改成 `transformer.position(.x)`，组件动词例子改成 `clock.reset()`，两处装配示例改成 `attachComponent(transformer,…)` + `attachComponent(clock, bpm:120)`，`animate(0,900,…)` 改成 `animate(0ms,900ms,…)`。
+仍未决：`b` 若真要跟着变速，需要运行期换算时刻（现在没做）；`<clock:…>` 能否在块上继承、同一组多个 clock 是否互斥（exclusive 已按互斥写）；`clock.unit` 与谱面后缀互不影响这两件事要不要在 PLUGINS 侧再落一遍。
