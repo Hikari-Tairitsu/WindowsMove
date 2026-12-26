@@ -15,36 +15,19 @@
 #include "diag.h"
 #include "lex.h"
 #include "parse.h"
+#include "pipeline.h"
 #include "player.h"
+#include "selftest.h"
 #include "sema.h"
 #include "sym.h"
 #include "wmb.h"
 
 namespace {
 
-const char* kVersion = "0.1.0-batch4";
+const char* kVersion = "0.1.0-batch5";
 
-bool readFile(const std::string& path, std::string& out, std::string& err) {
-    FILE* f = nullptr;
-    if (fopen_s(&f, path.c_str(), "rb") != 0 || f == nullptr) {
-        err = "cannot open file";
-        return false;
-    }
-    std::string bytes;
-    char buf[4096];
-    size_t n = 0;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
-        bytes.append(buf, n);
-    }
-    fclose(f);
-    if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
-        static_cast<unsigned char>(bytes[1]) == 0xBB &&
-        static_cast<unsigned char>(bytes[2]) == 0xBF) {
-        bytes.erase(0, 3);
-    }
-    out = std::move(bytes);
-    return true;
-}
+using wm::Loaded;
+using wm::loadChart;
 
 void printDiags(const std::string& path, const std::vector<wm::Diag>& diags) {
     for (const wm::Diag& d : diags) {
@@ -219,39 +202,8 @@ void dumpSamples(const wm::Program& prog, const std::vector<double>& times) {
     }
 }
 
-// 一份谱面的完整前半程：词法 → 解析 → 预处理 → 名字 → 编译
-struct Loaded {
-    std::vector<wm::Token>      toks;
-    std::vector<wm::Stmt>       stmts;
-    wm::World                   world;
-    wm::Program                 prog;
-    std::vector<wm::Diag>       diags;
-    bool                        readOk = false;
-};
-
-Loaded loadChart(const std::string& path, const wm::SymTable& kernel) {
-    Loaded out;
-    std::string src;
-    std::string err;
-    if (!readFile(path, src, err)) {
-        wm::push(out.diags, wm::Layer::wm, wm::Level::error, 1001, 0, 0, err + ": " + path);
-        return out;
-    }
-    out.readOk = true;
-    out.toks   = wm::lex(src, out.diags);
-    out.stmts  = wm::parse(out.toks, out.diags);
-    wm::scanDirectives(out.stmts, out.world, out.diags);
-    wm::buildObjects(out.stmts, out.world, kernel, out.diags);
-    wm::checkNames(out.stmts, out.world, kernel, out.diags);
-    if (out.world.beginCount == 0) {
-        wm::push(out.diags, wm::Layer::wm, wm::Level::error, 2001, 1, 1,
-                 "the chart has no 'begin': it never leaves the init section");
-    }
-    if (wm::errorCount(out.diags) == 0) {
-        wm::compileChart(out.stmts, out.world, kernel, out.prog, out.diags);
-    }
-    return out;
-}
+// 一份谱面的完整前半程搬到了 pipeline.h（--check / --selftest 共用一条路），
+// 这里只留打印与命令分发。
 
 int countWarnings(const std::vector<wm::Diag>& diags) {
     int n = 0;
@@ -274,6 +226,8 @@ void usage() {
     std::printf("  wm01 --objects <file.wmc>            dump the object table\n");
     std::printf("  wm01 --tokens <file.wmc>             dump the token stream\n");
     std::printf("  wm01 --symbols                       dump the kernel symbol table\n");
+    std::printf("  wm01 --selftest                      run the built-in regression (no files)\n");
+    std::printf("  wm01 --rect <title>                  print a window's screen rect (diagnostic)\n");
     std::printf("  wm01 --version\n");
 }
 
@@ -306,6 +260,38 @@ int main(int argc, char** argv) {
         if (!kernelDiags.empty()) printDiags("<kernel>", kernelDiags);
         dumpSymbols(kernel);
         return kernelDiags.empty() ? 0 : 1;
+    }
+
+    if (cmd == "--selftest") {
+        if (!kernelDiags.empty()) {
+            printDiags("<kernel>", kernelDiags);
+            return 1;
+        }
+        return wm::runSelfTest(kernel) == 0 ? 0 : 1;
+    }
+
+    // 量一个窗口现在的屏幕矩形：播放前后各跑一次，就知道窗口有没有真的动
+    if (cmd == "--rect") {
+        if (args.size() < 2) {
+            std::printf("--rect needs a window title\n");
+            return 2;
+        }
+        void* hwnd = nullptr;
+        std::string title;
+        if (!wm::findWindowByTitle(args[1], &hwnd, title)) {
+            std::printf("no visible window whose title contains \"%s\"\n", args[1].c_str());
+            return 2;
+        }
+        int l = 0;
+        int t = 0;
+        int w = 0;
+        int h = 0;
+        if (!wm::windowRect(hwnd, l, t, w, h)) {
+            std::printf("cannot read the rect of \"%s\"\n", title.c_str());
+            return 1;
+        }
+        std::printf("%s  L=%d T=%d W=%d H=%d\n", title.c_str(), l, t, w, h);
+        return 0;
     }
 
     const bool isCheck   = (cmd == "--check");

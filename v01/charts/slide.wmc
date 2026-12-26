@@ -1,0 +1,13 @@
+// slide.wmc：拿真窗口验收播放器——位置走对角线，宽度涨一倍，6 秒走完。
+#lang 1
+
+generateObject(win){
+  attachComponent(transformer, position:(0.5, 0.5, 0))
+  attachComponent(window, size:(400, 600))
+}
+
+begin
+
+animate(0ms, 6s, from:0.5, to:0.1) => win.transformer.position.x
+animate(0ms, 6s, from:0.5, to:0.9) => win.transformer.position.y
+animate(0ms, 6s, from:400, to:800) => win.window.size.width

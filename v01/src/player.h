@@ -25,6 +25,9 @@ void playHeadless(const Program& prog, double stepMs, double durationMs,
 // 句柄直接用 void* 传，免得把 <windows.h> 拖进头文件
 bool findWindowByTitle(const std::string& needle, void** hwnd, std::string& title);
 
+// 某个窗口现在的屏幕矩形（像素）。给人看的诊断：播放前后各量一次就知道动没动
+bool windowRect(void* hwnd, int& left, int& top, int& width, int& height);
+
 bool playToWindow(const Program& prog, void* hwnd, double durationMs, std::string& err);
 #endif
 

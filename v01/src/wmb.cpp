@@ -96,10 +96,12 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
     };
 
     std::vector<std::uint32_t> objectName, initPath, trackPath, trackExpr;
-    std::vector<std::uint32_t> objectWindow;
+    std::vector<std::vector<std::uint32_t>> objectComps;
     for (const ObjectDef& o : prog.objects) {
         objectName.push_back(intern(o.name));
-        objectWindow.push_back(World::hasComponent(o, "window") ? 1u : 0u);
+        std::vector<std::uint32_t> comps;
+        for (const std::string& c : o.components) comps.push_back(intern(c));
+        objectComps.push_back(std::move(comps));
     }
     for (const InitEntry& e : prog.inits) initPath.push_back(intern(e.path));
     for (const Track& t : prog.tracks) {
@@ -114,13 +116,17 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
     for (size_t i = 0; i < prog.objects.size(); ++i) {
         w.u32(objectName[i]);
         w.u32(static_cast<std::uint32_t>(prog.objects[i].id));
-        w.u32(objectWindow[i]);
+        // 组件名单整张存下来：直接照着读，不要"猜哪个组件在"（basicInfo 是必须的，不进表）
+        w.u32(static_cast<std::uint32_t>(objectComps[i].size()));
+        for (std::uint32_t c : objectComps[i]) w.u32(c);
     }
 
     w.u32(static_cast<std::uint32_t>(prog.inits.size()));
     for (size_t i = 0; i < prog.inits.size(); ++i) {
         w.u32(initPath[i]);
         w.f64(prog.inits[i].value);
+        // 这个值是谱面写的还是兜底默认：只影响 --dump 上那行注解，但既然要知道就存下来
+        w.u32(prog.inits[i].fromChart ? 1u : 0u);
     }
 
     w.u32(static_cast<std::uint32_t>(prog.tracks.size()));
@@ -190,12 +196,16 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
 
     if (r.u32(count)) {
         for (std::uint32_t i = 0; i < count && r.ok; ++i) {
-            std::uint32_t name = 0, id = 0, hasWindow = 0;
-            r.u32(name); r.u32(id); r.u32(hasWindow);
+            std::uint32_t name = 0, id = 0, compCount = 0;
+            r.u32(name); r.u32(id); r.u32(compCount);
             ObjectDef o;
             o.name = sref(name);
             o.id   = static_cast<int>(id);
-            if (hasWindow) o.components.push_back("window");
+            for (std::uint32_t c = 0; c < compCount && r.ok; ++c) {
+                std::uint32_t comp = 0;
+                r.u32(comp);
+                o.components.push_back(sref(comp));
+            }
             prog.objects.push_back(std::move(o));
         }
     }
@@ -204,11 +214,14 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
         for (std::uint32_t i = 0; i < count && r.ok; ++i) {
             std::uint32_t pathIdx = 0;
             double value = 0.0;
+            std::uint32_t fromChart = 0;
             r.u32(pathIdx);
             r.f64(value);
+            r.u32(fromChart);
             InitEntry e;
-            e.path  = sref(pathIdx);
-            e.value = value;
+            e.path      = sref(pathIdx);
+            e.value     = value;
+            e.fromChart = (fromChart != 0);
             prog.inits.push_back(std::move(e));
         }
     }

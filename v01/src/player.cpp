@@ -91,6 +91,17 @@ bool findWindowByTitle(const std::string& needle, void** hwnd, std::string& titl
     return true;
 }
 
+bool windowRect(void* hwndRaw, int& left, int& top, int& width, int& height) {
+    HWND hwnd = reinterpret_cast<HWND>(hwndRaw);
+    RECT r{};
+    if (!GetWindowRect(hwnd, &r)) return false;
+    left   = r.left;
+    top    = r.top;
+    width  = r.right - r.left;
+    height = r.bottom - r.top;
+    return true;
+}
+
 bool playToWindow(const Program& prog, void* hwndRaw, double durationMs, std::string& err) {
     HWND hwnd = reinterpret_cast<HWND>(hwndRaw);
 
