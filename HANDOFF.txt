@@ -5932,3 +5932,8 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— GRAMMAR §3 新增「`independentVariable`：换掉"同名"这一步」：`<reference:villain, independentVariable:position.y>` 让这一段取参照物的 position.y 当基准，于是 `=> hero.transformer.position.x` 读作"x 以 villain 的 y 为准"。值是参照物身上的一个参数（可残缺、可写全）；一段只认一个自变量；参照物没这个参数照样失败，与同名缺共用一条码、消息里区分"同名缺 / 自变量缺"；不写就是同名，默认不变；只管基准不管时间；让它进 `$…$` 当变量留到下一层（式子变量仍只有 t / u）。
 —— 相对性小节补一条 bullet："同名"是默认不是铁律，要用 y 当 x 就显式写 independentVariable。
 —— COMPILER §2 修饰词行加 independentVariable；§2.3 帧内容补"参照物与自变量"。LINKER §6 判据表行改为"参照物里的参数：默认同名、写了 independentVariable 按指名找"。
+【2026-12-26 · 更正：independentVariable 是替换式子里的 t，不是换基准】
+用户：自变量会替代函数里的 t。
+—— 上一轮把它写成"换掉同名基准"，理解偏了。GRAMMAR §3 该节改名「`independentVariable`：曲线的自变量」：`$…$` 里的 `t` 本来就是自变量，默认是时间（绝对 ms）；写了 `<independentVariable:参数>` 后 `t` 改读**参照物那个参数的值**，式子于是写成"本参数 = f(参照物的它)"（例：x = 80*sin(villain.y*0.003)）。换的只是 `t` 的读法，不新增变量名，变量永远只有 t 与 u。缺参数照样失败并与同名缺共用一码。区间管时间、自变量管取值 → 区间外不夹 t，保持端点值（u 仍夹 0/1）。只管参数不管对象。
+—— GRAMMAR §8：变量 t 行改为"自变量，默认绝对时刻，可被 independentVariable 换成参照物某个参数"；expr 的区间夹取 bullet 与"t 是绝对时刻"bullet 相应改写（换成别的参数时不夹 t）。
+—— COMPILER §2 修饰词行改为"这一段式子的 t 改读 villain 的 position.y"。LINKER §6 判据行改为"基准按同名找 + 写了 independentVariable 还要有它指名的那个"。

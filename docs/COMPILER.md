@@ -96,7 +96,7 @@
 
 | 成分 | 通道决定什么 | 例子 |
 | --- | --- | --- |
-| 修饰词 | 改变后续解析的上下文 | `transform` → 打开坐标系上下文，`{} ~> {}` 里的语句按跨坐标系读；`reference:villain` → 这一段的参数改以 villain 的同名参数为基准；`independentVariable:position.y` → 那个"同名"换成指名的参数；`clock:hero` → 这一段里带 `b` 的数字按 hero 的 origin / bpm 换算 |
+| 修饰词 | 改变后续解析的上下文 | `transform` → 打开坐标系上下文，`{} ~> {}` 里的语句按跨坐标系读；`reference:villain` → 这一段的参数改以 villain 的同名参数为基准；`independentVariable:position.y` → 这一段式子的 `t` 改读 villain 的 `position.y`；`clock:hero` → 这一段里带 `b` 的数字按 hero 的 origin / bpm 换算 |
 | 动词 | 参数怎么读、事件怎么发 | `animate(0, 900, from:0, to:1)` → 一条带区间的动作事件；`animate(0, 900, expr:$…$)` → 一条实时求值的动作（`opcode 0x01`） |
 | 不可归约动词 | 整条事件怎么摆（含交给谁执行） | 走 handler 的那条路 |
 | 宾语 | 接下来的动词作用在谁身上、允许什么形态 | 读到 `hero.transformer.position`，后面的动作动词就只能落在成员上 |
