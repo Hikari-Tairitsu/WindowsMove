@@ -5964,3 +5964,9 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— 旧名字对照（不是硬对应）：fill→paint、border→stroke、shape→contour、text→text（颜色分给 paint/stroke）、renderer→composite + window。拆得最狠的两处：旧 shape 把"怎么描"混在里面，现在整块给 stroke；旧 renderer 把 opacity 与显示开关混在一起，现在"整块多透"给 composite、"显不显示"留在 window.ifShow。
 —— 连带：GRAMMAR §9 勾掉第 3 项（画面）与第 6 项（资源），剩下"资源在哪声明/能否内联、渐变算不算一类、裁剪参数"；§6.2 补"`键:值` 也能点**成员**，那是挂载那一刻的初值"——初始化段没有时间、`=()=` 要时刻，所以挂载即定的值只能在这一句给，这同时修掉了 `attachComponent(clock, bpm:120, unit:ms)` 与"clock 没有 params"的矛盾。LINKER §5.4 补：画面五件套与 transformer 同一种身份（内核提供、可选、普通条目、不加特殊判断）。
 —— 还没定的：资源在哪声明/能否内联定义、渐变归类、裁剪参数、`prefab.abstract`、代词整层。
+【2026-12-26 · 收窄范围：第一版只做"改窗口位置与大小"；资源范围是开的】
+用户：资源的话，材质纹理、图片等等都算资源，当前还没设计这些，text/paint 先不管，先实现基础功能；代词暂不实现，等有需求再说。
+—— COMPONENTS §5.2 补：资源是**开集**，材质/纹理/图片/插件想引的东西守三条判据即可，kind 由提供者注册；现在只写四类，因为只有它们被组件用到，而画面五件套第一版都不实现（定义先行、实现随后）。
+—— COMPONENTS §4 顶部加"第一版只落地 basicInfo / transformer / window / clock"，五件套定了但不实现。
+—— COMPILER 新增 §10「第一版只做这些」：目标一句话"读一份谱面，按时间改真实窗口的位置与大小"；10.1 进范围（链接/预处理/编译/wmb/播放各一行）、10.2 不进范围（画面五件套、代词整层与 group、prefab.abstract、资源声明与内联、插件加载与 ABI、渐变、裁剪、旧世界一切）、10.3 四批（词法符号表 → 预处理对象图 → 编译与 wmb → 播放）每批留可构建可自测状态、10.4 旧代码 tag + 归档 + 从零写。
+—— GRAMMAR §9 加第 7 条：**代词这一层先不实现**，连带 group 也先不做；`[]` 位置留着，不影响别的设计。
