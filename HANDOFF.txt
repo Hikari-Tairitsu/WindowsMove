@@ -5766,3 +5766,10 @@ PREPROCESSOR 名字换表里 class 枚举同步改，注明 begin 不算类。
 新增"附着 ≠ 修饰词"对照：修饰词改读法、编译期摊开、不点名；附着改已排好的动作、必须点名。
 LINKER receiver 枚举加 action（attach 专用），并加 class×receiver 自洽判据（attach+member 是声明错误）。
 COMPILER §5.4 补一句跨时刻目标在前。GRAMMAR §4 示例改成 generateObject + attachComponent。
+【2026-12-26 · basicInfo 默认组件；operation 定为单条语句的代词】
+basicInfo：内核提供、每个对象一定有的组件，不写也有、写了是错、摘不掉。四个成员 name / id / parent / children，
+其中 name 与 id 是 const（animatable=false）。const 落到语法上三条：不能当动作宾语、不能写 =()=、不能挂附着。
+唯一性：同时存在的对象不许同名、不许同编号；名字查重在预处理器造对象时判（PRE1xxx），编号由发放器保证且不复用。
+LINKER §5.4 记明 basicInfo 是"一定在场的那一份"，不参与存在性判断。
+generateObject 参数写法统一：名称是位置参数（必填），time 是键值（可选）——名字是语句的结果，时刻只是它什么时候到。
+operation 定为"单条语句用的代词"：一次性标记，不建时间轴、不继承块修饰词；仍待定的是粒度（同层 or 全局批次号）。
