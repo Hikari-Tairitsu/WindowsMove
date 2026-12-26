@@ -5937,3 +5937,8 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— 上一轮把它写成"换掉同名基准"，理解偏了。GRAMMAR §3 该节改名「`independentVariable`：曲线的自变量」：`$…$` 里的 `t` 本来就是自变量，默认是时间（绝对 ms）；写了 `<independentVariable:参数>` 后 `t` 改读**参照物那个参数的值**，式子于是写成"本参数 = f(参照物的它)"（例：x = 80*sin(villain.y*0.003)）。换的只是 `t` 的读法，不新增变量名，变量永远只有 t 与 u。缺参数照样失败并与同名缺共用一码。区间管时间、自变量管取值 → 区间外不夹 t，保持端点值（u 仍夹 0/1）。只管参数不管对象。
 —— GRAMMAR §8：变量 t 行改为"自变量，默认绝对时刻，可被 independentVariable 换成参照物某个参数"；expr 的区间夹取 bullet 与"t 是绝对时刻"bullet 相应改写（换成别的参数时不夹 t）。
 —— COMPILER §2 修饰词行改为"这一段式子的 t 改读 villain 的 position.y"。LINKER §6 判据行改为"基准按同名找 + 写了 independentVariable 还要有它指名的那个"。
+【2026-12-26 · 改为 indeVar + 参数表：给式子起变量名，t/u 不再被改写】
+用户：把修饰词名称缩短为 indeVar，冒号接参数表 (var1:para1, var2:para2...)，函数里可以用这些名字指代。
+—— 取代上一轮"independentVariable 把 t 改读成某个参数"的做法。GRAMMAR §3 该节改为「`indeVar`：给式子的自变量起名字」：值是参数表 `(名字:参数, …)`，与动词的参数表同一套写法；名字进 `$…$` 就是变量，参数是参照物身上的（可残缺、按参照物补全，缺则失败）；想几个写几个（2D/3D 分量各起一名）；名字不能撞保留名（t、u、pi、e、函数名），撞了是编译错；内层 indeVar 压帧、同名遮蔽；**t 永远是时刻、u 永远是区间进度**，不改读法（"同一个名字换意思"最容易看错）；区间管时间、名字管取值，区间外保持端点值。
+—— GRAMMAR §8：变量表加 indeVar 行（内容同前，撞名一栏）；偏移节开头改为"变量（t、u 及 indeVar 起的名）"；expr 的区间夹取 bullet 改为"u 夹 0/1、t 夹端点、indeVar 名不夹"；t bullet 恢复"绝对时刻"，要参数驱动就用 indeVar；报错段改为"未声明的变量（既非 t/u 也不在 indeVar 里）+ 撞保留名"两条。
+—— COMPILER §2 修饰词行改为"这一段式子的 y 读 villain 的 position.y"；§2.3 帧内容为"参照物与 indeVar 变量名"；§7.3 脚本格式补：脚本头带变量表（每名一项 slot+member，t/u 占固定两项不下表），变量指令带下标，播放器每帧先取值再按后缀式算。LINKER §6 判据行：基准按同名 + indeVar 里每个参数都要有。
