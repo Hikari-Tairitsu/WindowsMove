@@ -5947,3 +5947,6 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— 上一轮把 indeVar 写成"给参照物的参数起名"，绑死了。GRAMMAR §3 该节改为「`indeVar`：给式子起变量名」：值是 `(名字:宾语, …)`，表里写**完整宾语**（唯一指代），不参与块内残缺补全——它是名字表，不是"这一段的读法"；名字进 `$…$` 才是变量；缺就是"宾语路径不成立"（与普通宾语同一条判定），不是"参照物缺参数"。新增一张对照表：reference/transform 管读数基准、值写对象、缺同名参数即失败；indeVar 管式子读哪些值、值写名字:宾语、宾语路径不成立即失败；两者都能单独用，`<reference:villain>` 不会让式子多出变量名，`indeVar` 也不要求这一段有参照物。
 —— 例句改为 `<indeVar:(y:villain.transformer.position.y, dist:hero.transformer.position.x)>`（含跨对象、含自身参数）。
 —— 相对性小节那条 bullet 改为"相对性只认同名，要拿别的参数算用 indeVar（另一套）"。§8 变量表行、COMPILER §2 修饰词行同步改写。LINKER §6 拆成两行：参照物同名参数（缺即失败）/ indeVar 里的宾语按普通宾语路径判、与参照物无关。
+【2026-12-26 · 补一句：indeVar 与 reference 实现相近但不是一回事】
+用户：尽管他们在实现上很相近，但其实不是一回事。
+—— GRAMMAR §3「indeVar」节末补一段：两者都归约成"某对象某参数"、播放期都每帧取 slot+member，故实现像；但语义不同——reference/transform 动的是**值本身**（换基准，画出来的数就变），indeVar 只是**多给一个输入**（不写这名字，值与读法完全不变）。相似是巧合，合并就说不清"式子里这个参数是相对还是绝对"。
