@@ -5927,3 +5927,8 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— transform 节补两条：world 侧同名参数总存在（屏幕空间），链条到 world 不会因缺参数失败；两端按同名参数对应，缺任一侧即失败，与 reference 共用一条码。
 —— COMPONENTS §1：`position` 说明由"相对父对象"改为"相对参照物"；新增"基准与单位分开"——基准由 reference/transform 定，比例单位是对参照物 size 的比，size 不属同名参数对应那段判定，参照物没挂 window 时位置照样能读、比例按像素走。§0「单位各归各的」同步。
 —— COMPILER §2 修饰词行加 reference；§2.3 栈帧段补"transform 或 reference 压帧""基准只有一个来处、就近的赢、缺参判定跟着帧走"。LINKER §6 判据表加一行"参照物里的同名参数"归编译。
+【2026-12-26 · 新增修饰词 independentVariable（自变量）】
+用户：为了可以相对于 y，事实上可以添加一个修饰词 independentVariable，意为自变量。
+—— GRAMMAR §3 新增「`independentVariable`：换掉"同名"这一步」：`<reference:villain, independentVariable:position.y>` 让这一段取参照物的 position.y 当基准，于是 `=> hero.transformer.position.x` 读作"x 以 villain 的 y 为准"。值是参照物身上的一个参数（可残缺、可写全）；一段只认一个自变量；参照物没这个参数照样失败，与同名缺共用一条码、消息里区分"同名缺 / 自变量缺"；不写就是同名，默认不变；只管基准不管时间；让它进 `$…$` 当变量留到下一层（式子变量仍只有 t / u）。
+—— 相对性小节补一条 bullet："同名"是默认不是铁律，要用 y 当 x 就显式写 independentVariable。
+—— COMPILER §2 修饰词行加 independentVariable；§2.3 帧内容补"参照物与自变量"。LINKER §6 判据表行改为"参照物里的参数：默认同名、写了 independentVariable 按指名找"。

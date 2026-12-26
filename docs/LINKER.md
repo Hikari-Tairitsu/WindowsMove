@@ -371,7 +371,7 @@ pronoun {
 | `position` | 编译 | `transformer` 是否有这个参数 |
 | `x` | 编译 | `position` 这个结构有没有 `x` 这个字段 |
 | 整条路径 | 编译 | `hero` 是否真的挂过 `transformer` |
-| 参照物里的同名参数 | 编译 | 当前帧的参照物（`<reference:x>` / `<transform:(a,b)>` 里的对象，缺省是父对象、顶层是 `world`）有没有同名参数 P——没有就是失败（`GRAMMAR.md` §3「相对性」） |
+| 参照物里的参数 | 编译 | 当前帧的参照物（`<reference:x>` / `<transform:(a,b)>` 里的对象，缺省是父对象、顶层是 `world`）有没有那个参数——默认按同名找，写了 `<independentVariable:…>` 就按指名的找；没有就是失败（`GRAMMAR.md` §3「相对性」） |
 | 末段 | 链接 | 是 `members[]` 里的参数，还是 `verbs[]` 里的动词——决定这句话要宾语还是不要 |
 
 “有没有这个组件类型”是资源问题，归链接；“这个对象挂没挂它”是构造问题，归编译。
