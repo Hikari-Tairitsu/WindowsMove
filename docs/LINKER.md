@@ -204,7 +204,7 @@ handler {
 component {
   name, owner, version, kind=component,
   params  : [ { key, type, required, default?, range? } ]   // 挂载时给的配置
-  members : [ { name, type, animatable } ]                  // 宾语路径的终点
+  members : [ { name, type, animatable, fields? } ]          // 宾语路径的终点；type 是结构时给 fields
   verbs   : [ 名字 ]                                        // 这个组件带来的对象动词
 }
 ```
@@ -219,6 +219,11 @@ component {
 
 `members[]` 与 `verbs[]` 合起来才是宾语路径的**第三段**：前者是参数，后者是动词（路径当调用目标时）。
 两表**不许重名**——同一段要么是参数要么是动词，两样都占就是链接冲突（`LNK2002`）。
+
+`type` 可以是结构（带 `fields`），那时路径还能在它后面接着走，例如 `angle.x`。**每个可动画的叶子各占一个
+参数号**，用分层名登记（`angle.x` / `angle.y` / `angle.z`）；所以无论谱面写多深，编译完都是"一个
+`slot` + 一个 `member`"。链接器在这里要做的事因此只有一件：**沿路径逐段核对名字与层级**，
+不生成"路径"这种东西交给播放器——播放器不需要会走路（见 `GRAMMAR.md` §2「嵌套只是写法」）。
 
 `verbs[]` 里列的名字会被**展开成 `verb` 条目**（`class=own`，`receiver=none`，`owner` 沿用组件提供者），
 展开后与别处声明的动词同处一张符号表、同守“一名一主”。这样一个对象动词在哪儿都只有一条通道，
