@@ -5807,3 +5807,11 @@ window：size{height, width}（注意 height 在前，元组按此顺序）、if
 clock：unit（s/ms/m/beat，默认 ms）、bpm（仅 beat 时读，写了 unit≠beat 却给 bpm 一律报错，不静默忽略）、timer（计数，按 unit 解释，赋值=跳转）。
 三个组件目前都没有 verbs。上一轮我提的 angle/scale/anchor/order/inherit、opacity/visible、speed/loop/paused 一律撤回，不进文档。
 LINKER §5.4 回退为"一定在场的只有 basicInfo"，并注明 transformer 是内核提供但可选的普通组件；GRAMMAR §6.1 同步。
+【2026-12-26 · 组件参数收窄：transformer=position；window=size/ifShow；clock=unit/timer/bpm】
+用户口径：先只定必要的参数。
+transformer：只剩 position(x,y,z)，比例单位；**不是必须的**（对象可能只用来挂 clock）——早先"transformer 自动挂"作废。
+window：size（分量顺序 height, width，像素）+ ifShow（布尔）；verbs 无（关窗归 removeObject）。
+clock：params = unit(s/ms/m/beat)；members = timer（赋值即跳转）+ bpm（仅 unit=beat 有意义，可动=变速）；verbs = reset()。
+"unit≠beat 却写 bpm"这条跨参数约束判在哪层仍未定（PRE2 值域问题未结），文档里只记不塞层。
+LINKER §5.4 恢复为"一定在场的组件只有 basicInfo"；GRAMMAR §6.1 同步。
+（用户指正：window 一词拼写为 window，此前消息笔误。）
