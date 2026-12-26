@@ -5970,3 +5970,12 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— COMPONENTS §4 顶部加"第一版只落地 basicInfo / transformer / window / clock"，五件套定了但不实现。
 —— COMPILER 新增 §10「第一版只做这些」：目标一句话"读一份谱面，按时间改真实窗口的位置与大小"；10.1 进范围（链接/预处理/编译/wmb/播放各一行）、10.2 不进范围（画面五件套、代词整层与 group、prefab.abstract、资源声明与内联、插件加载与 ABI、渐变、裁剪、旧世界一切）、10.3 四批（词法符号表 → 预处理对象图 → 编译与 wmb → 播放）每批留可构建可自测状态、10.4 旧代码 tag + 归档 + 从零写。
 —— GRAMMAR §9 加第 7 条：**代词这一层先不实现**，连带 group 也先不做；`[]` 位置留着，不影响别的设计。
+【2026-12-26 · 第一批落地：v01 词法 + 符号表 + --check，能构建能跑】
+—— 位置：新树 `v01/`（`v01/src`、`v01/charts`、`v01/bin`、`v01/build.bat`，产出 `wm01.exe`）。**旧 `src/` 与 `build.bat` 一个字节没动，照样能构建**——两套目标互不共享，等 v0.1 完整了再切换与归档（COMPILER §10.4 那条路线不变，只是把"从零写"先放在并行目录里，避免中途没有可构建状态）。
+—— `v01/src/diag.h|cpp`：一条报错 = 层（LNK/PRE/WM/RUN）+ 级别 + 四位编号 + 位置 + 消息；`codeText` 拼 `WM1002`。码按类归、细节进消息（ERRORS §0）。
+—— `v01/src/lex.h|cpp`：记号集 end/eol/ident/number/expr/dir/str/括号/冒号逗号点/assign/arrow/op；`$…$` **整段收成一个 expr 记号**（表达式有自己的子语言 §8，词法不替它分词）；数字带单位后缀，只认 ms/s/m/b，别的报 WM1002；支持 `//` 与 `/* */` 注释、字符串、`#指令`；位置按行列记。
+—— `v01/src/sym.h|cpp`：六类成分 + 数学函数名 + `begin` 界标同处一张表、一名一主（重名报 LNK2001）；内核基础集现装 **68 条**（动词 generateObject/attachComponent/removeObject 归 spawn、animate 归 action；组件 basicInfo/transformer/window/clock；修饰词 clock/reference/transform/indeVar；27 个普通函数 + 9 族×3 向缓动 + linear）。
+—— `v01/src/main.cpp`：`--version` / `--symbols` / `--tokens` / `--check`；`--check` 做词法 + 括号配对（WM1020/1021/1022），OK 打 `[OK] <file> N tokens, M kernel symbols`，有错按 `path(line,col): error CODE: msg` 打并按错误数返回退出码；BOM 许可并剥掉、控制台按 UTF-8。
+—— `v01/charts/hello.wmc`：只用进范围的东西（transformer/window/clock + from-to 与 expr 三种动作），`--check` 得 **113 tokens / 68 symbols / 0 错**。
+—— 负例验证：`600px`（无 px 后缀）与 `12q` 报 WM1002 带准确行列；`$cubicout(u)` 少收尾 `$` 报 WM1003，并顺势报出未闭合的 `(`（WM1022），级联与 MSVC 一个路子。
+—— 下一批（第二批）：语句与块的结构树、初始化段的 generateObject/attachComponent 收集、对象表与编号发放、名字唯一性——目标是 `--check` 能报"同名对象""组件挂两次""参数名不存在"。

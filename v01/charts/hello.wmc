@@ -1,0 +1,16 @@
+// v0.1 第一批的样板：只有能进范围的东西。
+// 目标是"按时间改真实窗口的位置与大小"，所以这里没有形状、没有颜色、没有文字。
+
+#lang 1
+
+generateObject(hero) {
+    attachComponent(transformer, position:(0.5, 0.5, 0))
+    attachComponent(window, size:(600, 800))
+    attachComponent(clock)
+}
+
+begin
+
+animate(0ms, 900ms, from:0, to:0.5)        => hero.transformer.position.x
+animate(0ms, 900ms, expr:$cubicout(u)$)    => hero.window.size.height
+animate(1s, 1.5s, expr:$80 * sin(t * 0.003)$) => hero.transformer.position.y
