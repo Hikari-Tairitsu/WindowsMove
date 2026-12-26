@@ -152,7 +152,7 @@ using library            // 引入 library 的全部导出
 ```
 verb {
   name, owner, version, kind=verb,
-  class      : spawn | action | own
+  class      : spawn | action | attach
   receiver   : none | object | member | any
   params     : [ { key, type, required, default?, range? } ]
   pronoun    : none | group | operation | any
@@ -165,9 +165,11 @@ verb {
 
 几个字段的来由：
 
-- **`class`**：`spawn` 生成（无时间，编译期求值）、`action` 动作（必有区间，播放期求值）、
-  `own` 对象自己的动词（由组件提供，调用写成 `对象.动词`）
-- **`receiver`**：宾语必要性的唯一来源。`none` 表示不许写宾语（对象动词大多如此），`object` 只收对象，
+- **`class`**：三类，按**它改的是什么**分，不按归属分
+  - `spawn` 生成：造出对象。时间可选——不写归预处理，写了就是有时刻的生成
+  - `action` 改成员的**值**：必有区间或时刻
+  - `attach` 改对象的**结构**（挂/摘组件）：不接受时刻，起播前必须定死
+- **`receiver`**：宾语必要性的唯一来源。`none` 表示不许写宾语（组件的动词大多如此），`object` 只收对象，
   `member` 只收成员路径，`any` 两者都收。语句写了什么、该不该写，全按这个字段判，不另设规则
 - **`params`**：参数键随动词入场——动词解出来了，键自然就有了，链接器不必单列一张参数表。
   `type` 只做“是不是这个形状”的判断，**具体值合不合法不在这里判**
@@ -205,7 +207,7 @@ component {
   name, owner, version, kind=component,
   params  : [ { key, type, required, default?, range? } ]   // 挂载时给的配置
   members : [ { name, type, animatable, fields? } ]          // 宾语路径的终点；type 是结构时给 fields
-  verbs   : [ 名字 ]                                        // 这个组件带来的对象动词
+  verbs   : [ { name, class? } ]                             // 这个组件带来的动词
 }
 ```
 
@@ -225,8 +227,8 @@ component {
 `slot` + 一个 `member`"。链接器在这里要做的事因此只有一件：**沿路径逐段核对名字与层级**，
 不生成"路径"这种东西交给播放器——播放器不需要会走路（见 `GRAMMAR.md` §2「嵌套只是写法」）。
 
-`verbs[]` 里列的名字会被**展开成 `verb` 条目**（`class=own`，`receiver=none`，`owner` 沿用组件提供者），
-展开后与别处声明的动词同处一张符号表、同守“一名一主”。这样一个对象动词在哪儿都只有一条通道，
+`verbs[]` 里列的名字会被**展开成 `verb` 条目**（`receiver=none`，`class` 取组件声明的那一个，缺省 `action`，`owner` 沿用组件提供者），
+展开后与别处声明的动词同处一张符号表、同守“一名一主”。这样组件带来的动词在哪儿都只有一条通道，
 也不需要在查表时特殊关照“这是组件里的动词”。
 
 ### 5.5 预制对象（`prefab`）
@@ -335,5 +337,6 @@ pronoun {
    属链接，实现跟上时迁过去
 2. ~~模块与谱面的名字表是否共用一张~~：已定——共用一张，主键是全名，短名靠可见集解析，见 §4
 3. ~~`#using` 去留~~：已定——`#using` 废除，改用语句区的 `using`；`::` 只用于对象名，见 §4.1
-4. ~~`class=own` 的动词如何与组件的 `verbs[]` 合并~~：已定——`verbs[]` 在链接期展开成 `verb` 条目
-   （`class=own`、`receiver=none`），与别处声明的动词同处一张表、同守一名一主，见 §5.4
+4. ~~组件的动词如何与 `verbs[]` 合并~~：已定——`verbs[]` 在链接期展开成 `verb` 条目
+   （`receiver=none`、`class` 由组件声明、缺省 `action`），与别处声明的动词同处一张表、同守一名一主，见 §5.4。
+   之所以不给它单开一类：分类看的是它改什么，不是它归谁；`class=own` 那个说法已废
