@@ -8,6 +8,7 @@ const char* layerText(Layer l) {
     switch (l) {
     case Layer::link: return "LNK";
     case Layer::pre:  return "PRE";
+    case Layer::bin:  return "BIN";
     case Layer::run:  return "RUN";
     case Layer::wm:   break;
     }

@@ -14,12 +14,23 @@
 
 namespace wm {
 
+// 挂载那一刻用 `键:值` 点**成员**给的初值（docs/GRAMMAR.md §6.2）。
+// 初始化段没有时间、`=()=` 要时刻，所以"挂上就定"的值只能在这里给。
+struct InitVal {
+    std::string key;      // "position" / "clock.unit" 这种：组件.成员，或光秃秃的参数名
+    Value       value;
+};
+
 struct ObjectDef {
     std::string              name;
     int                      id = -1;
     std::vector<std::string> components;   // 已挂的组件；basicInfo 不在表里，视为总有
+    std::vector<InitVal>     inits;
     int                      line = 0;
     int                      col  = 0;
+
+    // 找一个初值：先按 "组件.成员" 全名，再按光名字（参数表里的键）
+    const Value* init(std::string_view comp, std::string_view member) const;
 };
 
 struct World {

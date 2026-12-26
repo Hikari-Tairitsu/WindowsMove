@@ -1,0 +1,24 @@
+// units.wmc：四种时间单位、<clock:…>、表达式平移、到点就改
+// 150bpm 下一拍 400ms，所以 8b = 3200ms；1s = 1000ms；不带后缀就是 ms。
+
+#lang 1
+
+generateObject(card){
+  attachComponent(transformer, position:(0.2, 0.8, 0))
+  attachComponent(window, size:(300, 400))
+}
+
+generateObject(metro){
+  attachComponent(clock, bpm:150)
+}
+
+begin
+
+animate(0ms, 900ms, from:0, to:1) => card.window.size.height
+
+<clock:metro> animate(0b, 8b, expr:$cubicout(u)$) => card.transformer.position.x
+<clock:metro> animate(1s, 3s, from:0, to:1) => card.transformer.position.y
+
+animate(0ms, 1s, expr:$sinein(u)$0.25) => card.window.size.width
+
+card.transformer.position.z =()= 5s 42

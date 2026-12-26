@@ -21,6 +21,9 @@ if not exist "%~dp0bin" mkdir "%~dp0bin"
 cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /I"%~dp0src" ^
    /Fo:"%~dp0bin\\" /Fe:"%~dp0bin\\wm01.exe" ^
    "%~dp0src\\main.cpp" "%~dp0src\\diag.cpp" "%~dp0src\\lex.cpp" "%~dp0src\\sym.cpp" ^
-   "%~dp0src\\comp.cpp" "%~dp0src\\parse.cpp" "%~dp0src\\sema.cpp"
+   "%~dp0src\\comp.cpp" "%~dp0src\\parse.cpp" "%~dp0src\\sema.cpp" ^
+   "%~dp0src\\expr.cpp" "%~dp0src\\compile.cpp" ^
+   "%~dp0src\\wmb.cpp" "%~dp0src\\player.cpp" ^
+   /link user32.lib
 
 exit /b %errorlevel%

@@ -29,6 +29,17 @@ bool World::hasComponent(const ObjectDef& obj, std::string_view comp) {
     return false;
 }
 
+const Value* ObjectDef::init(std::string_view comp, std::string_view member) const {
+    const std::string full = std::string(comp) + "." + std::string(member);
+    for (const InitVal& v : inits) {
+        if (v.key == full) return &v.value;
+    }
+    for (const InitVal& v : inits) {
+        if (v.key == member) return &v.value;
+    }
+    return nullptr;
+}
+
 namespace {
 
 // 一个值是不是"一个名字"（组件名、对象名都这么取）
@@ -149,6 +160,8 @@ void attachOne(const Stmt& s, ObjectDef& obj, const SymTable& sym, std::vector<D
                          " value(s), got " + std::to_string(a.value.items.size()));
             }
         }
+        // 记下来当"初值"：键按 组件.名字 存全，编译期查 clock.unit 这类才找得到
+        obj.inits.push_back(InitVal{*compName + "." + a.key, a.value});
     }
 }
 

@@ -163,6 +163,12 @@ private:
             v.kind = VKind::expr;
             v.text = cur().text;
             advance();
+            // $f$n ≡ f(x+n)：紧跟的数值是**自变量平移**，不是结果加常数
+            if (is(Tok::number)) {
+                v.num  = cur().value;
+                v.unit = cur().unit;
+                advance();
+            }
             return v;
         case Tok::str:
             v.kind = VKind::str;

@@ -5994,3 +5994,47 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— 负例 `bad2.wmc` 一次触发 **11 条**且行列全对：PRE2001（同名对象）、PRE2002（挂两次）、PRE2003（sise 拼错）、PRE2010（挂 basicInfo）、WM2011（transformer 没有 angle）、WM2010（没有 painter 组件）、PRE2011（没有 nobody 对象）、PRE2013（hero 没挂 clock）、WM2012（改 basicInfo.name）、LNK2010（无此动词 nope）、LNK2011（无此修饰词 what）。`bad3.wmc` 验另一半：WM2007（position 给 4 个）、WM2004（块外 attachComponent 没宾语）、WM2001（没有 begin）+ 两条 warn 3001/3002。
 —— 留下的半成品（下一批再来）：`attachOne` 只查了组件表没查符号表（v0.1 里组件表就是符号表子集，等价，但注释点留着）；谱面段"有时刻的生成"（`generateObject(名字, time:…)`）还不造对象——那要先有时刻求值，归第三批；`removeObject` 收下不落地。
 —— 下一批（第三批）：时刻与单位换算、`animate` 的 from/to/expr 三种取值、`$…$` 表达式求值、`=()=` 的赋值与时钟推进，目标是产出 wmb 三段。
+【2026-12-26 · 第三批落地：时刻、单位、animate 三种取值、$…$ 求值、轨道与事件】
+—— 这一批把"谱面段"真的编译出来了，但还不出文件：`--compile` 摊开给人看，`--at` 按时刻取样核对。
+—— `v01/src/expr.h|cpp`：`$…$` 的子语言。递归下降（加减 / 乘除模 / 一元正负 / 幂右结合 / 括号 / 数字 / 名字 / 调用），
+   变量只有 `t` 与 `u`，别的名字当函数查符号表（不在就 WM1050），参数个数对不上报 WM1058。
+   内核函数集 27 个普通函数 + 9 族 × 3 向缓动 + `linear` 全部实现（`cmath` + Penner 那套公式）；
+   `$f$n` 的 `n` 记在 `Value::num` 上，求值时是**自变量平移**（`t+n`、`u+n` 且 `u` 夹 0–1），不是结果加常数。
+   另给一个 `exprText` 把树重新打成字符串，`--compile` 用它显示（`cubicout(u)` 这种原文也留着）。
+—— `v01/src/compile.h|cpp`：`Track{对象, 参数路径, start, end, kind, from, to, expr}`、`Event{时刻, 轨道}`、`Program{对象, 初值, 轨道, 事件}`。
+   · 时间换算：`<clock:对象>` 取那个对象的 `clock.origin` / `clock.bpm` / `clock.unit`（从挂载初值里读），
+     不写就是全局基准（origin 0、bpm 120、unit ms）。数字带后缀按后缀，不带后缀按该 clock 的 unit。
+     唯一式子 `绝对(ms) = origin + 读数 × 单位长度`，`beat` 的单位长度 = 60000 / bpm。
+   · `animate`：两个位置参数是时刻，`from`/`to` 或 `expr` 二选一；给了 `expr` 又给 `from/to` 报 WM2059；
+     两个都给不出来报 WM2052；`end < start` 报 WM2054；目标不到叶子（`hero.window.size` 这种）报 WM2053；
+     多了不认识的键报 WM2055。
+   · `=()=` 编译成 `set` 轨道（零长、`u` 恒 1）：没有时刻报 warn 3005，只调时刻报 warn 3006（v0.1 不做时钟跳转）。
+   · 谱面段里的块、`generateObject` / `attachComponent`、`removeObject` 各报一次 warn（3010/3011/3012）——收了但不排期，不假装支持。
+   · 初值表按对象铺开：`transformer.position.{x,y,z}` 与（挂了 window 的）`window.size.{height,width}`，
+     谱面给了就 `fromChart`，没给落默认（`docs/COMPONENTS.md` §3 末"v0.1 落地时取的默认值"那张表）。
+   · 事件表 = 一条轨道一个事件，按时刻稳定排序（同刻按书写顺序）。
+—— 验收：`hello.wmc` 得 3 tracks / 3 events；`units.wmc`（新写的示例）把四种单位全走一遍——
+   `150bpm` 下 `8b` 落成 3200ms、`1s`→1000、`5s`→5000、不带后缀按 ms；
+   `--at 1600` 得 `position.x=0.875`（cubicout(0.5)）、`position.y=0.3`（区间内线性）、`size.width=1`（平移 0.25 后夹到 1）；
+   `--at 5000` 得 `position.z=42`（set 到点生效）。
+
+【2026-12-26 · 第四批落地：.wmb 读写 + 播放（v0.1 四批全通）】
+—— `docs/WMB.md`（新文件）：**WMB1** 五张表——字符串 / 对象 / 初值 / 轨道 / 事件。
+   全部小端 u32 + f64，字符串是 `len + UTF-8`。表达式在文件里**只存原文 + 平移量**，读时按当前函数集重新解析
+   （文件小、人还看得懂、将来加函数旧文件也能用）。
+—— `v01/src/wmb.h|cpp`：手写读写，不走 `memcpy` 整块结构；`BIN4001–4006` 六个码（打不开 / 短写 / 打不开 / 不是 WMB1 / 版本不认 / 截断）。
+   `diag.h` 的 `Layer` 为此加了 `bin`，`layerText` 出 `BIN`。
+—— `v01/src/player.h|cpp`：`programDuration`、`playHeadless`（按步长走到末尾）、
+   `findWindowByTitle`（`EnumWindows` + 可见 + 标题子串，UTF-8）、
+   `playToWindow`（`QueryPerformanceCounter` 计时，`SetWindowPos` 每帧改位置与大小，**播完把原矩形放回去**）。
+   位置是比例、锚点取**中心**（`left = x·屏宽 − 宽/2`），尺寸是像素——这条是 v0.1 的实现约定，已记进 HANDOFF，等验收后进 COMPONENTS。
+—— `v01/src/main.cpp` 收口成 `loadChart()` 一个入口，命令：`--check`（全跑）、`--compile`、`--at`、`--emit`、`--dump`、`--play [标题]`、`--frames`、`--ast`、`--objects`、`--tokens`、`--symbols`。
+   `build.bat` 补 `expr.cpp compile.cpp wmb.cpp player.cpp` 与 `/link user32.lib`。
+—— 验收：`--emit units.wmc units.wmb` 出文件（2 objects / 5 tracks / 5 events），`--dump` 读回来的轨道与事件与 `--compile` **一字不差**；
+   `--frames 400` 走时间轴，数值与 `--at` 同一套；`--play`（不给标题）headless 走一遍同样数值。
+   真实窗口那条**代码写好但没在没人的机器上试**——`--play out.wmb 记事本` 会动真窗口，等人在场再验。
+—— 顺手修的病：`diag.h` 缺 `bin` 层；`player.cpp` 里 `windows.h` 的 `max` 宏把 `std::max` 拆了（加 `NOMINMAX`）；`build.bat` 没链接 `user32.lib`。
+—— 文档连带：`COMPILER.md` §10.1 的 `wmb` / 播放两行改成实际做出来的样子；§10.3 四批加"状态"列（1–3 已落地、4 已落地但真实窗口等人验收），
+   并写明这一版没做 `--selftest`、纯函数靠 `--at` 对账；`COMPONENTS.md` §3 末加"v0.1 落地时取的默认值"表；`CHANGELOG.md` 加 2026-12-26 的 v0.1 条目。
+—— 留下的：真实窗口播放未验、`ifShow`（显隐）与整窗 alpha 未接、时钟跳转（`timer =()=`）未接、对象父子与多窗口未定、
+   谱面段造对象未排期、`--selftest` 未做（第一个该测的用例：同一份谱面 `--compile` 与 `--dump` 应逐字相同）。
