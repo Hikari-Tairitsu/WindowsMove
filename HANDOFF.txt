@@ -5838,3 +5838,9 @@ objA.transformer.angle 完整。已写入 GRAMMAR §2「完整宾语与残缺宾
 改到的地方：LINKER §1 输入表「模块内容」改"只登记名字与形状"、§1.1 预制对象改"模块声明导出、造出来是预处理器的事"并加"模块不在链接器里展开"一段、§5.5 改"链接器只看形状、装配在初始化时完成"；
 PREPROCESSOR §0 加"模块也在这里落地"、§1 输入表加「模块声明体」、§2.2 改成两步（① 展开模块 ② 谱面初始化段）并把"顺序即依赖"扩到跨模块；
 GRAMMAR §1 段表把旧的 `createObject`/`attach` 换成 `generateObject`/`attachComponent`，并在 `begin` 三条后面加"模块的声明与展开不在同一段"。
+【2026-12-26 · 类型与值域归宿主；animate 只吃连续量】
+用户口径：类型/值域这种东西是 C++ 层面的，语言三段都不判；`animateParameter` 只处理连续变化。
+LINKER §5.9 那条"值域归编译"改为"类型与值域定义在宿主（C++），语言层只判名字声明过没有"，并加一段"类型与值域不在这门语言的层里"（写明这是已定，不是未定）。
+PREPROCESSOR §2.3 只判"参数是否声明"、§4 边界把 `opacity: 1.5` 判给宿主、`PRE2xxx` 收回"未声明"一项、§6 第 6 条结案（不许翻案）。
+COMPONENTS.md §0 换掉"值域不在这里判"的说法，新增"animate 只吃得下连续量"；四张参数/成员表全部加"动法"列（连续 / 跳变 / 挂载即定）：transformer.position 连续、window.size 连续、window.ifShow 跳变、clock.timer 跳变、clock.bpm 连续、unit 与各挂载参数"挂载即定"；clock 的 unit/bpm 跨参数约束改判给宿主。
+GRAMMAR §7 赋值加第 4 点：离散量只能 `=()`，哪些算连续由宿主参数类型定。
