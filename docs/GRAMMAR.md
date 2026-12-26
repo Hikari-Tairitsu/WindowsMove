@@ -83,7 +83,7 @@
 ## 2 · 语句
 
 ```
-语句 := 修饰词* 宾语? 主体? 块
+语句 := 修饰词* 主体? 块? 宾语?
       | 'using' 限定名
       | 赋值
 主体 := 目标 '(' 参数表? ')'
@@ -98,8 +98,9 @@
 值   := 标量 | '(' 标量 (',' 标量)* ')'
 ```
 
-- 语序：**修饰在前、动词居中、宾语在后**——一句谱面就是一句及物句
-- 主体可省略：`{ … }`、`=> hero.x { … }`、`<compile:tween>{ … }` 都是合法语句
+- 语序：**修饰在前、动词居中、宾语在后**——一句谱面就是一句及物句。
+  **宾语一律写在全句最后**，位置上没有例外：块也算这句的主体，块有了宾语就写在 `}` 之后
+- 主体可省略：`{ … }`、`{ … } => hero.x`、`<compile:tween>{ … }` 都是合法语句
 - 键值一律 `:`；`=` 只属于定义（`#define`），`:` 只属于键值，`=>` 只属于宾语
 - **宾语的必要性由动词声明给**：语法上永远可选，链接期硬判——该写没写、不该写写了、
   写了但形态不对（动作动词收了对象却没收到成员），都是错误
@@ -174,9 +175,9 @@ objA.transformer.angle.x   →   (slot: objA, member: transformer 的 angle.x �
 语句块里允许写残缺宾语，条件是**沿层级往回走时能拼出一个完整宾语**。
 
 ```
-=> objA.transformer {
+{
     animate(0, 900, from:0, to:1) => angle.z      // 补成 objA.transformer.angle.z
-}
+} => objA.transformer
 ```
 
 规则只有四条：
@@ -184,11 +185,11 @@ objA.transformer.angle.x   →   (slot: objA, member: transformer 的 angle.x �
 1. **从最内层往外试**，把所在块的宾语当作缺的那一截，拼在内侧。拼出来完整就用，不再往外看
 2. **一层不够就继续往外**：块里再套块，可以一路拼到外面几层
    ```
-   => objA {
-       => transformer {
+   {
+       {
            ... => angle.z        // transformer.angle.z 还残缺 → 继续 → objA.transformer.angle.z
-       }
-   }
+       } => transformer
+   } => objA
    ```
 3. **完整宾语不受影响**：块内写 `hero.transformer.position`，它就是它自己，绝不加前缀。
    只有残缺的才回溯——**先判完整，再谈补全**
@@ -197,6 +198,11 @@ objA.transformer.angle.x   →   (slot: objA, member: transformer 的 angle.x �
 
 回溯**只判"能不能构成唯一指代"，不判东西在不在**。拼出来完整、但那里根本没有这个成员，报的是
 "找不到"，**不继续往外试**——继续试等于替作者猜他到底想改哪个。这条和"宁可不许，也不猜"是一致的。
+
+**补全的时机是"块读完"**：宾语写在 `}` 之后（§2 语序），所以读块体时还不知道这块属于谁。
+补全不是边读边补，而是**等 `}` 和它的宾语都读到，再对整块统一补一次**——由内向外逐层，
+补完一层再补外一层。它只改路径的写法，不改语句顺序、不改时刻，所以补在什么时候都一样，
+放在块收尾只是唯一能做的时机。
 
 **补全由读语句的那一层做**：初始化段在预处理器里读，谱面段在解析器里读，两处用同一套回溯规则。
 补全之后 IR 里只剩完整宾语，后端不知道有这回事（`COMPILER.md` §8.1：摊糖在解析器里）。
@@ -345,15 +351,17 @@ using library           // 引入该模块的全部导出
 ## 4 · 块与作用域
 
 - 块是作用域与分组：**不产生时间，不产生顺序**
-- 块头（修饰词、代词、宾语）是块内语句的默认值，**覆盖，不拼接**
+- 块头（修饰词、代词）是块内语句的默认值，**覆盖，不拼接**
 - 只覆盖一层，不叠加
+- **块可以带宾语，但写在 `}` 之后**：宾语一律在全句最后（§2 语序），不写在块前面。
+  所以读进块体时还不知道它属于谁，补全要等 `}` 读到、宾语解出来之后再做（见 §2「块内补全」）
 
 ### 示例
 
 ```
 #module library
 #define hero = object
-attach(component:transform, position:(0,0), scale:(1,1)) => hero
+
 generateObject(hero) {
     attachComponent(transformer, position:(0, 0, 0))
     attachComponent(renderer, fill:"#A78BFA")
@@ -372,10 +380,10 @@ generateObject(hero) {
 
 begin
 
-=> hero.renderer.opacity {
+{
     animate(0, 900, from:0, to:1)
     tangent(mod:cubic-out)
-}
+} => hero.renderer.opacity
 ```
 
 ---

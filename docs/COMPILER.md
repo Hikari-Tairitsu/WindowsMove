@@ -338,7 +338,7 @@
 
 ```
 b.position = (1000)= (10, 0, 0)
-=> a.sprite.position { animate(1000, 2000, from:(0,0), to:(5,5)) }   // a 的父是 b
+{ animate(1000, 2000, from:(0,0), to:(5,5)) } => a.sprite.position   // a 的父是 b
 ```
 
 先写 b 再写 a，a 就从 b 的新位置起算；反过来写，a 这一帧用的还是 b 的**原坐标**。两种都是合法写法，
