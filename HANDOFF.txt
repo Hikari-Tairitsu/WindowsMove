@@ -5950,3 +5950,17 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 【2026-12-26 · 补一句：indeVar 与 reference 实现相近但不是一回事】
 用户：尽管他们在实现上很相近，但其实不是一回事。
 —— GRAMMAR §3「indeVar」节末补一段：两者都归约成"某对象某参数"、播放期都每帧取 slot+member，故实现像；但语义不同——reference/transform 动的是**值本身**（换基准，画出来的数就变），indeVar 只是**多给一个输入**（不写这名字，值与读法完全不变）。相似是巧合，合并就说不清"式子里这个参数是相对还是绝对"。
+【2026-12-26 · 画面五件套：contour / paint / stroke / text / composite；资源判据落地】
+用户：继续项目吧。（接 §9 里最长的一个空——画面那一块与"资源是什么"）
+—— 判据取"对象要把东西画出来，这件事拆成几件事"，一个问题一个组件、五个**都能不挂**：轮廓什么形状 `contour`（不挂=轴对齐矩形）、里面填什么 `paint`（不挂=不填）、边缘怎么描 `stroke`（不挂=不描）、上面写什么字 `text`（不挂=无字）、和底下怎么混 `composite`（不挂=不透明正常混合）。判据一句话：**一个组件只回答一个问题，且能单独摘掉**——旧的五个参数组是"人人都在场、彼此牵连"（`opacity` 塞在 `renderer` 里、描边塞在 `shape` 旁边），摘一个另一个就悬空，所以不是同一件事。
+—— 画面之外三件事各有其主，不开组件：**在哪**=transformer.position、**多大**=window.size（不挂 window 就取父的区域）、**前后次序**=basicInfo.children 的顺序（z 序是树的结构，不是画法的参数）。
+—— `contour`：params `kind`(rect/ellipse/polygon/path) / `points`(顶点表) / `path`(命令流)；顶点写 **0–1 比例**，为的是形状与尺寸分开——换 size 不必改形状，同一轮廓可被多个大小不同的对象共用。members `kind` 跳变、`points` 连续（**顶点数相同才逐点插**，不同就是 morph，交插件）。参数化生成形状（星形/齿轮）不在内核，插件吐表或流出来照样吃，不再为每种形状开 `createShape(type:…)`。
+—— `paint`：`color`(r,g,b,a 8 位) / `texture`(贴图资源，有图时 color 当乘色)；members `color` 连续（`color.a` 可单独动）、`texture` 跳变。
+—— `stroke`：`color` / `width`(像素，0=不描) / `dash`(间隔表，空=实线)；members color 与 width 连续、dash 跳变。描边沿轮廓**内侧**画，不改占位（描边是修饰，不该一动就撑大布局）。
+—— `text`：`string` / `size`(像素字号) / `font`(字体资源) / `align`(left/center/right)；members string 跳变、size 连续、align 跳变。**文字颜色不在这里**：字形就是轮廓，填色归 `paint`、描边归 `stroke`——"红字金边"是两个 color，不是 text 的第二个颜色参数。这个组件只管内容与排版。
+—— `composite`：`alpha`(0–1 整块不透明度) / `blend`(normal/add/multiply)；members alpha 连续、blend 跳变。两个 alpha 不重复：`paint.color.a` 管"这个填色多实"（含贴图透明通道），`composite.alpha` 管"整个对象多透"（描边文字贴图一起淡）；挂 window 的对象它就是分层窗口的整窗 alpha。
+—— 五个组件**都没有动词**：只提供参数，"动起来"是 `animate`。
+—— 资源（原来"这句话是空的"）：判据三条全中——编译期定下播放期只读 / 能被多处按名字引用且引用方不拥有 / 不随实例走；反过来一句话**跟着某些实例、能被动作改的是组件成员不是资源**（`paint.color` 是成员、`theme.red` 是资源）。内核认四类：颜色、轮廓、字体、贴图；**采样不算外观素材**（它进资源区，但是"某参数随时间的曲线"，用途不同别混）。引用走和组件动词同一套名字表，值位置写名字即引用、写 `(…)` 即字面量，两种都留（小东西不值得起名）。插件可注册新资源种类；`resource:[{name,kind,optional}]` 的 kind 指的就是这几类。资源不可变，不进事件表不占动作记录。
+—— 旧名字对照（不是硬对应）：fill→paint、border→stroke、shape→contour、text→text（颜色分给 paint/stroke）、renderer→composite + window。拆得最狠的两处：旧 shape 把"怎么描"混在里面，现在整块给 stroke；旧 renderer 把 opacity 与显示开关混在一起，现在"整块多透"给 composite、"显不显示"留在 window.ifShow。
+—— 连带：GRAMMAR §9 勾掉第 3 项（画面）与第 6 项（资源），剩下"资源在哪声明/能否内联、渐变算不算一类、裁剪参数"；§6.2 补"`键:值` 也能点**成员**，那是挂载那一刻的初值"——初始化段没有时间、`=()=` 要时刻，所以挂载即定的值只能在这一句给，这同时修掉了 `attachComponent(clock, bpm:120, unit:ms)` 与"clock 没有 params"的矛盾。LINKER §5.4 补：画面五件套与 transformer 同一种身份（内核提供、可选、普通条目、不加特殊判断）。
+—— 还没定的：资源在哪声明/能否内联定义、渐变归类、裁剪参数、`prefab.abstract`、代词整层。
