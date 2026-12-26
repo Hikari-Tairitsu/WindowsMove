@@ -238,7 +238,7 @@ prefab {
 ```
 modifier {
   name, owner, version, kind=modifier,
-  value     : none | scalar | enum | text | pair | raw
+  value     : none | scalar | enum | text | ref | pair | raw
   scope     : statement | block | both
   inherits  : bool             // 继承权的唯一来源
   exclusive : 组名              // 同组互斥，如 unit
@@ -252,6 +252,11 @@ modifier {
 - **`scope`** 决定它能不能挂在块上。只能挂在语句上的修饰词写成块级，是链接的错
 - **`value: enum` 的取值域**（比如 `<compile:…>` 的方法名）跟着修饰词一起判，链接器查的是
   “这个方法名在提供者的表里有没有”，不查它内部怎么实现
+- **`value: ref` / `pair`** 是"写了个名字进去"的修饰词，例如 `<transform:(hero, world)>`。这类值要判两次、
+  目的不同：链接期判"这是个已声明的名字"（模块导出或本文件定义，否则 `LNK2001`）；
+  "这个对象到底建出来没有"是构造问题，归预处理。`world` 是保留名，不查表
+- 修饰词里写对象名不违反"修饰词不指定动作的对象"——界限是**是否被这个动作支配**：
+  被写的是受体，只被参考的不算（见 `GRAMMAR.md` §3「三种角色」）
 
 ### 5.7 判据靠哪些字段
 
@@ -275,6 +280,7 @@ modifier {
 | --- | --- |
 | 参数值合不合法、在不在 `range` 里 | 值域是语义，归编译 |
 | 对象挂没挂某个组件 | 那是构造，归预处理/编译（见 §6） |
+| 修饰词里的参考对象**建出来没有** | 只判名字已声明，实体归预处理（见 §5.6） |
 | 采样、opcode、编译方式 | 这些是编译阶段的产物 |
 | 语句顺序、块嵌套是否合法 | 结构问题归预处理器（`PRE3xxx`） |
 ## 6 · 边界上的两个实例
