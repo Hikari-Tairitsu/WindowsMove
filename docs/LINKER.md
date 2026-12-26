@@ -282,6 +282,9 @@ modifier {
 
 ### 5.7 代词（`pronoun`）
 
+> 代词这一层**会重新设计**（见 `GRAMMAR.md` §3）。下面这张表的位置留着，字段只算占位：
+> 它描述的是"要能问出哪几件事"，不是"将来一定长这样"。
+
 ```
 pronoun {
   name, owner, version, kind=pronoun,
