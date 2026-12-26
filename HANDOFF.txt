@@ -5792,3 +5792,12 @@ GRAMMAR §3 代词段：顺序那一半不再是代词层的阻碍，待定只�
 ① 不给顺序负责（书写顺序即求值顺序）；② 不产事件，效果落进被包住的语句；③ 继承与否未定（修饰词可继承、
 参数不可继承，代词归哪边要单独定）；④ 插件要能声明自己的代词。`group` 是唯一在用的，保留但同样接受重设计。
 §3 三括号表、§4 块与作用域里代词那一行改为"待重新设计"；LINKER §5.7 加注：表位置留着，字段只算占位。
+【2026-12-26 · 新文档 docs/COMPONENTS.md：transformer / window / clock 参数表】
+三栏读法：params（挂载配置）/ members（可动画，结构带 fields，叶子各占一个参数号）/ verbs（调用目标）。
+transformer：params = position/angle/scale/anchor/order(TRS 六种)/inherit；members = position/angle/scale/anchor（比例单位）；verbs 无。
+window：params = title/size/position/chrome(none|thin|normal)/topmost/clickThrough；members = size/position/opacity/visible（像素单位）；
+verbs = focus()；关窗归 removeObject，显隐用 visible 不给 show/hide。
+clock：params = start/speed/autoplay/loop{start,end}；members = speed/time/paused（time 可赋值=跳转）；verbs = seek()/reset()；
+挂载时发 clock 编号，<clock:N> 指它，主计时器恒 0 不可挂不可改。
+两条现在记着：transformer 与 basicInfo 一样自动挂（显式 attach 是错）；window 的 position 用像素、transformer 用比例是设计不是疏漏。
+LINKER §5.4「一定在场的组件」由 basicInfo 一个改为 basicInfo + transformer；GRAMMAR §6.1 同步。
