@@ -5885,3 +5885,10 @@ COMPONENTS §3：`params` 改为"无"，`unit` 挪进 `members`（动法 跳变�
 改到：GRAMMAR §0 数值行、§1 时间四条（重写）、§3 括号作用例与 transform 节；COMPONENTS §3 用"三件事对照表"（数字后缀 / 修饰词 clock / clock.unit）替换原"和 `<unit:s>` 不是一回事"段；COMPILER §2 表格例、§3.1 上下文钩子举例、§7.1；LINKER §1 内核基础集把 `unit` 换成 `clock`、§5.6 exclusive 例换 `<clock:hero>`/`<clock:villain>`、§5.9 措辞；PREPROCESSOR §2.4。
 顺带清掉 docs 里对已废 `renderer`/`fill`/`opacity` 的示例依赖：路径深度的例子改成 `transformer.position(.x)`，组件动词例子改成 `clock.reset()`，两处装配示例改成 `attachComponent(transformer,…)` + `attachComponent(clock, bpm:120)`，`animate(0,900,…)` 改成 `animate(0ms,900ms,…)`。
 仍未决：`b` 若真要跟着变速，需要运行期换算时刻（现在没做）；`<clock:…>` 能否在块上继承、同一组多个 clock 是否互斥（exclusive 已按互斥写）；`clock.unit` 与谱面后缀互不影响这两件事要不要在 PLUGINS 侧再落一遍。
+【2026-12-26 · clock 的 origin：换算走 timer 读数，全局基准只读】
+用户：`timer` 是计时用的，所以时间换算按 `timer` 来；全局设置是所有 clock 的参考基准，所以全局**不可变**；给 `clock` 加参数 `origin`（计时原点 = `timer = 0` 时的绝对时间），因 `timer` 可中途置零，所以 `origin` **可变**，默认取对象生成时刻。
+落成唯一换算式：`绝对时刻(ms) = clock.origin + 读数 × 单位长度`，单位长度 ms=1、s=1000、m=60000、beat=60000/bpm。谱面时刻一律读成"某个计时器的读数 + 单位后缀"。
+全局基准 = 主计时器 0：origin=0（begin）、unit=ms、bpm=120，只读；要自己的时间轴就挂 clock。
+COMPONENTS §3：新增"换算只有一条式子"段与 `origin` 成员行（动法 跳变、默认生成时刻）；并说明"origin 不是配置，是 timer 的另一种说法"——`timer =()= 0` 即 origin = 此刻，置成 v 即 origin = 此刻 − v×单位长度；`reset()` 说明同步（origin 挪、unit/bpm 不动）；原"clock.unit 与修饰词管两件事"的三行表扩成四行（后缀/修饰词/origin/unit），标题改为"四个东西各管一件事"。
+编译期可行性：`timer` 的 `=()=` 与 `unit` 切换时刻都是常量，编译器能一路重算 origin 与单位长度，`b` 照样落成毫秒整数；唯一跟不上的是对 `bpm` 用 `animate` 连续变速的段，拍长连续变——暂定"按该段起点 bpm 冻结、不报错"，待用户拍板。
+同步改：GRAMMAR §1 时间条（换算式 + 全局基准只读 + 编译期跟随 + 冻结口径）、§3 括号作用行；COMPILER §2 表格例（origin/bpm）、§7.1（t 仍为常量毫秒的理由）；PREPROCESSOR §2.4。
