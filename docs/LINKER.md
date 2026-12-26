@@ -153,7 +153,7 @@ using library            // 引入 library 的全部导出
 verb {
   name, owner, version, kind=verb,
   class      : spawn | action | attach
-  receiver   : none | object | member | any
+  receiver   : none | object | member | action | any
   params     : [ { key, type, required, default?, range? } ]
   pronoun    : none | group | operation | any
   span       : bool          // 是否需要起止两端
@@ -165,12 +165,15 @@ verb {
 
 几个字段的来由：
 
-- **`class`**：三类，按**它改的是什么**分，不按归属分
-  - `spawn` 生成：造出对象。时间可选——不写归预处理，写了就是有时刻的生成
-  - `action` 改成员的**值**：必有区间或时刻
-  - `attach` 改对象的**结构**（挂/摘组件）：不接受时刻，起播前必须定死
+- **`class`**：三类，按**它产不产出一条新动作**分，不按归属分
+  - `spawn` 生成：造实体（对象、挂组件）。时间可选——不写归预处理，写了就是有时刻的生成
+  - `action` 产出一条**新动作**（改成员的值）：必有区间或时刻
+  - `attach` **不产出动作**，调整已有的动作（如 `tangent`）：没有自己的时刻，效果写进被附着动作的记录
 - **`receiver`**：宾语必要性的唯一来源。`none` 表示不许写宾语（组件的动词大多如此），`object` 只收对象，
-  `member` 只收成员路径，`any` 两者都收。语句写了什么、该不该写，全按这个字段判，不另设规则
+  `member` 只收成员路径，`action` 只收一条**动作**（`class=attach` 专用：附着要说明改的是谁），
+  `any` 都收。语句写了什么、该不该写，全按这个字段判，不另设规则
+- **`class` × `receiver` 必须自洽**：`attach` 配 `action`（或 `none`，表示默认指同块刚产出的那条）；
+  `attach` 配 `member` 是声明错误——附着改的是动作，不是参数。这条在链接期判（`LNK3xxx`）
 - **`params`**：参数键随动词入场——动词解出来了，键自然就有了，链接器不必单列一张参数表。
   `type` 只做“是不是这个形状”的判断，**具体值合不合法不在这里判**
 - **`pronoun`**：这句接不接 `[group:…]` / `[operation:…]`。不接却写了，是链接的错，不是运行时的宽容
@@ -186,7 +189,7 @@ verb {
 handler {
   name, owner, version, kind=handler,
   entry      : 导出符号名
-  receiver   : none | object | member | any
+  receiver   : none | object | member | action | any
   params     : [ { key, type, required } ]     // 原样交给 handler
   emits      : { max }                         // 能吐几条：1 / n / 不定
   resource   : [ { name, kind, optional } ]    // 需要什么资源

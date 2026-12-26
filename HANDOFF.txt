@@ -5757,3 +5757,12 @@ PREPROCESSOR §6 第 1 条（播放期造对象）标为已定。
 LINKER §5.2 class 枚举改 attach；§5.4 组件 verbs[] 改 [{ name, class? }]，展开时 class 由组件给、缺省 action；
 PREPROCESSOR 名字换表里 class 枚举同步改，注明 begin 不算类。
 代词：位置与名字预留成清单（行尾 =[] 的 group / operation，[] 的插件代词），待定只剩"同刻怎么排队 + 批次是否有全局号"。
+【2026-12-26 · 更正三类判据：产出/不产出动作；attachComponent 归生成】
+用户更正：附着动词的定义是"不生成新动作，而是调整现有动作，比如 tangent"；attachComponent 归生成动词。
+判据因此改为"它产不产出一条新动作"：生成=造实体（对象、挂组件，时刻可选）；动作=产出一条新动作（必有区间或时刻）；
+附着=不产出动作、改已有动作（无自己的时刻，效果写进被附着动作的记录，不占事件表条目）。
+附着的时间约束是"必须排在目标动作之后"，跨时刻也成立，目标不存在是编译期错。
+附着宾语指向一条动作（不指对象/成员）；块内不写宾语时指同块刚产出的最近一条动作。
+新增"附着 ≠ 修饰词"对照：修饰词改读法、编译期摊开、不点名；附着改已排好的动作、必须点名。
+LINKER receiver 枚举加 action（attach 专用），并加 class×receiver 自洽判据（attach+member 是声明错误）。
+COMPILER §5.4 补一句跨时刻目标在前。GRAMMAR §4 示例改成 generateObject + attachComponent。
