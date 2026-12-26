@@ -1,6 +1,5 @@
-// v0.1 的第一批：词法 + 符号表 + --check。
-// 现在能做的只有三件事：把字切开、把内核基础集装上、把错报在正确的位置与层。
-// 语法树、对象图、wmb、播放都在后面的批次（docs/COMPILER.md §10.3）。
+// v0.1 第二批：结构树 + 初始化段收集 + 对象表 + 名字检查。
+// 三遍：指令与界标 → 建对象挂组件发编号 → 所有语句的名字与路径。
 
 #include <windows.h>
 
@@ -8,13 +7,17 @@
 #include <string>
 #include <vector>
 
+#include "ast.h"
+#include "comp.h"
 #include "diag.h"
 #include "lex.h"
+#include "parse.h"
+#include "sema.h"
 #include "sym.h"
 
 namespace {
 
-const char* kVersion = "0.1.0-batch1";
+const char* kVersion = "0.1.0-batch2";
 
 bool readFile(const std::string& path, std::string& out, std::string& err) {
     FILE* f = nullptr;
@@ -29,8 +32,6 @@ bool readFile(const std::string& path, std::string& out, std::string& err) {
         bytes.append(buf, n);
     }
     fclose(f);
-
-    // 允许 UTF-8 BOM，但不留它
     if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
         static_cast<unsigned char>(bytes[1]) == 0xBB &&
         static_cast<unsigned char>(bytes[2]) == 0xBF) {
@@ -47,17 +48,97 @@ void printDiags(const std::string& path, const std::vector<wm::Diag>& diags) {
     }
 }
 
-void dumpTokens(const std::vector<wm::Token>& toks) {
-    for (const wm::Token& t : toks) {
-        std::printf("%4d:%-3d %-9s", t.line, t.col, wm::tokText(t.kind));
-        if (t.kind == wm::Tok::number) {
-            std::printf(" %g (%s)\n", t.value, t.unit.empty() ? "ms" : t.unit.c_str());
-        } else if (t.kind == wm::Tok::eol || t.kind == wm::Tok::end) {
-            std::printf("\n");
-        } else {
-            std::printf(" %s\n", t.text.c_str());
+void printValue(const wm::Value& v) {
+    switch (v.kind) {
+    case wm::VKind::number:
+        std::printf("%g%s", v.num, v.unit.empty() ? "" : v.unit.c_str());
+        break;
+    case wm::VKind::expr:
+        std::printf("$%s$", v.text.c_str());
+        break;
+    case wm::VKind::str:
+        std::printf("\"%s\"", v.text.c_str());
+        break;
+    case wm::VKind::tuple:
+    case wm::VKind::params: {
+        std::printf("(");
+        for (size_t i = 0; i < v.items.size(); ++i) {
+            if (i) std::printf(", ");
+            if (!v.keys[i].empty()) std::printf("%s:", v.keys[i].c_str());
+            printValue(v.items[i]);
         }
+        std::printf(")");
+        break;
     }
+    default:
+        std::printf("%s", v.text.c_str());
+        break;
+    }
+}
+
+void dumpStmts(const std::vector<wm::Stmt>& stmts, int depth) {
+    const std::string pad(static_cast<size_t>(depth) * 2, ' ');
+    for (const wm::Stmt& s : stmts) {
+        std::printf("%s", pad.c_str());
+        for (const wm::Modifier& m : s.mods) {
+            std::printf("<%s", m.name.c_str());
+            if (m.hasValue) {
+                std::printf(":");
+                printValue(m.value);
+            }
+            std::printf(">");
+        }
+        if (!s.mods.empty()) std::printf(" ");
+
+        if (s.hasHead) {
+            std::printf("%s", s.head.c_str());
+            if (!s.args.empty()) {
+                std::printf("(");
+                for (size_t i = 0; i < s.args.size(); ++i) {
+                    if (i) std::printf(", ");
+                    if (!s.args[i].key.empty()) std::printf("%s:", s.args[i].key.c_str());
+                    printValue(s.args[i].value);
+                }
+                std::printf(")");
+            }
+        } else if (s.block) {
+            std::printf("<block>");
+        }
+
+        if (s.hasObject) {
+            std::printf("  => ");
+            for (size_t i = 0; i < s.objectPath.size(); ++i) {
+                if (i) std::printf(".");
+                std::printf("%s", s.objectPath[i].c_str());
+            }
+        }
+        if (s.isAssign) {
+            std::printf("  =()=");
+            if (s.hasAssignTime) {
+                std::printf(" ");
+                printValue(s.assignTime);
+            }
+            for (const wm::Value& v : s.assignValues) {
+                std::printf(" ");
+                printValue(v);
+            }
+        }
+        std::printf("\n");
+
+        if (s.block) dumpStmts(s.block->body, depth + 1);
+    }
+}
+
+void dumpObjects(const wm::World& world) {
+    std::printf("%-3s %-16s %s\n", "id", "name", "components");
+    for (const wm::ObjectDef& o : world.objects) {
+        std::printf("%-3d %-16s basicInfo", o.id, o.name.c_str());
+        for (const std::string& c : o.components) std::printf(", %s", c.c_str());
+        std::printf("\n");
+    }
+    std::printf("\n%zu object(s), next id = %d", world.objects.size(), world.nextId);
+    if (!world.unit.empty()) std::printf(", unit = %s", world.unit.c_str());
+    std::printf("\n");
 }
 
 void dumpSymbols(const wm::SymTable& tbl) {
@@ -68,71 +149,14 @@ void dumpSymbols(const wm::SymTable& tbl) {
             std::printf("%-10s %-12s %s\n", wm::symKindText(s.kind), "-", s.name.c_str());
         }
     }
-}
-
-// 第一批能做的结构检查只有括号配对：块、参数、修饰词都不能悬着
-void checkBrackets(const std::vector<wm::Token>& toks, std::vector<wm::Diag>& diags) {
-    struct Open { wm::Tok kind; int line; int col; };
-    std::vector<Open> stack;
-
-    auto nameOf = [](wm::Tok k) -> const char* {
-        switch (k) {
-        case wm::Tok::lbrace: return "{";
-        case wm::Tok::lparen: return "(";
-        case wm::Tok::lbrack: return "[";
-        case wm::Tok::langle: return "<";
-        default: return "?";
-        }
-    };
-
-    for (const wm::Token& t : toks) {
-        switch (t.kind) {
-        case wm::Tok::lbrace:
-        case wm::Tok::lparen:
-        case wm::Tok::lbrack:
-        case wm::Tok::langle:
-            stack.push_back(Open{t.kind, t.line, t.col});
-            break;
-        case wm::Tok::rbrace:
-        case wm::Tok::rparen:
-        case wm::Tok::rbrack:
-        case wm::Tok::rangle: {
-            wm::Tok want = wm::Tok::end;
-            switch (t.kind) {
-            case wm::Tok::rbrace: want = wm::Tok::lbrace; break;
-            case wm::Tok::rparen: want = wm::Tok::lparen; break;
-            case wm::Tok::rbrack: want = wm::Tok::lbrack; break;
-            default:              want = wm::Tok::langle; break;
-            }
-            if (stack.empty()) {
-                wm::push(diags, wm::Layer::wm, wm::Level::error, 1020, t.line, t.col,
-                         std::string("closing '") + wm::tokText(t.kind) + "' without an opener");
-            } else if (stack.back().kind != want) {
-                const Open o = stack.back();
-                stack.pop_back();
-                wm::push(diags, wm::Layer::wm, wm::Level::error, 1021, t.line, t.col,
-                         std::string("closing '") + wm::tokText(t.kind) + "' does not match '" +
-                             nameOf(o.kind) + "' opened at " + std::to_string(o.line) + ":" +
-                             std::to_string(o.col));
-            } else {
-                stack.pop_back();
-            }
-            break;
-        }
-        default:
-            break;
-        }
-    }
-
-    for (const Open& o : stack) {
-        wm::push(diags, wm::Layer::wm, wm::Level::error, 1022, o.line, o.col,
-                 std::string("'") + nameOf(o.kind) + "' is never closed");
-    }
+    std::printf("\n%zu entries\n", tbl.items().size());
 }
 
 void usage() {
-    std::printf("wm01 %s - WindowsMove v0.1, batch 1 (lexer + symbol table)\n\n", kVersion);
-    std::printf("  wm01 --check <file.wmc>    lex the chart and report what is wrong\n");
+    std::printf("wm01 %s - WindowsMove v0.1, batch 2 (structure + objects)\n\n", kVersion);
+    std::printf("  wm01 --check <file.wmc>    lex, parse, build objects, check names\n");
+    std::printf("  wm01 --ast <file.wmc>      dump the statement tree\n");
+    std::printf("  wm01 --objects <file.wmc>  dump the object table\n");
     std::printf("  wm01 --tokens <file.wmc>   dump the token stream\n");
     std::printf("  wm01 --symbols             dump the kernel symbol table\n");
     std::printf("  wm01 --version\n");
@@ -151,7 +175,6 @@ int main(int argc, char** argv) {
     }
 
     const std::string& cmd = args[0];
-
     if (cmd == "--version") {
         std::printf("wm01 %s\n", kVersion);
         return 0;
@@ -167,11 +190,14 @@ int main(int argc, char** argv) {
     if (cmd == "--symbols") {
         if (!diags.empty()) printDiags("<kernel>", diags);
         dumpSymbols(kernel);
-        std::printf("\n%zu entries\n", kernel.items().size());
         return diags.empty() ? 0 : 1;
     }
 
-    if (cmd != "--check" && cmd != "--tokens") {
+    const bool isCheck   = (cmd == "--check");
+    const bool isAst     = (cmd == "--ast");
+    const bool isObjects = (cmd == "--objects");
+    const bool isTokens  = (cmd == "--tokens");
+    if (!isCheck && !isAst && !isObjects && !isTokens) {
         std::printf("unknown command: %s\n\n", cmd.c_str());
         usage();
         return 2;
@@ -190,22 +216,56 @@ int main(int argc, char** argv) {
     }
 
     std::vector<wm::Token> toks = wm::lex(src, diags);
+    if (isTokens) {
+        for (const wm::Token& t : toks) {
+            std::printf("%4d:%-3d %-9s", t.line, t.col, wm::tokText(t.kind));
+            if (t.kind == wm::Tok::number) {
+                std::printf(" %g (%s)\n", t.value, t.unit.empty() ? "ms" : t.unit.c_str());
+            } else if (t.kind == wm::Tok::eol || t.kind == wm::Tok::end) {
+                std::printf("\n");
+            } else {
+                std::printf(" %s\n", t.text.c_str());
+            }
+        }
+        if (!diags.empty()) printDiags(path, diags);
+        return wm::errorCount(diags) == 0 ? 0 : 1;
+    }
 
-    if (cmd == "--tokens") {
-        dumpTokens(toks);
-    } else {
-        checkBrackets(toks, diags);
+    std::vector<wm::Stmt> stmts = wm::parse(toks, diags);
+
+    wm::World world;
+    wm::scanDirectives(stmts, world, diags);
+    wm::buildObjects(stmts, world, kernel, diags);
+    wm::checkNames(stmts, world, kernel, diags);
+    if (world.beginCount == 0) {
+        wm::push(diags, wm::Layer::wm, wm::Level::error, 2001, 1, 1,
+                 "the chart has no 'begin': it never leaves the init section");
+    }
+
+    if (isAst) {
+        dumpStmts(stmts, 0);
+        if (!diags.empty()) printDiags(path, diags);
+        return wm::errorCount(diags) == 0 ? 0 : 1;
+    }
+    if (isObjects) {
+        dumpObjects(world);
+        if (!diags.empty()) printDiags(path, diags);
+        return wm::errorCount(diags) == 0 ? 0 : 1;
     }
 
     if (!diags.empty()) printDiags(path, diags);
 
-    const int errs = wm::errorCount(diags);
-    if (cmd == "--check") {
+    const int errs  = wm::errorCount(diags);
+    int warns = 0;
+    for (const wm::Diag& d : diags) {
+        if (d.level == wm::Level::warn) ++warns;
+    }
+    if (isCheck) {
         if (errs == 0) {
-            std::printf("[OK] %s  %zu tokens, %zu kernel symbols\n", path.c_str(), toks.size(),
-                        kernel.items().size());
+            std::printf("[OK] %s  %zu tokens, %zu statements, %zu objects, %d warning(s)\n",
+                        path.c_str(), toks.size(), stmts.size(), world.objects.size(), warns);
         } else {
-            std::printf("[FAIL] %s  %d error(s)\n", path.c_str(), errs);
+            std::printf("[FAIL] %s  %d error(s), %d warning(s)\n", path.c_str(), errs, warns);
         }
     }
     return errs == 0 ? 0 : 1;

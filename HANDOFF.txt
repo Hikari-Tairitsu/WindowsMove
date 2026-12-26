@@ -5979,3 +5979,18 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— `v01/charts/hello.wmc`：只用进范围的东西（transformer/window/clock + from-to 与 expr 三种动作），`--check` 得 **113 tokens / 68 symbols / 0 错**。
 —— 负例验证：`600px`（无 px 后缀）与 `12q` 报 WM1002 带准确行列；`$cubicout(u)` 少收尾 `$` 报 WM1003，并顺势报出未闭合的 `(`（WM1022），级联与 MSVC 一个路子。
 —— 下一批（第二批）：语句与块的结构树、初始化段的 generateObject/attachComponent 收集、对象表与编号发放、名字唯一性——目标是 `--check` 能报"同名对象""组件挂两次""参数名不存在"。
+【2026-12-26 · 第二批落地：结构树 + 初始化段建对象 + 对象表与编号 + 名字检查】
+—— 目的：`--check` 从"只会看词"进到"看得懂谱"。这一批不产出 wmb，只把 谱面 → 结构树 → 对象表 走通，并把三条验收报错（同名对象 / 组件挂两次 / 参数名不存在）钉死。
+—— `v01/src/comp.h|cpp`：组件参数表从文档搬进代码。`Field{name, fields, isConst}`、`ComponentSchema{name, params, members, mandatory, attachable}`；四张表：basicInfo（members name/isConst、id/isConst、parent、children；mandatory、attachable=false）、transformer（params+members 只有 position(x,y,z)）、window（params+members size(height,width)、ifShow）、clock（无 params，members origin/unit/timer/bpm）。params 与 members 都留：前者说"挂载那一刻能给的初值"，后者说"挂上之后能被点的东西"，同一份字段表两处用。
+—— `v01/src/ast.h`：`Value{number, ident, path, tuple, params, expr, str}` + `Arg{key, value}`（key 空=位置参数）+ `Modifier{name, params, value, hasValue}` + `Block{body}` + `Stmt{mods, head, args, block, objectPath, isAssign, assignTime, assignValues}`。块是值不是语句列表——块可以作为主体单独成句，接住后面可能到来的块宾语。
+—— `v01/src/parse.h|parse.cpp`：递归下降，产生式照 GRAMMAR §6 的语序写：`修饰词* → 主体 → 块 → '=>' 宾语`。宾语**一律后置**、块算主体、块宾语写在 `}` 后。`#指令` 收成 `head="#lang"` 这类，指令名与参数都进树——指令是语句的一种，不必单开一条通道。`ident.` 开头唯一可能是赋值 `path =()= 时刻 [值…]`。错 1030–1040，含 `recoverToEol` / `recoverToAngle` 与死循环保护：一处坏语句只报一次、本位吞到行尾继续，不级联成一屏。
+—— `v01/src/sema.h|cpp`：三遍，各管一件事。
+  · `scanDirectives`：`#lang` 认下（v0.1 只有一版）、`#module` 记单元名、`begin` 数个数（多于一个报 WM2002）；`#include` / `#plugin` / `#define` 各报一次 **warn**（PRE3001/3002/3003）——"接受但不展开"，v0.1 不假装支持预制与插件。
+  · `buildObjects`：只走 `begin` 之前的初始化段。`generateObject(名字){…}` 建对象、发号（顺序发放、不复用、从 0 起），块内只许 `attachComponent`（别的报 WM2009）；`attachComponent` 查组件在不在（LNK2003）、能不能挂（basicInfo 报 PRE2010）、是不是挂过（PRE2002）、参数键在 params/members 里有没有（PRE2003）、元组个数有没有超声明（WM2007）。不在块里的 `attachComponent` 必须带 `=> 对象`（PRE2004）。对象的重名报 PRE2001——名字与编号都不许撞。
+  · `checkNames`：所有语句（含块内）查动词在不在符号表（LNK2010）、修饰词在不在（LNK2011）、宾语路径逐段走通（PRE2011 无此对象 / WM2010 无此组件 / PRE2013 未挂该组件 / WM2011 无此成员 / WM2012 const 不可作赋值目标）。
+—— 修掉一个真 bug：**赋值语句没有 head**（它以路径开头），`checkNames` 原来第一句就是 `if (!s.hasHead) return;`，于是 `hero.basicInfo.name =()= 0ms …` 这类赋值的目标完全没查、WM2012 永远不响。改成"有 head 才查名字，宾语无论有没有 head 都查"。这是 AST 与检查口径不一致的典型：**一个语句的身份不该由 head 在不在决定**。
+—— `v01/src/main.cpp`：加 `--ast`（打结构树，缩进即层）与 `--objects`（打对象表：编号、名字、已挂组件，basicInfo 单列在最前）；`--check` 现在跑 词法 → 解析 → 三遍 sema，成功打 `[OK] <file> N tokens, M statements, K objects, W warning(s)`，另加"整份谱面没有 begin"报 WM2001。`v01/build.bat` 补 `comp.cpp parse.cpp sema.cpp`。
+—— 验收（`v01/charts/hello.wmc`）：`113 tokens, 6 statements, 1 objects, 0 warning(s)`；`--objects` 得 `0 hero basicInfo, transformer, window, clock`，编号从 0 起、next id = 1。
+—— 负例 `bad2.wmc` 一次触发 **11 条**且行列全对：PRE2001（同名对象）、PRE2002（挂两次）、PRE2003（sise 拼错）、PRE2010（挂 basicInfo）、WM2011（transformer 没有 angle）、WM2010（没有 painter 组件）、PRE2011（没有 nobody 对象）、PRE2013（hero 没挂 clock）、WM2012（改 basicInfo.name）、LNK2010（无此动词 nope）、LNK2011（无此修饰词 what）。`bad3.wmc` 验另一半：WM2007（position 给 4 个）、WM2004（块外 attachComponent 没宾语）、WM2001（没有 begin）+ 两条 warn 3001/3002。
+—— 留下的半成品（下一批再来）：`attachOne` 只查了组件表没查符号表（v0.1 里组件表就是符号表子集，等价，但注释点留着）；谱面段"有时刻的生成"（`generateObject(名字, time:…)`）还不造对象——那要先有时刻求值，归第三批；`removeObject` 收下不落地。
+—— 下一批（第三批）：时刻与单位换算、`animate` 的 from/to/expr 三种取值、`$…$` 表达式求值、`=()=` 的赋值与时钟推进，目标是产出 wmb 三段。
