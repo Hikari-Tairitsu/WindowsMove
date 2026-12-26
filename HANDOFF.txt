@@ -5942,3 +5942,8 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— 取代上一轮"independentVariable 把 t 改读成某个参数"的做法。GRAMMAR §3 该节改为「`indeVar`：给式子的自变量起名字」：值是参数表 `(名字:参数, …)`，与动词的参数表同一套写法；名字进 `$…$` 就是变量，参数是参照物身上的（可残缺、按参照物补全，缺则失败）；想几个写几个（2D/3D 分量各起一名）；名字不能撞保留名（t、u、pi、e、函数名），撞了是编译错；内层 indeVar 压帧、同名遮蔽；**t 永远是时刻、u 永远是区间进度**，不改读法（"同一个名字换意思"最容易看错）；区间管时间、名字管取值，区间外保持端点值。
 —— GRAMMAR §8：变量表加 indeVar 行（内容同前，撞名一栏）；偏移节开头改为"变量（t、u 及 indeVar 起的名）"；expr 的区间夹取 bullet 改为"u 夹 0/1、t 夹端点、indeVar 名不夹"；t bullet 恢复"绝对时刻"，要参数驱动就用 indeVar；报错段改为"未声明的变量（既非 t/u 也不在 indeVar 里）+ 撞保留名"两条。
 —— COMPILER §2 修饰词行改为"这一段式子的 y 读 villain 的 position.y"；§2.3 帧内容为"参照物与 indeVar 变量名"；§7.3 脚本格式补：脚本头带变量表（每名一项 slot+member，t/u 占固定两项不下表），变量指令带下标，播放器每帧先取值再按后缀式算。LINKER §6 判据行：基准按同名 + indeVar 里每个参数都要有。
+【2026-12-26 · 更正：indeVar 与 reference 是两套独立逻辑】
+用户：indeVar 和 reference 是独立运行的两种逻辑。
+—— 上一轮把 indeVar 写成"给参照物的参数起名"，绑死了。GRAMMAR §3 该节改为「`indeVar`：给式子起变量名」：值是 `(名字:宾语, …)`，表里写**完整宾语**（唯一指代），不参与块内残缺补全——它是名字表，不是"这一段的读法"；名字进 `$…$` 才是变量；缺就是"宾语路径不成立"（与普通宾语同一条判定），不是"参照物缺参数"。新增一张对照表：reference/transform 管读数基准、值写对象、缺同名参数即失败；indeVar 管式子读哪些值、值写名字:宾语、宾语路径不成立即失败；两者都能单独用，`<reference:villain>` 不会让式子多出变量名，`indeVar` 也不要求这一段有参照物。
+—— 例句改为 `<indeVar:(y:villain.transformer.position.y, dist:hero.transformer.position.x)>`（含跨对象、含自身参数）。
+—— 相对性小节那条 bullet 改为"相对性只认同名，要拿别的参数算用 indeVar（另一套）"。§8 变量表行、COMPILER §2 修饰词行同步改写。LINKER §6 拆成两行：参照物同名参数（缺即失败）/ indeVar 里的宾语按普通宾语路径判、与参照物无关。
