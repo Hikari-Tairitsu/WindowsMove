@@ -5815,3 +5815,8 @@ clock：params = unit(s/ms/m/beat)；members = timer（赋值即跳转）+ bpm�
 "unit≠beat 却写 bpm"这条跨参数约束判在哪层仍未定（PRE2 值域问题未结），文档里只记不塞层。
 LINKER §5.4 恢复为"一定在场的组件只有 basicInfo"；GRAMMAR §6.1 同步。
 （用户指正：window 一词拼写为 window，此前消息笔误。）
+【2026-12-26 · 完整/残缺宾语】
+用户定义：宾语是否完整取决于是否唯一指代。对象名（如 hero）完整；组件.参数（如 transformer.angle）残缺；
+objA.transformer.angle 完整。已写入 GRAMMAR §2「完整宾语与残缺宾语」：判据是唯一性，不是段数；
+完整性由第一段落地决定（第一段是对象名 → 后面每段在唯一成员表里查 → 整体唯一）。
+没有糖时残缺宾语直接报错（缺在"不完整"，不是"找不到"）。下一步是补全的糖，形状待用户给出。
