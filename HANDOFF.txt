@@ -5801,3 +5801,9 @@ clock：params = start/speed/autoplay/loop{start,end}；members = speed/time/pau
 挂载时发 clock 编号，<clock:N> 指它，主计时器恒 0 不可挂不可改。
 两条现在记着：transformer 与 basicInfo 一样自动挂（显式 attach 是错）；window 的 position 用像素、transformer 用比例是设计不是疏漏。
 LINKER §5.4「一定在场的组件」由 basicInfo 一个改为 basicInfo + transformer；GRAMMAR §6.1 同步。
+【2026-12-26 · 组件参数按用户口径收窄：transformer 只有 position；window 只有 size/ifShow；clock 为 unit/timer/bpm】
+transformer：**可选**（对象可能只是挂着 clock，或只当分组壳），不挂就没有 position 这条路；当前只有 position{x,y,z}。
+window：size{height, width}（注意 height 在前，元组按此顺序）、ifShow（布尔，显隐）。
+clock：unit（s/ms/m/beat，默认 ms）、bpm（仅 beat 时读，写了 unit≠beat 却给 bpm 一律报错，不静默忽略）、timer（计数，按 unit 解释，赋值=跳转）。
+三个组件目前都没有 verbs。上一轮我提的 angle/scale/anchor/order/inherit、opacity/visible、speed/loop/paused 一律撤回，不进文档。
+LINKER §5.4 回退为"一定在场的只有 basicInfo"，并注明 transformer 是内核提供但可选的普通组件；GRAMMAR §6.1 同步。

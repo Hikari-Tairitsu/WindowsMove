@@ -222,8 +222,8 @@ component {
 | 变不变 | 一般不变，是配置 | 可动，是动画的对象 |
 | 谁读 | 组件自己 | 播放器按参数号写 |
 
-内核提供、且每个对象**一定有**的组件目前是两个：`basicInfo`（`name` / `id` / `parent` / `children`）与
-`transformer`（`position` / `angle` / `scale` / `anchor`，见 `COMPONENTS.md` §1）。
+内核提供、且每个对象**一定有**的组件只有一个：`basicInfo`（`name` / `id` / `parent` / `children`）。
+`transformer` 也是内核提供的，但它是**可选**的普通组件——没有理由要求每个对象都有坐标（`COMPONENTS.md` §1）。
 它在组件表里就是一条普通条目，区别只有两条：`owner` 是内核；`name` 与 `id` 的 `animatable` 为假，
 即 const——不能当宾语、不能赋值、不能挂附着。没有它，对象就是没有名字也没有编号的东西，
 所以链接器把它当成"一定在场的那一份"，不参与存在性判断。
