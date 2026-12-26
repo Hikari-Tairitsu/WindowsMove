@@ -155,7 +155,7 @@ verb {
   class      : spawn | action | attach
   receiver   : none | object | member | action | any
   params     : [ { key, type, required, default?, range? } ]
-  pronoun    : none | group | operation | any
+  pronoun    : none | group | any
   span       : bool          // 是否需要起止两端
   emits      : { max, opcode? }
   desugar    : none | 名字     // 有糖的话，展开由谁做
@@ -176,7 +176,7 @@ verb {
   `attach` 配 `member` 是声明错误——附着改的是动作，不是参数。这条在链接期判（`LNK3xxx`）
 - **`params`**：参数键随动词入场——动词解出来了，键自然就有了，链接器不必单列一张参数表。
   `type` 只做“是不是这个形状”的判断，**具体值合不合法不在这里判**
-- **`pronoun`**：这句接不接 `[group:…]` / `[operation:…]`。不接却写了，是链接的错，不是运行时的宽容
+- **`pronoun`**：这句接不接 `[group:…]`。不接却写了，是链接的错，不是运行时的宽容
 - **`span`**：`action` 必须为真（动作必有区间）；`spawn` 必为假
 - **`emits`**：最多能发几条事件、默认用什么 opcode。这是给编译期参考的**声明**，链接器只检查它填了没有
 - **`ctx`**：只有要改后续读法的动词才置真（如 `transform`）。置真意味着它走上下文档、必须提供 `enter`/`leave`
@@ -291,10 +291,10 @@ pronoun {
 }
 ```
 
-内核自带的两个是 `group`（批次标签，`[group:N]`）与 `operation`（`[operation:…]`）。插件也可以声明自己的
-代词，比如物理插件要 `[body:ground]`——它就按上表登记，语义归它自己的通道解释。
+内核自带的只有 `group`（批次标签，`[group:N]`）。插件也可以声明自己的代词，比如物理插件要 `[body:ground]`
+——它就按上表登记，语义归它自己的通道解释。
 
-`effect = table` 的那些还要指明表在哪：像 `operation` 指向一张排序表，代词里写的是"用表里哪一条"。
+`effect = table` 的那些还要指明表在哪：像插件把几套物理参数配成一张表，代词里写的是"用表里哪一条"。
 这时候名字查两次的规矩与 `handler.entry` 一样：代词名查符号表，表项名查提供者的表。
 
 ### 5.8 判据靠哪些字段
