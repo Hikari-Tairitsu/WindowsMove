@@ -35,17 +35,21 @@
 - **动作**：`animate(start, end, from:…, to:…)` 与 `animate(start, end, expr:$…$)`;
   `$…$` 里只有 `t`（绝对时刻）与 `u`（区间进度），内核函数集与九族缓动都能直接调，
   `$f$n` 是**自变量平移** `f(x+n)`。
-- **`.wmb`**：字符串 / 对象 / 初值 / 轨道 / 事件五张表；表达式只存原文与平移量，读时重新解析。
+- **`.wmb`**：字符串 / 对象 / 初值 / 轨道 / 事件 / 窗口动作六张表（version 2）；表达式只存原文与平移量，读时重新解析。
   对象存整张组件名单、初值记着「来自谱面还是兜底默认」，所以 `--dump` 与 `--compile` 逐字相同。
-- **播放**：`--play out.wmb 窗口标题` 驱动那个窗口（位置按比例换屏幕像素、尺寸与 `displayOffset` 按像素，左上角 = `position + displayOffset`），播完放回原处。
+- **窗口怎么活**：`window` 多了 `ifBind` / `targetTitle` 与三个动词——`bindWindow`（绑已有窗口，可选模糊匹配）、
+  `unbindWindow`（解绑并弹回原处）、`selfGenerate`（自建一个无边框纯黑窗口）。没有锚点，坐标全归 `transformer`，
+  窗口只认 `displayOffset`（左上角相对 `position` 的像素偏移）。attach 时给 `targetTitle` 等于 0 时刻绑定。
+- **播放**：`--play out.wmb [标题]`。谱面自己说了怎么活就照它来；命令行标题只给"谱面没安排过"的对象
+  补一条 0 时刻的模糊绑定。位置按比例换屏幕像素，尺寸与 `displayOffset` 按像素，播完把绑过的窗口放回原处、销毁自建的。
 - **命令**：`--check` / `--compile` / `--at` / `--emit` / `--dump` / `--play` / `--frames` / `--ast` / `--objects` / `--tokens` / `--symbols` / `--selftest` / `--rect`。
-- **自测**：`--selftest` 40 条断言（单位与换算式、表达式与自变量平移、到点就改、`.wmb` 往返、两次编译一致），
+- **自测**：`--selftest` 61 条断言（单位与换算式、表达式与自变量平移、到点就改、窗口动作表、`.wmb` 往返、两次编译一致），
   不读外部文件。`--rect <标题>` 只量一个窗口的屏幕矩形，用来证明播放真的动了窗口、且播完复原。
 
 ### 还没做的
 
 画面五件套（`contour` / `paint` / `stroke` / `text` / `composite`）、代词与 `group`、`prefab` 派生、
-资源声明、插件加载与 ABI、渐变、裁剪、窗口显隐与整窗 alpha、对象父子关系、多窗口。
+资源声明、插件加载与 ABI、渐变、裁剪、窗口显隐（`ifShow`）与整窗 alpha、对象父子关系、窗口层级。
 
 ---
 ## 2026-12-19

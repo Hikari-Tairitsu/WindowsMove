@@ -1,0 +1,13 @@
+// selfwin.wmc：不找别人的窗口，自己造一个。v0.1 的自建窗口是无边框、纯黑、不进任务栏。
+#lang 1
+
+generateObject(panel){
+  attachComponent(transformer, position:(0.3, 0.3, 0))
+  attachComponent(window, size:(300, 400))
+}
+
+begin
+
+selfGenerate(0ms) => panel.window
+animate(0ms, 3s, from:0.3, to:0.7) => panel.transformer.position.x
+animate(0ms, 3s, from:300, to:600) => panel.window.size.width

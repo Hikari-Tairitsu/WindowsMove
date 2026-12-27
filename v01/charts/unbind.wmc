@@ -1,0 +1,14 @@
+// unbind.wmc：绑上、推走、再解绑。解绑那一刻窗口应当弹回它原来的地方，而播放还在继续。
+#lang 1
+
+generateObject(target){
+  attachComponent(transformer, position:(0.1, 0.1, 0))
+  attachComponent(window, size:(600, 400))
+}
+
+begin
+
+bindWindow(0ms, "wm01test", fuzzy:true) => target.window
+animate(0ms, 3s, from:0.1, to:0.5) => target.transformer.position.x
+unbindWindow(1500ms) => target.window
+animate(1500ms, 3s, from:0.5, to:0.9) => target.transformer.position.x

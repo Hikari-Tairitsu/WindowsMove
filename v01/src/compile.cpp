@@ -214,12 +214,98 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
     prog.tracks.push_back(std::move(tr));
 }
 
+// 窗口那三件活（COMPONENTS.md §2）。它们写的不是"某个参数怎么变"，而是"窗口怎么活"，
+// 所以进 wops 表，不进轨道表：绑定与解绑是到点就生效的状态翻转，自建是真造出一个窗口。
+void compileWindowOp(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags) {
+    WindowOp op;
+    op.line = s.line;
+    op.col  = s.col;
+
+    if (!s.hasObject || s.objectPath.size() != 2 || s.objectPath[1] != "window") {
+        push(diags, Layer::wm, Level::error, 2063, s.line, s.col,
+             "'" + s.head + "' targets a window component: '=> obj.window'");
+        return;
+    }
+    op.object = s.objectPath[0];
+    const ObjectDef* obj = world.find(op.object);
+    if (!obj) {
+        push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
+             "no such object '" + op.object + "'");
+        return;
+    }
+    if (!World::hasComponent(*obj, "window")) {
+        push(diags, Layer::wm, Level::error, 2067, s.line, s.col,
+             "object '" + obj->name + "' has no window");
+        return;
+    }
+
+    const ClockCtx ctx = clockOf(s, world, diags);
+
+    const Value* timeV  = nullptr;
+    const Value* titleV = nullptr;
+    const Value* fuzzyV = nullptr;
+    for (const Arg& a : s.args) {
+        if (a.key.empty()) {
+            if (!timeV)      timeV  = &a.value;
+            else if (!titleV) titleV = &a.value;
+            else {
+                push(diags, Layer::wm, Level::error, 2066, a.value.line, a.value.col,
+                     "'" + s.head + "' takes a time and a title, nothing more");
+                return;
+            }
+        } else if (a.key == "fuzzy") {
+            fuzzyV = &a.value;
+        } else {
+            push(diags, Layer::wm, Level::error, 2066, a.value.line, a.value.col,
+                 "'" + s.head + "' does not take '" + a.key + "'");
+        }
+    }
+    if (!timeV) {
+        push(diags, Layer::wm, Level::error, 2066, s.line, s.col,
+             "'" + s.head + "' needs a time: " + s.head + "(500ms, …)");
+        return;
+    }
+    if (!toAbsoluteMs(*timeV, ctx, op.time, diags)) return;
+
+    if (s.head == "bindWindow") {
+        op.kind = WinOpKind::bind;
+        if (!titleV || titleV->kind != VKind::str) {
+            push(diags, Layer::wm, Level::error, 2066, s.line, s.col,
+                 "bindWindow needs a title: bindWindow(500ms, \"窗口标题\")");
+            return;
+        }
+        op.title = titleV->text;
+        if (fuzzyV) {
+            if (fuzzyV->kind == VKind::ident)       op.fuzzy = (fuzzyV->text == "true");
+            else if (fuzzyV->kind == VKind::number) op.fuzzy = (fuzzyV->num != 0.0);
+            else {
+                push(diags, Layer::wm, Level::error, 2068, fuzzyV->line, fuzzyV->col,
+                     "'fuzzy' is true or false");
+                return;
+            }
+        }
+    } else if (s.head == "unbindWindow") {
+        op.kind = WinOpKind::unbind;
+        if (titleV || fuzzyV) {
+            push(diags, Layer::wm, Level::warn, 3014, s.line, s.col,
+                 "unbindWindow takes only a time; the extra arguments do nothing");
+        }
+    } else {
+        op.kind = WinOpKind::spawn;
+        if (titleV || fuzzyV) {
+            push(diags, Layer::wm, Level::warn, 3014, s.line, s.col,
+                 "selfGenerate takes only a time; the window has no title to match");
+        }
+    }
+    prog.wops.push_back(std::move(op));
+}
+
 // 初值表：v0.1 会被自己动到的叶子就这几个，先把默认值铺好（transformer 三个轴、window 的尺寸与偏移）
 void buildInits(const World& world, Program& prog) {
     for (const ObjectDef& o : world.objects) {
         const struct { const char* comp; const char* member; double def; } kLeaves[] = {
-            {"transformer", "position.x", 0.5},
-            {"transformer", "position.y", 0.5},
+            {"transformer", "position.x", 0.0},
+            {"transformer", "position.y", 0.0},
             {"transformer", "position.z", 0.0},
         };
         for (const auto& l : kLeaves) {
@@ -316,6 +402,42 @@ void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymT
     prog.objects = world.objects;
     buildInits(world, prog);
 
+    // attach 时给了 targetTitle，就等于在 0 时刻 bindWindow(标题, 精确匹配)：
+    // 谱面说"我要驱动这个窗口"，不必再写一条动词；后头想换人，用动词改。
+    // ifBind 是状态量，写 false 又给标题是自相矛盾，直接说清楚。
+    for (const ObjectDef& o : world.objects) {
+        if (!World::hasComponent(o, "window")) continue;
+        const Value* bindV = o.init("window", "ifBind");
+        bool wantsBind = false;
+        if (bindV) {
+            if (bindV->kind == VKind::ident)       wantsBind = (bindV->text == "true");
+            else if (bindV->kind == VKind::number) wantsBind = (bindV->num != 0.0);
+        }
+        const Value* titleV = o.init("window", "targetTitle");
+        const bool hasTitle = titleV && titleV->kind == VKind::str && !titleV->text.empty();
+        if (!hasTitle) {
+            if (wantsBind) {
+                push(diags, Layer::wm, Level::error, 2064, bindV->line, bindV->col,
+                     "object '" + o.name + "' says ifBind but gives no targetTitle");
+            }
+            continue;
+        }
+        if (bindV && !wantsBind) {
+            push(diags, Layer::wm, Level::error, 2065, titleV->line, titleV->col,
+                 "object '" + o.name + "' gives targetTitle but ifBind is false");
+            continue;
+        }
+        WindowOp op;
+        op.kind  = WinOpKind::bind;
+        op.time  = 0.0;
+        op.object = o.name;
+        op.title = titleV->text;
+        op.fuzzy = false;
+        op.line  = titleV->line;
+        op.col   = titleV->col;
+        prog.wops.push_back(std::move(op));
+    }
+
     bool afterBegin = false;
     for (const Stmt& s : stmts) {
         if (s.hasHead && s.head == "begin") {
@@ -338,6 +460,11 @@ void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymT
             compileAssign(s, world, prog, diags);
             continue;
         }
+        if (s.hasHead && (s.head == "bindWindow" || s.head == "unbindWindow" ||
+                          s.head == "selfGenerate")) {
+            compileWindowOp(s, world, prog, diags);
+            continue;
+        }
         if (s.hasHead && (s.head == "generateObject" || s.head == "attachComponent")) {
             push(diags, Layer::pre, Level::warn, 3011, s.line, s.col,
                  "'" + s.head + "' after 'begin' is not scheduled in v0.1");
@@ -347,6 +474,11 @@ void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymT
             push(diags, Layer::pre, Level::warn, 3012, s.line, s.col,
                  "'removeObject' is not implemented in v0.1");
             continue;
+        }
+        if (s.hasHead) {
+            // 名字在符号表里（否则链接层已经报过），但这一版不排它——说出来，别当没看见
+            push(diags, Layer::wm, Level::warn, 3013, s.line, s.col,
+                 "'" + s.head + "' is not scheduled in v0.1");
         }
     }
 

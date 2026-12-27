@@ -75,6 +75,13 @@ SymTable kernelSymbols(std::vector<Diag>& diags) {
     put(t, diags, SymKind::verb, "removeObject",    VerbClass::spawn);
     put(t, diags, SymKind::verb, "animate",         VerbClass::action);
 
+    // 窗口的三件活：绑定 / 解绑 / 自建（COMPONENTS.md §2）。
+    // 绑定与解绑到点就生效、不插值，但它们是**改变窗口状态**的动作，不是生成对象；
+    // 自建窗口则是真的造出一个窗口，归生成。
+    put(t, diags, SymKind::verb, "bindWindow",      VerbClass::action);
+    put(t, diags, SymKind::verb, "unbindWindow",    VerbClass::action);
+    put(t, diags, SymKind::verb, "selfGenerate",    VerbClass::spawn);
+
     // 组件（v0.1 只这四个；画面五件套定了不实现）
     put(t, diags, SymKind::component, "basicInfo");
     put(t, diags, SymKind::component, "transformer");

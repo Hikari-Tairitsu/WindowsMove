@@ -47,9 +47,11 @@ std::vector<ComponentSchema> build() {
         ComponentSchema c;
         c.name = "window";
         c.params = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow"),
-                     node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }) };
+                     node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }),
+                     leaf("ifBind"), leaf("targetTitle") };
         c.members = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow"),
-                      node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }) };
+                      node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }),
+                      leaf("ifBind"), leaf("targetTitle") };
         out.push_back(std::move(c));
     }
 

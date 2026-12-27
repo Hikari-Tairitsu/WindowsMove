@@ -1,0 +1,13 @@
+// bind.wmc：绑一个已经开着的窗口，按标题。attach 时给 targetTitle 就等于在 0 时刻 bindWindow(标题)。
+// 这一份配的是命令行窗口（title wm01test），标题是全等匹配。
+#lang 1
+
+generateObject(target){
+  attachComponent(transformer, position:(0, 0, 0))
+  attachComponent(window, targetTitle:"wm01test")
+}
+
+begin
+
+animate(0ms, 2s, from:0.2, to:0.6) => target.transformer.position.x
+animate(0ms, 2s, from:0, to:0.3) => target.transformer.position.y

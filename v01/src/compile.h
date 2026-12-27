@@ -48,11 +48,26 @@ struct InitEntry {
     bool        fromChart = false;  // true = 谱面写下的，false = 取默认
 };
 
+// 窗口怎么活：由谱面动词安排（bindWindow / unbindWindow / selfGenerate，COMPONENTS.md §2）。
+// 它不是动画，产不出轨道，所以在事件表之外单列一张表——"这一刻，这个窗口换一种活法"。
+enum class WinOpKind { bind, unbind, spawn };
+
+struct WindowOp {
+    double      time = 0.0;
+    WinOpKind   kind = WinOpKind::bind;
+    std::string object;        // 挂 window 的那个对象
+    std::string title;         // bind 的目标标题；unbind / spawn 为空
+    bool        fuzzy = false; // bind：true = 标题含即可，false = 全等
+    int         line = 0;
+    int         col  = 0;
+};
+
 struct Program {
     std::vector<ObjectDef> objects;
     std::vector<InitEntry> inits;
     std::vector<Track>     tracks;
     std::vector<Event>     events;
+    std::vector<WindowOp>  wops;
 };
 
 void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,

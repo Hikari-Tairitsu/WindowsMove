@@ -9,6 +9,8 @@
 //   轨道表：  count u32, 每条 { path, start f64, end f64, kind u32,
 //                              from f64, to f64, exprText, exprOffset f64 }
 //   事件表：  count u32, 每条 { time f64, track u32 }
+//   窗口动作表：count u32, 每条 { time f64, op u32, object, title, fuzzy u32 }
+//              op：0 = bind（绑到已有窗口）、1 = unbind（解绑并放回原处）、2 = spawn（自建窗口）
 //
 // 表达式在文件里只存**原文 + 平移量**，读的时候重新解析——比序列化语法树省事，
 // 也让"人写的那句话"在文件里还在。

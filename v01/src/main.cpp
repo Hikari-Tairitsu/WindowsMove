@@ -24,7 +24,7 @@
 
 namespace {
 
-const char* kVersion = "0.1.0-batch5";
+const char* kVersion = "0.1.0-batch6";
 
 using wm::Loaded;
 using wm::loadChart;
@@ -190,6 +190,18 @@ void dumpProgram(const wm::Program& prog) {
     for (const wm::Event& ev : prog.events) {
         std::printf("  %8gms  -> track #%d\n", ev.time, ev.track);
     }
+
+    std::printf("\nwindow ops (%zu)\n", prog.wops.size());
+    for (const wm::WindowOp& op : prog.wops) {
+        const char* kind = op.kind == wm::WinOpKind::bind   ? "bind"
+                         : op.kind == wm::WinOpKind::unbind ? "unbind"
+                                                            : "spawn";
+        std::printf("  %8gms  %-7s %-14s", op.time, kind, op.object.c_str());
+        if (op.kind == wm::WinOpKind::bind) {
+            std::printf(" \"%s\"%s", op.title.c_str(), op.fuzzy ? " (fuzzy)" : " (exact)");
+        }
+        std::printf("\n");
+    }
 }
 
 void dumpSamples(const wm::Program& prog, const std::vector<double>& times) {
@@ -220,7 +232,7 @@ void usage() {
     std::printf("  wm01 --at <ms[,ms…]> <file.wmc>      sample every parameter at those times\n");
     std::printf("  wm01 --emit <file.wmc> <out.wmb>     compile and write the binary\n");
     std::printf("  wm01 --dump <file.wmb>               read a binary back and dump it\n");
-    std::printf("  wm01 --play <file.wmb> [title]       play it; with a title, drive that window\n");
+    std::printf("  wm01 --play <file.wmb> [title]       play it; a title binds the windows the chart leaves alone\n");
     std::printf("  wm01 --frames <ms> <file.wmc>        headless run of a chart, one line per step\n");
     std::printf("  wm01 --ast <file.wmc>                dump the statement tree\n");
     std::printf("  wm01 --objects <file.wmc>            dump the object table\n");
@@ -329,16 +341,14 @@ int main(int argc, char** argv) {
             return 0;
         }
         const double duration = wm::programDuration(prog);
-        if (args.size() >= 3) {
-            void* hwnd = nullptr;
-            std::string title;
-            if (!wm::findWindowByTitle(args[2], &hwnd, title)) {
-                std::printf("no visible window whose title contains \"%s\"\n", args[2].c_str());
-                return 2;
-            }
-            std::printf("playing on \"%s\" for %gms\n", title.c_str(), duration);
+        if (args.size() >= 3 || prog.wops.size() > 0) {
+            // 谱面自己说了怎么活（bindWindow / selfGenerate）就照它来；
+            // 命令行给的标题只是给"谱面没安排"的对象补一条 0 时刻的模糊绑定
+            const std::string fallback = args.size() >= 3 ? args[2] : std::string();
+            if (!fallback.empty()) std::printf("fallback title \"%s\"\n", fallback.c_str());
+            std::printf("playing for %gms\n", duration);
             std::string err;
-            if (!wm::playToWindow(prog, hwnd, duration, err)) {
+            if (!wm::playProgram(prog, fallback, duration, err)) {
                 std::printf("playback failed: %s\n", err.c_str());
                 return 1;
             }
