@@ -256,6 +256,7 @@ animate(0ms, 1000ms, from:0, to:10) => card.window.size.height
 card.window.size.width =()= 500ms 300
 card.window.ifBind =()= 700ms true
 card.window.targetTitle =()= 800ms "later"
+card.window.ifShow =()= 900ms false
 )A", "selftest:expr", kernel);
 
         t.truth("chart B compiles clean", errorCount(L.diags) == 0);
@@ -293,6 +294,11 @@ card.window.targetTitle =()= 800ms "later"
         t.truth("=()= can set a boolean", b.kind == ValKind::boo && b.boo);
         const Val s = valOf(L.prog, 800.0, "card.window.targetTitle");
         t.truth("=()= can set a string", s.kind == ValKind::text && s.text == "later");
+        // ifShow 也有初值了：窗口既然造出来，默认就该看得见
+        const Val sh = valOf(L.prog, 0.0, "card.window.ifShow");
+        t.truth("ifShow defaults to showing", sh.kind == ValKind::boo && sh.boo);
+        const Val sh2 = valOf(L.prog, 950.0, "card.window.ifShow");
+        t.truth("=()= can hide a window", sh2.kind == ValKind::boo && !sh2.boo);
     }
 
     // ---- 3. 该报的错要报出来；"写不写、用不用"不是错 ----

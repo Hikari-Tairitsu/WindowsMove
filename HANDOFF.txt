@@ -6412,3 +6412,46 @@ version 2 升到 **version 3**。
   - ownWindows 目前每对象只记第一条 spawn；将来多次生成/销毁要改成按时刻排序的序列
   - 打包体无法传标题这件事，需要用户确认可接受（谱面必须自己 bind 或 selfGenerate）
   - .exe 打包只适用于 wm01.exe 自身；若将来要独立 loader，得另起一个宿主
+================================================================================
+第 10 批：ifShow 接进播放器（2026-12-27）
+================================================================================
+
+一、为什么先做它
+  PLAYER.md §9 把"ifShow 接进渲染循环"排给批次 11，但它挡着 v0.1 的"窗口怎么活"这条线：
+  window 组件已经有 8 个参数，只有 ifShow 是"记着但没人看"的状态。先把它接上，
+  顺便验证"每帧读值"这条新循环真的能承载布尔型状态（它和 ifBind/ifFuzzy 一样是阶梯通道）。
+
+二、代码
+  parser/compile.cpp  buildInits 里补 window.ifShow 的初值（默认 true，谱面给了就按谱面）
+  render/render.cpp   Slot 加 wantShow/liveShow/origShow/showTouched
+                      readWant 读 ifShow（缺省 true）
+                      绑定成功时记 IsWindowVisible 作为"人家本来露不露"
+                      每帧循环里 liveShow != wantShow 就 ShowWindow(SW_SHOWNOACTIVATE / SW_HIDE)
+                      releaseBound 时把显隐还回去（showTouched 才动）
+                      自建窗口创建时 liveShow/origShow 都置 true
+
+  语义两条写死在代码里：
+    - ifShow 与 ifBind 无关：ifBind 管"绑不绑别人的窗口"，ifShow 管"露不露面"；
+      自建窗口同样受 ifShow 管（它也有个窗口）。
+    - 藏起来只是不露面：位置/尺寸照样 SetWindowPos，重新露面就在该在的地方（不会跳一下再走）。
+
+三、示例与验收
+  新增 v01/charts/hide.wmc：size:(600,400)、绑 "wm01test" 模糊匹配、0→2s 右移、
+  500ms ifShow=false、1200ms ifShow=true
+
+  真窗口实测（hide.wmc → hide11.wmb）：
+    baseline  L=18 T=25 W=1168 H=624
+    0.3s      可见，L=338（右移中）
+    0.8s      --rect 报 "no visible window whose title contains..."（确实藏了）
+    1.5s      可见，L=673（已在新的位置）
+    播完      L=18 T=25 W=1168 H=624（精确复原，含显隐）
+  自测：88 → 90 条（ifShow 默认真 / =()= 能改假）
+
+四、注意
+  - 命令行窗口（conhost）会把自己的尺寸吸附到字符格，所以 --rect 量出来的 W/H 不一定是谱面写的数
+    （这次 600×400 量到 476×600 就是吸附），这不是渲染器的问题；位置与复原不受影响。
+  - 藏窗口期间要好生收尾：如果进程被强杀，窗口会留在藏着的状态（没有全局钩子兜底，这是已知代价）。
+
+五、下一步
+  - 批次 11（原计划 10）：pre/ 真正独立，ObjectDef 与 Expr 搬进 buffer，让 buffer 只依赖标准库
+  - 之后：window 其余参数（bindWindow 的精确/模糊已够用）、多窗口显示、父子对象

@@ -152,6 +152,11 @@ struct Slot {
     std::string liveTitle;
     bool        liveFuzzy = false;
 
+    bool        wantShow   = true;  // 谱面说它该不该露面
+    bool        liveShow   = true;  // 眼下露不露面
+    bool        origShow   = true;  // 绑上那一刻人家本来露不露
+    bool        showTouched = false;
+
     bool        arranged  = false;  // 谱面自己写过这个窗口的活法
     bool        spawned   = false;  // 自建窗口已经造过了
 
@@ -196,6 +201,7 @@ void readWant(const Frame& frame, Slot& sl) {
         if (t->kind == ValKind::text) sl.wantTitle = t->text;
     }
     sl.wantFuzzy = readBool(frame, base + "ifFuzzy", false);
+    sl.wantShow  = readBool(frame, base + "ifShow", true);
 }
 
 // `<对象>.window.ifBind` 这种路径拆成对象名和后半截
@@ -310,11 +316,17 @@ bool play(const RenderInput& in, const std::string& fallbackTitle, double durati
     // 把人家的窗口还回去（只在真的绑着的时候）
     auto releaseBound = [](Slot& s) {
         if (!s.bound || !s.hwnd) return;
+        // 露不露面也要还回去：我们藏起来过的，走之前得让它重新露出来
+        if (s.showTouched) {
+            ShowWindow(s.hwnd, s.origShow ? SW_SHOWNOACTIVATE : SW_HIDE);
+            s.showTouched = false;
+        }
         SetWindowPos(s.hwnd, nullptr, s.orig.left, s.orig.top, s.orig.right - s.orig.left,
                      s.orig.bottom - s.orig.top, SWP_NOZORDER | SWP_NOACTIVATE);
         s.bound = false;
         s.liveTitle.clear();
         s.liveFuzzy = false;
+        s.liveShow = true;
     };
 
     // 把这个槽位彻底放掉：还人家的窗口，拆自己造的窗口
@@ -367,6 +379,10 @@ bool play(const RenderInput& in, const std::string& fallbackTitle, double durati
         sl.orig      = r;
         sl.liveTitle = sl.wantTitle;
         sl.liveFuzzy = sl.wantFuzzy;
+        // 人家本来露不露，记下来；之后 ifShow 变了才动
+        sl.liveShow    = IsWindowVisible(reinterpret_cast<HWND>(found)) != 0;
+        sl.origShow    = sl.liveShow;
+        sl.showTouched = false;
         std::fprintf(stderr, "wm01: \"%s\" bound to \"%s\"\n", sl.object.c_str(),
                      actual.c_str());
 
@@ -418,9 +434,12 @@ bool play(const RenderInput& in, const std::string& fallbackTitle, double durati
                              sl->object.c_str());
                 continue;
             }
-            sl->hwnd  = own;
-            sl->own   = true;
-            sl->bound = false;
+            sl->hwnd    = own;
+            sl->own     = true;
+            sl->bound   = false;
+            sl->liveShow = true;
+            sl->origShow = true;
+            sl->showTouched = false;
             std::fprintf(stderr, "wm01: \"%s\" made its own window\n", sl->object.c_str());
         }
 
@@ -430,6 +449,12 @@ bool play(const RenderInput& in, const std::string& fallbackTitle, double durati
 
         for (Slot& sl : slots) {
             if (!sl.hwnd) continue;
+            // ifShow 只管露不露面；藏起来的时候位置照样跟着算，重新露面就在该在的地方
+            if (sl.liveShow != sl.wantShow) {
+                ShowWindow(sl.hwnd, sl.wantShow ? SW_SHOWNOACTIVATE : SW_HIDE);
+                sl.liveShow    = sl.wantShow;
+                sl.showTouched = true;
+            }
             int left = 0, top = 0, width = 0, height = 0;
             rectOf(frame, sl.object, left, top, width, height);
             SetWindowPos(sl.hwnd, nullptr, left, top, width, height,

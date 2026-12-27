@@ -420,6 +420,16 @@ void buildInits(const World& world, Program& prog) {
                 if (asBool(*v, b)) { f.value = boolVal(b); f.fromChart = true; }
             }
             prog.inits.push_back(std::move(f));
+
+            // ifShow：这个对象的窗口露不露面。默认露——窗口既然造出来了，就该看得见
+            InitEntry sh;
+            sh.path  = o.name + ".window.ifShow";
+            sh.value = boolVal(true);
+            if (const Value* v = o.init("window", "ifShow")) {
+                bool b = true;
+                if (asBool(*v, b)) { sh.value = boolVal(b); sh.fromChart = true; }
+            }
+            prog.inits.push_back(std::move(sh));
         }
     }
 }

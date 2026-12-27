@@ -1,0 +1,15 @@
+// hide.wmc：ifShow 管的是"露不露面"，位置与尺寸照样跟着值走，
+// 重新露面的时候窗口就出现在它此刻该在的地方。
+#lang 1
+
+generateObject(target){
+  attachComponent(transformer, position:(0.2, 0.2, 0))
+  attachComponent(window, size:(600, 400), ifBind:true, targetTitle:"wm01test", ifFuzzy:true)
+}
+
+begin
+
+animate(0ms, 2s, from:0.2, to:0.6) => target.transformer.position.x
+
+target.window.ifShow =()= 500ms false
+target.window.ifShow =()= 1200ms true
