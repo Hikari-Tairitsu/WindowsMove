@@ -6115,3 +6115,49 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
    公式、居中怎么写、z 这一版不用、指向 center.wmc）、§3 默认值表补两行；
    `COMPILER.md` §10.3 的断言数改 43，并在 `--rect` 后面补了播放器几何那一段（含这次复验的数）；
    `CHANGELOG.md` 第 40 行那句"锚点取中心"改掉。提交 `84062ac`，已推。
+【2026-12-27 · 第 6 批：窗口怎么活（三种活法 + 窗口动作表）】
+—— 你原话是："给 window 组件再添加以下内容：ifBind：是否绑定窗口，targetTitle：目标窗口标题（所以提供组件动词：
+   bindWindow，来控制，bindWindow 可以选择模糊匹配，unbindWindow 解绑），动词 selfGenerate 用于生成自建窗口，
+   当前默认纯黑。"
+—— 设计判断（我定的，你可以驳回）：
+   1) 三条动词都是"这一刻窗口换一种活法"，宾语写 `=> 对象.window`。按"产不产出一条新动作"分：
+      `bindWindow` / `unbindWindow` 归**动作动词**（它们让"活着的方式"变了一次），`selfGenerate` 归**生成动词**
+      （它真的造出一个窗口）。
+   2) 它们**不产轨道**。轨道是"参数随时间怎么变"，这三件是状态翻转；既有轨道表放不下"布尔 / 字符串"的时间线，
+      硬塞进去就要给轨道加类型，那是下一步的事。于是 `Program` 多一个 `std::vector<WindowOp> wops`：
+      `{time, kind∈{bind,unbind,spawn}, object, title, fuzzy}`。
+   3) `.wmb` 升 **version 2**：事件表之后加一张"窗口动作表"（`time f64 / op u32 / object / title / fuzzy u32`），
+      字符串照旧走字符串表 intern。
+   4) **attach 时给了 targetTitle，就等于 0 时刻 `bindWindow(标题)`（全等匹配）**。声明已经说清楚的事，
+      不该再要一条动词复述一遍。`ifBind:true` 却没有标题 → WM2064；有标题又说 `ifBind:false` → WM2065。
+   5) 绑上那一刻记下 `GetWindowRect`，解绑或播完原样 `SetWindowPos` 放回去；自建窗口播完销毁。
+      三条验收都确认"能退回原样"，这是可用的底线。
+   6) 自建窗口：`WS_POPUP | WS_VISIBLE` + `WS_EX_TOOLWINDOW`（不进任务栏）、`WM_ERASEBKGND` 返回 0、
+      类背景刷子纯黑；每帧 `PeekMessage` 泵一遍消息，否则窗口假死。
+   7) 命令行 `--play wmb [标题]` 的标题参数**退成"顺手"**：只给"谱面没安排过窗口对象"补一条 0 时刻的模糊绑定；
+      谱面自己写了就完全不听命令行的。旧的 `playToWindow(prog, hwnd, …)` 换成 `playProgram(prog, fallbackTitle, …)`。
+   8) 在符号表里、但这一版不排的动词，现在报 **WM3013 警告**，不再静默跳过——你之前批评过静默缺陷。
+—— 新码：`WM2063` 窗口动词宾语不是 `obj.window`、`WM2064` ifBind 无 targetTitle、`WM2065` targetTitle 配 ifBind:false、
+   `WM2066` 窗口动词参数不对（缺时刻 / 缺标题 / 多余键）、`WM2067` 对象没 window 组件、`WM2068` fuzzy 不是布尔、
+   `WM3013` 警告"这个动词 v0.1 不排"、`WM3014` 警告"unbindWindow / selfGenerate 只需时刻"。`docs/ERRORS.md` §0.5 已补。
+—— 构建踩坑两条：`LoadCursorW(nullptr, IDC_ARROW)` 是 `LPSTR` 版本，`/WX` 下直接失败 → 改 `MAKEINTRESOURCEW(32512)`；
+   `CreateSolidBrush` 要 `gdi32.lib`，`v01/build.bat` 的链接行改成 `user32.lib gdi32.lib`。
+—— 一代自测断言写错：`bindWindow("x")` 期望 WM2066 实际是 WM2062——参数按位置读，串进时间位就是"时刻不是数字"。
+   断言改成 WM2062，另补一条 `bindWindow(0ms, fuzzy:true)` 真缺标题的 WM2066 用例。现在 **61 条全过**。
+—— 三份新谱面，都做了真窗口验收：
+   * `bind.wmc`：attach 给 `targetTitle:"wm01test"`（全等）。cmd 窗口基线 `L=94 T=101 1168×624` →
+     550ms `L=406 T=63 640×480` → 1100ms `552,125` → 1650ms `703,189` → 播完**精确复原**。
+   * `selfwin.wmc`：`selfGenerate(0ms)` + 位置/宽度动画。600ms `L=489 T=216 W=361 H=300` → 2400ms `L=811 W=550`，
+     播完窗口消失。
+   * `unbind.wmc`：`bindWindow(0ms, fuzzy:true)` → 1500ms `unbindWindow`。1000ms `305,72` →
+     1500ms 立刻回到 `145,152 1168×624` 并保持不动。
+—— 顺带一条实测心得：控制台窗口有**最小宽度**（谱面写 400 实测 476），所以以后测宽优先用 `selfwin` 这种自建窗口。
+—— 命令行兜底路径也复验了：`slide.wmb` 自己没安排窗口，`--play slide.wmb wm01test` 仍按老路子模糊绑上、
+   900ms 时 `562,404 476×400`、播完回到 `18,25 1168×624`，stderr 一行 `"win" bound to "wm01test"`。
+—— 全量回归：七份谱面 `--check` 全 0 warning；七份 `--compile` 与 `--dump` **逐字相同**（含新的 window ops 段）；
+   `--selftest` 61 passed；`--version` 升到 `0.1.0-batch6`。
+—— 文档同步：`WMB.md`（头部改"六张表 / version 2"，新增 §1.6 窗口动作表，§2 播放语义加两条）、
+   `COMPONENTS.md`（window 的 params/members 加 ifBind / targetTitle，verbs 一节换成三动词表，
+   新增"一个窗口对象怎么活：三种活法"整节）、`COMPILER.md`（§10.3 批表加第 6 批行、`--rect` 后补播放器多做的事）、
+   `ERRORS.md`（§0.5 补八条新码）、`CHANGELOG.md`（六张表 / 窗口怎么活 / 61 条断言）。
+   提交 `773a8db`，已推。
