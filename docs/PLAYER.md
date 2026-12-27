@@ -78,8 +78,9 @@
 
 跨段不变量：**预处理出口处，被静态引用的对象已全部就位。**
 
-> v0.1 现状：这一层还没独立成文件，逻辑散在 `parser/sema.cpp`（`buildObjects` / `checkNames`）
-> 与 `app/pipeline.cpp`（调用顺序）里。批次 10 把它抽成 `pre/`。
+> v0.1 现状：`pre/pre.*` 就是这一层（`scanDirectives` / `buildObjects` / `checkNames` 三遍），
+> 组织的顺序写在 `app/pipeline.cpp` 里。它交出的对象表放在 `buffer/object.h`（`ObjectDef`），
+> 解析器与缓冲区都读这一份定义，谁也不需要 include 谁。
 
 ---
 
@@ -130,8 +131,10 @@ programDuration(static)       这份谱面多长
 理由：静态区是所有人共享的只读输入；动态区只服务一次播放，谁也别指望从缓冲区里读出"现在窗口在哪"。
 （将来要做面板或调试器，让它去问渲染器，而不是往缓冲区塞状态。）
 
-> 残留耦合，认账：`buffer.h` 现在还 include `expr.h`、`sema.h`（借 `ObjectDef` 与 `Expr` 两个类型）。
-> 批次 10 把这两个类型搬进 `buffer/`，让缓冲区只依赖标准库。
+> 依赖现状（批次 11 已收口）：`buffer.h` 只 include `object.h`、`exprval.h` 与本层文件，
+> 三个头文件都不认识 `parser/`。唯一剩下的一条**只在 `.cpp` 里**：`buffer/wmb.cpp` 读回 `.wmb`
+> 时要重新解析表达式（文件里存的是文本），于是它 include `parser/expr.h`——这是文件格式决定的，
+> 不是头文件依赖，也不影响"缓冲区不认识解析器"这条面向调用者的约束。
 
 ---
 
@@ -239,10 +242,11 @@ end():    解绑、复原原矩形、销毁自建窗口
 
 ```
 v01/src/
-  common/   diag.*  sym.*  comp.*          公共设施
-  pre/      （待建）                        预处理器
-  parser/   lex.*  ast.h  parse.*  sema.*  expr.*  compile.*
-  buffer/   buffer.*  wmb.*  wma.*         数据契约 + 查询 + 两种产物格式
+  common/   diag.*  sym.*  comp.*  value.h 公共设施（value.h = 语法里的一个值，比语法树低一层）
+  pre/      pre.*                          预处理器：对象表 + 名字检查（IR-0）
+  parser/   lex.*  ast.h  parse.*  expr.*  compile.*
+  buffer/   buffer.*  object.*  exprval.*  wmb.*  wma.*
+            数据契约 + 查询 + 对象档案 + 表达式求值 + 两种产物格式
   render/   render.*                       渲染器（含 headless 与窗口两个后端）
   gen/      gen.*                          生成器：烘表、打包 exe
   app/      main.cpp  pipeline.*  selftest.*
@@ -260,7 +264,7 @@ v01/src/
 | 8 | **分层落地**：目录按层分开，数据契约抽成 `buffer/`，`player` 更名 `render` | 行为零变化；73 条断言全过；七份谱面 `--compile` 与 `--dump` 逐字相同 |
 | 9 | **渲染器改成「每帧读值」+ 生成器落地**：撤掉事件游标与脏槽表，渲染器只吃 `RenderInput`；`.wma` 与 `.exe` 两种产物 | 73 → 88 断言全过；表播与 `.wmb` 播的真窗口轨迹一致；打包体双击等价 |
 | 10 | **解析器与预处理器归位**：预处理器独立成 `pre/`，`ObjectDef` / `Expr` 搬进缓冲区 | 断言数不减；`--objects` / `--compile` 输出不变 |
-| 11 | **窗口参数补齐**：`ifShow` 已落地；其余 `window` 参数按需接 | 90 条断言全过；新增 hide.wmc 真窗口验收（显 → 隐 → 显 → 复原） |
+| 11 | **预处理器独立 + 缓冲区解耦**：`pre/` 起来，`ObjectDef` / `Expr` 搬进 `buffer/`，`Value` 下沉到 `common/` | 90 条断言全过；八份谱面 `--compile` 与 `--dump` 仍逐字相同；`buffer.h` 不再 include `parser/` |
 
 每批都留一个可构建、可自测的状态，不攒着一起验。
 

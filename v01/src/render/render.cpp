@@ -249,7 +249,7 @@ RenderInput inputFromProgram(const Program& prog) {
     for (const ObjectDef& o : prog.objects) {
         SampledObject so;
         so.name      = o.name;
-        so.hasWindow = World::hasComponent(o, "window");
+        so.hasWindow = hasComponent(o, "window");
         in.objects.push_back(std::move(so));
     }
     auto markArranged = [&in](const std::string& path) {

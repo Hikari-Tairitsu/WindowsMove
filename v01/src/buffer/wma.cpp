@@ -110,7 +110,7 @@ Sampled bake(const Program& prog, double stepMs) {
     for (const ObjectDef& o : prog.objects) {
         SampledObject so;
         so.name      = o.name;
-        so.hasWindow = World::hasComponent(o, "window");
+        so.hasWindow = hasComponent(o, "window");
         sm.objects.push_back(std::move(so));
     }
 

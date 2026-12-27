@@ -1,4 +1,4 @@
-#include "sema.h"
+#include "pre.h"
 
 #include <functional>
 #include <utility>
@@ -21,24 +21,6 @@ ObjectDef* World::find(std::string_view name) {
     return nullptr;
 }
 
-bool World::hasComponent(const ObjectDef& obj, std::string_view comp) {
-    if (comp == "basicInfo") return true;
-    for (const std::string& c : obj.components) {
-        if (c == comp) return true;
-    }
-    return false;
-}
-
-const Value* ObjectDef::init(std::string_view comp, std::string_view member) const {
-    const std::string full = std::string(comp) + "." + std::string(member);
-    for (const InitVal& v : inits) {
-        if (v.key == full) return &v.value;
-    }
-    for (const InitVal& v : inits) {
-        if (v.key == member) return &v.value;
-    }
-    return nullptr;
-}
 
 namespace {
 
@@ -131,7 +113,7 @@ void attachOne(const Stmt& s, ObjectDef& obj, const SymTable& sym, std::vector<D
              "'" + *compName + "' cannot be attached: every object has it already");
         return;
     }
-    if (World::hasComponent(obj, *compName)) {
+    if (hasComponent(obj, *compName)) {
         push(diags, Layer::pre, Level::error, 2002, s.line, s.col,
              "component '" + *compName + "' is attached twice on object '" + obj.name + "'");
         return;
@@ -285,7 +267,7 @@ void checkObjectPath(const Stmt& s, World& world, std::vector<Diag>& diags, bool
              "no such component '" + compName + "' in the path");
         return;
     }
-    if (!World::hasComponent(*obj, compName)) {
+    if (!hasComponent(*obj, compName)) {
         push(diags, Layer::pre, Level::error, 2013, s.line, s.col,
              "object '" + obj->name + "' has no component '" + compName + "'");
         return;

@@ -1,4 +1,5 @@
 #include "compile.h"
+#include "expr.h"
 
 #include <algorithm>
 #include <cmath>
@@ -46,7 +47,7 @@ ClockCtx clockOf(const Stmt& s, const World& world, std::vector<Diag>& diags) {
                  "no such object '" + m.value.text + "'");
             return ctx;
         }
-        if (!World::hasComponent(*obj, "clock")) {
+        if (!hasComponent(*obj, "clock")) {
             push(diags, Layer::pre, Level::error, 2013, m.line, m.col,
                  "object '" + obj->name + "' has no clock");
             return ctx;
@@ -264,7 +265,7 @@ void compileWindowOp(const Stmt& s, const World& world, Program& prog, std::vect
              "no such object '" + object + "'");
         return;
     }
-    if (!World::hasComponent(*obj, "window")) {
+    if (!hasComponent(*obj, "window")) {
         push(diags, Layer::wm, Level::error, 2067, s.line, s.col,
              "object '" + obj->name + "' has no window");
         return;
@@ -336,7 +337,7 @@ void buildInits(const World& world, Program& prog) {
             {"transformer", "position.z", 0.0},
         };
         for (const auto& l : kLeaves) {
-            if (!World::hasComponent(o, l.comp)) continue;
+            if (!hasComponent(o, l.comp)) continue;
             InitEntry e;
             e.path  = o.name + "." + l.comp + "." + l.member;
             e.value = numVal(l.def);
@@ -354,7 +355,7 @@ void buildInits(const World& world, Program& prog) {
             prog.inits.push_back(std::move(e));
         }
 
-        if (!World::hasComponent(o, "window")) continue;
+        if (!hasComponent(o, "window")) continue;
 
         {
             const char* names[] = {"height", "width"};

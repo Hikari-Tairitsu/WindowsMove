@@ -19,7 +19,7 @@
 #include "pipeline.h"
 #include "render.h"
 #include "selftest.h"
-#include "sema.h"
+#include "pre.h"
 #include "sym.h"
 #include "wmb.h"
 #include "wma.h"

@@ -1,4 +1,5 @@
 #include "wmb.h"
+#include "expr.h"
 
 #include <cstdint>
 #include <cstdio>

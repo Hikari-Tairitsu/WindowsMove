@@ -6455,3 +6455,57 @@ version 2 升到 **version 3**。
 五、下一步
   - 批次 11（原计划 10）：pre/ 真正独立，ObjectDef 与 Expr 搬进 buffer，让 buffer 只依赖标准库
   - 之后：window 其余参数（bindWindow 的精确/模糊已够用）、多窗口显示、父子对象
+================================================================================
+第 11 批：预处理器独立成层 + 缓冲区解耦（2026-12-27）
+================================================================================
+
+一、这一批只做位置，不改行为
+  目标是把 docs/PLAYER.md §1 的五条硬约束从"文档上写着"变成"代码里成立"，
+  尤其是第 2 条：缓冲区不认识任何人。验收标准就是行为零变化。
+
+二、目录与文件
+  git mv v01/src/parser/sema.h  → v01/src/pre/pre.h
+  git mv v01/src/parser/sema.cpp → v01/src/pre/pre.cpp
+    内容：World（对象表 + find）、scanDirectives / buildObjects / checkNames 三遍
+    删掉搬走得的两块：World::hasComponent（改自由函数）、ObjectDef::init（搬 object.cpp）
+
+  新增 v01/src/common/value.h
+    VKind + Value（数/名字/路径/元组/键值表/表达式/字符串）
+    理由：对象上记的初值也是 Value，缓冲区不该为它去认识整棵 ast.h
+    ast.h 改成 include 它，自身只剩 Stmt/Block/Arg/Modifier
+
+  新增 v01/src/buffer/object.h + object.cpp
+    InitVal、ObjectDef{name,id,components,inits,line,col,init()}、hasComponent(自由函数, basicInfo 视为总有)
+
+  新增 v01/src/buffer/exprval.h + exprval.cpp
+    ExprOp / ExprNode / Expr / evalExpr / exprText
+    从 parser/expr.cpp 原样切出（常数、clamp01、bounceOut、easing 27 名、callFunc 全部数学表、
+    evalNode、printNode），parser/expr.cpp 只留 arityOf + Parser 类 + parseExpr
+
+  parser/expr.h 现在只剩一句 parseExpr 声明（include ast/diag/sym/exprval）
+
+三、依赖收口
+  buffer/buffer.h：原 `#include "expr.h"` + `"sema.h"` → `#include "exprval.h"` + `"object.h"`；
+    现在它只 include 标准库与本层头文件
+  parser/compile.h、app/pipeline.h、app/main.cpp：`sema.h` → `pre.h`
+  三处 `World::hasComponent(` → `hasComponent(`（render.cpp / wma.cpp / compile.cpp）
+  剩下一条只在 .cpp 里：buffer/wmb.cpp 读回 .wmb 时文件里存的是表达式文本，得重新 parseExpr，
+    所以它 include parser/expr.h。这不算头文件依赖，PLAYER.md §4 已认账写清。
+  build.bat：/I 增 "%~dp0src\pre"；源文件 parser\sema.cpp 撤掉，加 pre\pre.cpp、buffer\object.cpp、buffer\exprval.cpp
+
+四、验收
+  构建：v01build35（两次报错：compile.cpp 与 wmb.cpp 找不到 parseExpr，补 include 后过）→ v01build36 exit 0
+  --selftest：90 passed, 0 failed
+  八份谱面（hello/units/slide/center/bind/unbind/selfwin/hide）：--check 全 0 warning；
+    --emit 后 --compile 与 --dump 逐字相同
+  真窗口回归 bind.wmc：baseline 43,51 1168×624 → 0.7s 434,75 640×480 → 播完精确复原
+
+五、踩坑
+  - 切分 expr.cpp 用行号切片（12..155 / 157..162 / 164..351 / 355..362 / 364..450），
+    切完先检查每段是否含标志串（callFunc / class Parser / Expr parseExpr / evalExpr），否则立刻 throw。
+  - skin-deep 依赖一旦挪走就会以 C3861 的形式暴露，逐条补 include 比猜快。
+
+六、下一步
+  - README 与 v0.1 现实严重脱节（仍写 v18/src/.sln/插件），标记为待重写
+  - window 其余参数（多窗口 showObject、父子对象、bindWindow 之外的取景框语义）
+  - clock.timer =()= 跳转（时间轴重定位），需要先定"跳转后轨道怎么续"

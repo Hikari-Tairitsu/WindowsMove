@@ -11,7 +11,7 @@
 #include "ast.h"
 #include "buffer.h"
 #include "diag.h"
-#include "sema.h"
+#include "pre.h"
 #include "sym.h"
 
 namespace wm {

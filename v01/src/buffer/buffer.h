@@ -17,8 +17,8 @@
 #include <utility>
 #include <vector>
 
-#include "expr.h"
-#include "sema.h"
+#include "exprval.h"
+#include "object.h"
 
 namespace wm {
 

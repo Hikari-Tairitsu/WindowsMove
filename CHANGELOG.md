@@ -15,6 +15,26 @@
 
 ---
 
+## 2026-12-27 · 预处理器独立成层
+
+**破坏性**：无。谱面、`.wmb`、`.wma` 三种格式一个字节没动，命令行一个开关没变。
+
+对着 `docs/PLAYER.md` §1 的五条硬约束把代码位置补齐了：
+
+- **`pre/` 真正成为一层**：`parser/sema.*` 改名为 `pre/pre.*`，就是预处理器那三遍
+  （`scanDirectives` / `buildObjects` / `checkNames`）。`app/pipeline.cpp` 负责把它们串起来。
+- **`buffer.h` 不再 include `parser/`**：`ObjectDef` / `InitVal` 搬进 `buffer/object.h`，
+  表达式树与求值搬进 `buffer/exprval.h`；`parser/expr.h` 只剩"把 `$…$` 解析成树"。
+  于是缓冲区只依赖标准库和自己的头文件。
+- **`Value` 下沉到 `common/value.h`**：它是"语法里的一个值"，比语法树低一层——
+  对象上记的初值也是它，缓冲区没有理由为了 `size:(300,400)` 去认识整棵 `ast.h`。
+- **`hasComponent` 变成自由函数**（放在 `buffer/object.h`），渲染器不再需要 `World` 这个类型。
+- 唯一剩下的耦合只在 `.cpp` 里：`buffer/wmb.cpp` 读回 `.wmb` 时要重新解析表达式（文件里存的是文本），
+  所以它 include `parser/expr.h`。这是格式决定的，头文件依赖仍然是干净的。
+
+验收：90 条断言全过；八份谱面 `--check` 无警告、`--emit` 后 `--compile` 与 `--dump` 仍逐字相同。
+
+---
 ## 2026-12-27 · `ifShow` 接进播放器
 
 **破坏性**：无（`window.ifShow` 一直没有初值，谱面写它此前只是个记在对象上的摆设）。

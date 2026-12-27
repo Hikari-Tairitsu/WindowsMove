@@ -7,20 +7,9 @@
 #include <string>
 #include <vector>
 
+#include "value.h"
+
 namespace wm {
-
-enum class VKind { number, ident, path, tuple, params, expr, str };
-
-struct Value {
-    VKind                    kind = VKind::number;
-    double                   num  = 0.0;
-    std::string              unit;      // ms / s / m / b；空 = 没写
-    std::string              text;      // ident / path / expr / str 的原文
-    std::vector<std::string> keys;      // params 的键（与 items 平行）
-    std::vector<Value>       items;     // tuple / params 的元素
-    int                      line = 0;
-    int                      col  = 0;
-};
 
 struct Arg {
     std::string key;    // 空 = 位置参数
