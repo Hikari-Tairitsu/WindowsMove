@@ -10,13 +10,13 @@
 #include <vector>
 
 #include "ast.h"
-#include "compile.h"
+#include "buffer.h"
 #include "comp.h"
 #include "diag.h"
 #include "lex.h"
 #include "parse.h"
 #include "pipeline.h"
-#include "player.h"
+#include "render.h"
 #include "selftest.h"
 #include "sema.h"
 #include "sym.h"
@@ -24,7 +24,7 @@
 
 namespace {
 
-const char* kVersion = "0.1.0-batch7";
+const char* kVersion = "0.1.0-batch8";
 
 using wm::Loaded;
 using wm::loadChart;

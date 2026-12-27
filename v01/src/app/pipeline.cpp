@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "compile.h"
 #include "parse.h"
 
 namespace wm {

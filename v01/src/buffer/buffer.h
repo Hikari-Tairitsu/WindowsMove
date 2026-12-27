@@ -1,21 +1,24 @@
 #pragma once
 
-// 编译：把语句按时间摊平成"轨道 + 事件"。
-// 一条轨道 = 某对象的某个参数在一段时间里怎么变；动画要插值，所以轨道里只能是数。
-// 一个事件 = "到这一刻，有件事发生"。事件是给 C++ 看的那种自然事，只有三种（docs/WMB.md §1.6）：
-//     track  某参数从这一刻起交给一条轨道
-//     set    某参数到这一刻就是某个值——`=()=`，值可以是数 / 布尔 / 字符串
-//     spawn  真造出一个窗口（selfGenerate）
-// 绑定窗口不是第四种事：让窗口换一种活法，只是对 window.ifBind / targetTitle 的赋值。
+// 缓冲区：解析器的产物，渲染器唯一的输入（docs/PLAYER.md §3）。
+//
+// 它只回答一件事：**某一刻，各个参数是多少**。不做事、不碰窗口、不认识谁在读它。
+// 静态区就是下面这几张表——对象、初值、轨道、事件；编译结束时冻结，之后只读。
+// 动态区（每帧的当前值、每个渲染目标槽的 want/live）属于渲染器，不在这里。
+//
+//   一条轨道 = 某对象的某个参数在一段时间里怎么变。动画要插值，所以轨道里只能是数。
+//   一个事件 = "到这一刻，有件事发生"。事件是给 C++ 看的那种自然事，只有三种（docs/WMB.md §1.5）：
+//       track  某参数从这一刻起交给一条轨道
+//       set    某参数到这一刻就是某个值——`=()=`，值可以是数 / 布尔 / 字符串
+//       spawn  真造出一个窗口（selfGenerate）
+//   绑定窗口不是第四种事：让窗口换一种活法，只是对 window.ifBind / targetTitle 的赋值。
 
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "ast.h"
 #include "expr.h"
 #include "sema.h"
-#include "sym.h"
 
 namespace wm {
 
@@ -71,6 +74,7 @@ struct InitEntry {
     bool        fromChart = false;  // true = 谱面写下的，false = 取默认
 };
 
+// 静态区：一次编译的结果，之后只读
 struct Program {
     std::vector<ObjectDef> objects;
     std::vector<InitEntry> inits;
@@ -80,9 +84,6 @@ struct Program {
 
 // 某一刻整张谱面的样子：路径 -> 值。初值打底，事件按时刻、同刻按书写顺序覆盖
 using Frame = std::vector<std::pair<std::string, Val>>;
-
-void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
-                  Program& prog, std::vector<Diag>& diags);
 
 // 一条轨道在 t 时刻的值（ms）。u 在内部算，调用方只管给时刻
 double trackValue(const Track& tr, double t);
@@ -94,5 +95,8 @@ double numAt(const Frame& frame, const std::string& path, double def);
 
 // 取样表里某个参数现在是什么；没有就是空的
 const Val* valAt(const Frame& frame, const std::string& path);
+
+// 这份谱面有多长：最后一条轨道结束、最后一个事件发生，取大的那个
+double programDuration(const Program& prog);
 
 } // namespace wm

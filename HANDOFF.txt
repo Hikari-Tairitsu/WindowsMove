@@ -6255,3 +6255,62 @@ version 2 升到 **version 3**。
    `window.ifShow` 仍未接进播放器（第 7 批已经有布尔通路，接它只需在状态同步里多一个值）；
    `clock.timer =()=` 跳转、对象父子关系、窗口层级、谱面段造对象、`prefab` 派生；
    代词整层与 `abstract` 仍是"定了不实现"。
+
+========================================================
+第 8 批：播放器分层（2026-12-27）
+========================================================
+你说「播放器全部重做，先把播放器分层：预处理器，解析器，缓冲区，渲染器，生成器」。
+这一批只做分层，行为零变化——先把架子立起来，重写从下一批开始。
+
+—— 规范：新增 `docs/PLAYER.md`
+   五层各回答一个问题，层与层之间只有一个交接面：
+     预处理器 pre      「有什么、它们长什么样」 → IR-0
+     解析器   parser   「它怎么动」           → 写满静态区
+     缓冲区   buffer   「此刻各参数是多少」   → 一组值（数据 + 纯查询，无副作用）
+     渲染器   render   「值怎么搬到窗口上」   → 真实动作
+     生成器   gen      「待定」
+   两个外围不算层：`common/`（诊断、符号表、组件模式，谁都 include）、
+   `app/`（命令行、管线、自测，唯一知道全部五层的地方）。
+   五条硬约束写在 §1：只朝缓冲区汇聚、缓冲区不认识任何人、渲染器不认识解析器、
+   生成器不被播放链路 include、预处理器不碰 IR-0 之后的东西。
+   生成器只定了两条边界（不参与播放链路、只读静态区），具体作用等你说。
+
+—— 目录即分层（git mv，保留历史）
+   src/common/  diag.*  sym.*  comp.*
+   src/parser/  lex.*  ast.h  parse.*  sema.*  expr.*  compile.*
+   src/buffer/  buffer.*（新）  wmb.*
+   src/render/  render.*（原 player.*）
+   src/app/     main.cpp  pipeline.*  selftest.*
+   `pre/` 与 `gen/` 暂时空着：预处理器现在散在 `parser/sema.cpp` 与 `app/pipeline.cpp`，
+   批次 10 抽出来；生成器等作用定了再建。
+   `build.bat` 改成五条 `/I` + 按层排的源文件清单。
+
+—— 代码：把数据契约从「编译」里摘出来
+   原来 `compile.h` 既定义数据（Val / Track / Event / InitEntry / Program / Frame）
+   又声明编译入口，`compile.cpp` 里同住着取值查询（trackValue / sampleAt / numAt / valAt）。
+   现在拆成：
+     * `buffer/buffer.h`：数据契约 + 查询声明（谁读都用它）
+     * `buffer/buffer.cpp`：Val 的构造/比较/打印、trackValue、sampleAt、numAt、valAt，
+       以及从 render.cpp 搬过来的 `programDuration`（它是纯查询，本来就归缓冲区）
+     * `parser/compile.h`：只剩 `compileChart` 一个入口，include buffer.h
+   依赖随之改口：`wmb.h`、`render.h`、`main.cpp`、`selftest.cpp`、`pipeline.h` 都改为 include buffer.h；
+   真正调 `compileChart` 的 `pipeline.cpp` 才 include compile.h。
+   这正是「渲染器不认识解析器」那条约束的落地——渲染器从今以后碰不到 compile.h。
+
+—— 认账的残留耦合
+   `buffer.h` 现在还 include `expr.h`、`sema.h`，因为 Track 里存着 `Expr`、Program 里存着 `ObjectDef`。
+   批次 10 把这两个类型搬进 `buffer/`，缓冲区就只依赖标准库了。
+
+—— 验收（行为零变化）
+   * `--version` → `0.1.0-batch8`；`--selftest` **73 passed, 0 failed**（数字一个没动）。
+   * 七份谱面 `--check` 全 0 warning；`--emit` 后 `--compile` 与 `--dump` 七份**逐字相同**。
+   * 真窗口复验（`bind.wmc`）：基线 `L=94 T=101 1168×624` → 700ms `436,76 640×480` →
+     1400ms `623,155` → 播完精确复原，stderr 仍是 `"target" bound to "wm01test"`。
+     说明搬目录没动坏渲染器。
+—— 构建坑：MSVC 的 `/I` 得给五个层的目录各一条；源文件路径全改，漏一个就是 LNK2019。
+   本批第一次编就过，说明清单没漏。
+
+—— 下一步（按 PLAYER.md §9 的批次表）
+   9：渲染器按四条职责重写（推进游标 / 算值 / 比目标与现状 / 施加差异），目标后端化，顺手把 `ifShow` 接上；
+   10：预处理器独立成 `pre/`，`ObjectDef` / `Expr` 搬进缓冲区；
+   11：生成器等你的说明。

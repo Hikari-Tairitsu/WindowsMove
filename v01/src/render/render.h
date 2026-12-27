@@ -1,19 +1,19 @@
 #pragma once
 
-// 播放：把 wmb 里的事件与轨道按时间走一遍，然后交给"谁来画"。
-// v0.1 的"谁来画"只有三种：往控制台打（headless，能自测）、驱动一个已有的真实窗口、
-// 自己造一个纯黑的窗口（docs/COMPONENTS.md §2）。
+// 渲染器（docs/PLAYER.md §4）：把缓冲区里的值搬到"一个目标"上。
+// 它不看动词、不解释语法，只做两件事——按时刻把事件游标往前推，把不一致的状态施加出去。
+//
+// v0.1 的目标只有三种，都是同一个渲染器的不同后端：
+//   往控制台打（headless，能自测）、驱动一个已有的真实窗口、自己造一个纯黑的窗口。
 
 #include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "compile.h"
+#include "buffer.h"
 
 namespace wm {
-
-double programDuration(const Program& prog);
 
 // 按 stepMs 一帧一帧走，从 0 到 duration；cb 收到（时刻, 全体参数值）
 void playHeadless(const Program& prog, double stepMs, double durationMs,

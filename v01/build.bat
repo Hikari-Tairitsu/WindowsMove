@@ -3,6 +3,14 @@ setlocal
 
 rem Build the v0.1 tree (wm01.exe). The old src\ tree keeps its own build.bat
 rem until v0.1 is complete; these two targets do not share anything.
+rem
+rem 目录就是分层（docs/PLAYER.md）：
+rem   common\   公共设施：诊断、符号表、组件模式
+rem   pre\      预处理器（IR-0）
+rem   parser\   解析器：词法 → 语法 → 语义 → 表达式 → 编译进缓冲区
+rem   buffer\   缓冲区：数据契约 + 取值查询 + .wmb 读写
+rem   render\   渲染器：把缓冲区的值搬到窗口上
+rem   app\      装配线：命令行、整条管线、自测
 
 set "VCVARS=C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VCVARS%" (
@@ -18,12 +26,15 @@ if errorlevel 1 (
 
 if not exist "%~dp0bin" mkdir "%~dp0bin"
 
-cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX /I"%~dp0src" ^
+cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX ^
+   /I"%~dp0src\common" /I"%~dp0src\parser" /I"%~dp0src\buffer" /I"%~dp0src\render" /I"%~dp0src\app" ^
    /Fo:"%~dp0bin\\" /Fe:"%~dp0bin\\wm01.exe" ^
-   "%~dp0src\\main.cpp" "%~dp0src\\diag.cpp" "%~dp0src\\lex.cpp" "%~dp0src\\sym.cpp" ^
-   "%~dp0src\\comp.cpp" "%~dp0src\\parse.cpp" "%~dp0src\\sema.cpp" ^
-   "%~dp0src\\expr.cpp" "%~dp0src\\compile.cpp" ^
-   "%~dp0src\\wmb.cpp" "%~dp0src\\player.cpp" "%~dp0src\\pipeline.cpp" "%~dp0src\\selftest.cpp" ^
+   "%~dp0src\common\diag.cpp" "%~dp0src\common\sym.cpp" "%~dp0src\common\comp.cpp" ^
+   "%~dp0src\parser\lex.cpp" "%~dp0src\parser\parse.cpp" "%~dp0src\parser\sema.cpp" ^
+   "%~dp0src\parser\expr.cpp" "%~dp0src\parser\compile.cpp" ^
+   "%~dp0src\buffer\buffer.cpp" "%~dp0src\buffer\wmb.cpp" ^
+   "%~dp0src\render\render.cpp" ^
+   "%~dp0src\app\main.cpp" "%~dp0src\app\pipeline.cpp" "%~dp0src\app\selftest.cpp" ^
    /link user32.lib gdi32.lib
 
 exit /b %errorlevel%

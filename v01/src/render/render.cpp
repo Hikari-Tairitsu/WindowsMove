@@ -1,4 +1,4 @@
-#include "player.h"
+#include "render.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,13 +14,6 @@
 #endif
 
 namespace wm {
-
-double programDuration(const Program& prog) {
-    double end = 0.0;
-    for (const Track& t : prog.tracks) end = std::max(end, t.end);
-    for (const Event& e : prog.events) end = std::max(end, e.time);
-    return end;
-}
 
 void playHeadless(const Program& prog, double stepMs, double durationMs,
                   const std::function<void(double, const Frame&)>& cb) {

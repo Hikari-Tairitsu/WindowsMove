@@ -25,7 +25,7 @@
 #include <string>
 #include <vector>
 
-#include "compile.h"
+#include "buffer.h"
 #include "diag.h"
 #include "sym.h"
 

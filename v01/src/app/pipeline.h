@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "ast.h"
-#include "compile.h"
+#include "buffer.h"
 #include "diag.h"
 #include "lex.h"
 #include "sema.h"

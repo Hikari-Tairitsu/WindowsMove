@@ -6,10 +6,10 @@
 #include <string>
 #include <vector>
 
-#include "compile.h"
+#include "buffer.h"
 #include "diag.h"
 #include "pipeline.h"
-#include "player.h"
+#include "render.h"
 #include "wmb.h"
 
 namespace {
