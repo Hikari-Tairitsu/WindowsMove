@@ -6091,3 +6091,27 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
    2) 早先 HANDOFF 里记的"WM2011 无 angle"这一版已经没有 WM2011 管角度；现在 WM2011 是"组件上没有这个成员"，
       LNK2011 是"没有这个修饰词"，PRE2011 是"没有这个对象"。
 —— 顶部那句导读也改了：先看 §0（政策）与 §0.5（现在的码），§1–8 等旧 `src/` 归档之后整段作废。
+【2026-12-27 · window 不要锚点了，换成 displayOffset】
+—— 起因是你点了一句："这里就没有什么锚点了，因为 transformer 已经处理了坐标；window 里面可能需要一个
+   三分量参量表明窗口左上角相对于 transformer 的位置，这个就叫 displayOffset。"这否掉的是 v0.1 里
+   播放器自己的约定"位置按比例、锚点取中心"（`left = px*屏宽 - 宽/2`）。
+—— 现在播放器的几何只有一条式子：`左上角(px) = position(比例 × 屏幕尺寸) + displayOffset(像素)`。
+   锚点这个概念从代码和文档里一起撤掉了：坐标归 transformer，window 只说"左上角的偏移"，
+   居中要谱面自己写负半个尺寸，播放器不再替谁做决定。
+—— 落地四处：
+   1) `v01/src/comp.cpp`：window 的 params 与 members 各加 `displayOffset{x,y,z}`（单值结构，三个叶子）；
+   2) `v01/src/compile.cpp` 的 `buildInits()`：给挂 window 的对象铺三项 `window.displayOffset.*`，默认 0，
+      谱面写了就取元组前三个数并标 `fromChart`；
+   3) `v01/src/player.cpp` 的 `playToWindow()`：读 x / y，`left = px*屏宽 + ox`、`top = py*屏高 + oy`
+      （原来那两行 `- w/2` / `- h/2` 删了）；
+   4) `v01/src/selftest.cpp`：谱面 A 的 card 挂上 `displayOffset:(-150,-200,0)`，新增三条断言读回 x / y，
+      并确认 z 仍取默认 0——现在 43 条，全过。
+—— 新样例 `v01/charts/center.wmc`：400×300 的窗口配 `displayOffset:(-200,-150,0)`，`position` 跑对角线时
+   整个窗口跟着跑。`--at 2000` 读到 x=0.35 / y=0.65、偏移 −200 / −150 / 0，与手算一致。
+—— 复验：`--check` 四份谱面全 0 warning；`slide.wmc` 的 `--compile` 与 `--dump` 仍逐字相同（初值表多了三行，
+   两边一起多）；真窗口也重跑了一遍：900ms 时 `L=563`，正是 `0.44 × 1280`，一个字节的"减半个宽度"都没有，
+   播完矩形精确复原（L=145 T=152 1168×624 原样）。
+—— 文档同步：`COMPONENTS.md` §2 加了 displayOffset 两行表项与一节"窗口摆在哪儿"（写明没有锚点、
+   公式、居中怎么写、z 这一版不用、指向 center.wmc）、§3 默认值表补两行；
+   `COMPILER.md` §10.3 的断言数改 43，并在 `--rect` 后面补了播放器几何那一段（含这次复验的数）；
+   `CHANGELOG.md` 第 40 行那句"锚点取中心"改掉。提交 `84062ac`，已推。
