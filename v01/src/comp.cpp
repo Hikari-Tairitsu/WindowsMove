@@ -42,12 +42,14 @@ std::vector<ComponentSchema> build() {
         out.push_back(std::move(c));
     }
 
-    // window：自己占一块屏，尺寸是像素（COMPONENTS.md §2）
+    // window：自己占一块屏，尺寸是像素（COMPONENTS.md §2）；displayOffset 是左上角相对 position 的像素偏移
     {
         ComponentSchema c;
         c.name = "window";
-        c.params  = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow") };
-        c.members = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow") };
+        c.params = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow"),
+                     node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }) };
+        c.members = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow"),
+                      node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }) };
         out.push_back(std::move(c));
     }
 

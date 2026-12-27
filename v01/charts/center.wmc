@@ -1,0 +1,14 @@
+// center.wmc：没有锚点之后，"以某点为中心"怎么写——偏移就是负半个尺寸。
+// 400×300 的窗口，displayOffset:(-200, -150, 0)，于是左上角 = position - 半个尺寸，
+// 窗口正中间压在 position 上；position 跑对角线时它是整个窗口在跑。
+#lang 1
+
+generateObject(frame){
+  attachComponent(transformer, position:(0.5, 0.5, 0))
+  attachComponent(window, size:(300, 400), displayOffset:(-200, -150, 0))
+}
+
+begin
+
+animate(0ms, 4s, from:0.5, to:0.2) => frame.transformer.position.x
+animate(0ms, 4s, from:0.5, to:0.8) => frame.transformer.position.y

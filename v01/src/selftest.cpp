@@ -88,7 +88,7 @@ int runSelfTest(const SymTable& kernel) {
 #lang 1
 generateObject(card){
   attachComponent(transformer, position:(0.2, 0.8, 0))
-  attachComponent(window, size:(300, 400))
+  attachComponent(window, size:(300, 400), displayOffset:(-150, -200, 0))
 }
 generateObject(metro){
   attachComponent(clock, bpm:150)
@@ -118,6 +118,10 @@ animate(0ms, 1.5s, from:0, to:1) => card.window.size.height
         }
         t.near("events = tracks", static_cast<double>(L.prog.events.size()),
                static_cast<double>(L.prog.tracks.size()));
+        // 窗口左上角 = position + displayOffset：偏移是 attach 时给的像素，不是比例
+        t.near("displayOffset.x from the chart", sample(L.prog, 0.0, "card.window.displayOffset.x"), -150.0);
+        t.near("displayOffset.y from the chart", sample(L.prog, 0.0, "card.window.displayOffset.y"), -200.0);
+        t.near("displayOffset.z defaults to 0", sample(L.prog, 0.0, "card.window.displayOffset.z"), 0.0);
     }
 
     // ---- 2. 表达式：t / u、平移、夹取、到点就改 ----

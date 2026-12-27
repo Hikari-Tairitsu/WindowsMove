@@ -214,7 +214,7 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
     prog.tracks.push_back(std::move(tr));
 }
 
-// 初值表：v0.1 会被自己动到的叶子就这几个，先把默认值铺好
+// 初值表：v0.1 会被自己动到的叶子就这几个，先把默认值铺好（transformer 三个轴、window 的尺寸与偏移）
 void buildInits(const World& world, Program& prog) {
     for (const ObjectDef& o : world.objects) {
         const struct { const char* comp; const char* member; double def; } kLeaves[] = {
@@ -248,6 +248,23 @@ void buildInits(const World& world, Program& prog) {
                 e.path  = o.name + ".window.size." + names[i];
                 e.value = defs[i];
                 if (const Value* v = o.init("window", "size")) {
+                    if ((v->kind == VKind::tuple || v->kind == VKind::params) &&
+                        static_cast<size_t>(i) < v->items.size() &&
+                        v->items[static_cast<size_t>(i)].kind == VKind::number) {
+                        e.value = v->items[static_cast<size_t>(i)].num;
+                        e.fromChart = true;
+                    }
+                }
+                prog.inits.push_back(e);
+            }
+
+            // displayOffset：窗口左上角相对 transformer.position 的像素偏移，默认 (0,0,0)
+            const char* offAxes[] = {"x", "y", "z"};
+            for (int i = 0; i < 3; ++i) {
+                InitEntry e;
+                e.path  = o.name + ".window.displayOffset." + offAxes[i];
+                e.value = 0.0;
+                if (const Value* v = o.init("window", "displayOffset")) {
                     if ((v->kind == VKind::tuple || v->kind == VKind::params) &&
                         static_cast<size_t>(i) < v->items.size() &&
                         v->items[static_cast<size_t>(i)].kind == VKind::number) {

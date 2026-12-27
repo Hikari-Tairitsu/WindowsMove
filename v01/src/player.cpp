@@ -132,7 +132,7 @@ bool playToWindow(const Program& prog, void* hwndRaw, double durationMs, std::st
     while (t <= end) {
         const Frame frame = sampleAt(prog, t);
         double px = 0.5, py = 0.5, h = static_cast<double>(orig.bottom - orig.top),
-               w = static_cast<double>(orig.right - orig.left);
+               w = static_cast<double>(orig.right - orig.left), ox = 0.0, oy = 0.0;
         for (const auto& kv : frame) {
             if (kv.first.compare(0, prefix.size(), prefix) != 0) continue;
             const std::string leaf = kv.first.substr(prefix.size());
@@ -140,10 +140,12 @@ bool playToWindow(const Program& prog, void* hwndRaw, double durationMs, std::st
             else if (leaf == "transformer.position.y") py = kv.second;
             else if (leaf == "window.size.height") h = kv.second;
             else if (leaf == "window.size.width") w = kv.second;
+            else if (leaf == "window.displayOffset.x") ox = kv.second;
+            else if (leaf == "window.displayOffset.y") oy = kv.second;
         }
-        // 位置是比例、锚点取中心（v0.1 的约定），尺寸是像素
-        const int left = static_cast<int>(std::lround(px * screenW - w / 2.0));
-        const int top  = static_cast<int>(std::lround(py * screenH - h / 2.0));
+        // 位置是比例（换到屏幕像素）、尺寸是像素；窗口左上角 = position + displayOffset
+        const int left = static_cast<int>(std::lround(px * screenW + ox));
+        const int top  = static_cast<int>(std::lround(py * screenH + oy));
         const int iw   = static_cast<int>(std::lround(w));
         const int ih   = static_cast<int>(std::lround(h));
         SetWindowPos(hwnd, nullptr, left, top, iw, ih, SWP_NOZORDER | SWP_NOACTIVATE);
