@@ -9,8 +9,26 @@ namespace wm {
 
 namespace {
 
-// 2 = 事件表之后多一张"窗口动作表"（bindWindow / unbindWindow / selfGenerate）
-constexpr std::uint32_t kVersion = 2;
+// 3 = 初值带类型（数 / 布尔 / 字符串）；事件表一张表装 track / set / spawn，
+//     窗口动作表取消（绑定就是赋值）
+constexpr std::uint32_t kVersion = 3;
+
+std::uint32_t kindCode(ValKind k) {
+    switch (k) {
+    case ValKind::num:  return 0;
+    case ValKind::boo:  return 1;
+    case ValKind::text: return 2;
+    }
+    return 0;
+}
+
+ValKind kindOf(std::uint32_t code) {
+    switch (code) {
+    case 1:  return ValKind::boo;
+    case 2:  return ValKind::text;
+    default: return ValKind::num;
+    }
+}
 
 struct Writer {
     std::FILE*           f = nullptr;
@@ -96,7 +114,8 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
         return static_cast<std::uint32_t>(strings.size() - 1);
     };
 
-    std::vector<std::uint32_t> objectName, initPath, trackPath, trackExpr;
+    std::vector<std::uint32_t> objectName, initPath, initText, trackPath, trackExpr;
+    std::vector<std::uint32_t> evPath, evText, evObject;
     std::vector<std::vector<std::uint32_t>> objectComps;
     for (const ObjectDef& o : prog.objects) {
         objectName.push_back(intern(o.name));
@@ -104,15 +123,18 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
         for (const std::string& c : o.components) comps.push_back(intern(c));
         objectComps.push_back(std::move(comps));
     }
-    for (const InitEntry& e : prog.inits) initPath.push_back(intern(e.path));
+    for (const InitEntry& e : prog.inits) {
+        initPath.push_back(intern(e.path));
+        initText.push_back(intern(e.value.kind == ValKind::text ? e.value.text : std::string()));
+    }
     for (const Track& t : prog.tracks) {
         trackPath.push_back(intern(t.pathText));
         trackExpr.push_back(intern(t.kind == TrackKind::expr ? t.expr.text : std::string()));
     }
-    std::vector<std::uint32_t> opObject, opTitle;
-    for (const WindowOp& o : prog.wops) {
-        opObject.push_back(intern(o.object));
-        opTitle.push_back(intern(o.title));
+    for (const Event& e : prog.events) {
+        evPath.push_back(intern(e.path));
+        evText.push_back(intern(e.value.kind == ValKind::text ? e.value.text : std::string()));
+        evObject.push_back(intern(e.object));
     }
 
     w.u32(static_cast<std::uint32_t>(strings.size()));
@@ -129,8 +151,11 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
 
     w.u32(static_cast<std::uint32_t>(prog.inits.size()));
     for (size_t i = 0; i < prog.inits.size(); ++i) {
+        const Val& v = prog.inits[i].value;
         w.u32(initPath[i]);
-        w.f64(prog.inits[i].value);
+        w.u32(kindCode(v.kind));
+        w.f64(v.kind == ValKind::boo ? (v.boo ? 1.0 : 0.0) : v.num);
+        w.u32(initText[i]);
         // 这个值是谱面写的还是兜底默认：只影响 --dump 上那行注解，但既然要知道就存下来
         w.u32(prog.inits[i].fromChart ? 1u : 0u);
     }
@@ -150,19 +175,16 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
     }
 
     w.u32(static_cast<std::uint32_t>(prog.events.size()));
-    for (const Event& e : prog.events) {
+    for (size_t i = 0; i < prog.events.size(); ++i) {
+        const Event& e = prog.events[i];
         w.f64(e.time);
-        w.u32(static_cast<std::uint32_t>(e.track));
-    }
-
-    // 窗口动作表：{ 时刻, 动作, 对象, 标题, 匹配方式 }。动作与轨道是两条时间轴，别混着存
-    w.u32(static_cast<std::uint32_t>(prog.wops.size()));
-    for (size_t i = 0; i < prog.wops.size(); ++i) {
-        w.f64(prog.wops[i].time);
-        w.u32(static_cast<std::uint32_t>(prog.wops[i].kind));
-        w.u32(opObject[i]);
-        w.u32(opTitle[i]);
-        w.u32(prog.wops[i].fuzzy ? 1u : 0u);
+        w.u32(static_cast<std::uint32_t>(e.kind));
+        w.u32(static_cast<std::uint32_t>(e.track + 1));   // -1 也要原样回来：+1 存
+        w.u32(evPath[i]);
+        w.u32(kindCode(e.value.kind));
+        w.f64(e.value.kind == ValKind::boo ? (e.value.boo ? 1.0 : 0.0) : e.value.num);
+        w.u32(evText[i]);
+        w.u32(evObject[i]);
     }
 
     std::fclose(f);
@@ -228,15 +250,21 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
 
     if (r.u32(count)) {
         for (std::uint32_t i = 0; i < count && r.ok; ++i) {
-            std::uint32_t pathIdx = 0;
-            double value = 0.0;
-            std::uint32_t fromChart = 0;
+            std::uint32_t pathIdx = 0, vkind = 0, textIdx = 0, fromChart = 0;
+            double num = 0.0;
             r.u32(pathIdx);
-            r.f64(value);
+            r.u32(vkind);
+            r.f64(num);
+            r.u32(textIdx);
             r.u32(fromChart);
             InitEntry e;
-            e.path      = sref(pathIdx);
-            e.value     = value;
+            e.path = sref(pathIdx);
+            e.value.kind = kindOf(vkind);
+            switch (e.value.kind) {
+            case ValKind::num:  e.value.num = num; break;
+            case ValKind::boo:  e.value.boo = (num != 0.0); break;
+            case ValKind::text: e.value.text = sref(textIdx); break;
+            }
             e.fromChart = (fromChart != 0);
             prog.inits.push_back(std::move(e));
         }
@@ -259,7 +287,7 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
             t.pathText = sref(pathIdx);
             t.start    = start;
             t.end      = end;
-            t.kind     = static_cast<TrackKind>(kind <= 2 ? kind : 0);
+            t.kind     = (kind == 1) ? TrackKind::expr : TrackKind::fromTo;
             t.from     = from;
             t.to       = to;
             t.objectId = static_cast<int>(objectId);
@@ -290,33 +318,29 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
 
     if (r.u32(count)) {
         for (std::uint32_t i = 0; i < count && r.ok; ++i) {
-            double time = 0.0;
-            std::uint32_t track = 0;
-            r.f64(time);
-            r.u32(track);
-            Event e;
-            e.time  = time;
-            e.track = static_cast<int>(track);
-            prog.events.push_back(e);
-        }
-    }
-
-    if (r.u32(count)) {
-        for (std::uint32_t i = 0; i < count && r.ok; ++i) {
-            double time = 0.0;
-            std::uint32_t kind = 0, objectIdx = 0, titleIdx = 0, fuzzy = 0;
+            double time = 0.0, num = 0.0;
+            std::uint32_t kind = 0, track = 0, pathIdx = 0, vkind = 0, textIdx = 0, objectIdx = 0;
             r.f64(time);
             r.u32(kind);
+            r.u32(track);
+            r.u32(pathIdx);
+            r.u32(vkind);
+            r.f64(num);
+            r.u32(textIdx);
             r.u32(objectIdx);
-            r.u32(titleIdx);
-            r.u32(fuzzy);
-            WindowOp op;
-            op.time   = time;
-            op.kind   = static_cast<WinOpKind>(kind <= 2 ? kind : 0);
-            op.object = sref(objectIdx);
-            op.title  = sref(titleIdx);
-            op.fuzzy  = (fuzzy != 0);
-            prog.wops.push_back(std::move(op));
+            Event e;
+            e.time   = time;
+            e.kind   = (kind == 1) ? EventKind::set : (kind == 2 ? EventKind::spawn : EventKind::track);
+            e.track  = static_cast<int>(track) - 1;
+            e.path   = sref(pathIdx);
+            e.value.kind = kindOf(vkind);
+            switch (e.value.kind) {
+            case ValKind::num:  e.value.num = num; break;
+            case ValKind::boo:  e.value.boo = (num != 0.0); break;
+            case ValKind::text: e.value.text = sref(textIdx); break;
+            }
+            e.object = sref(objectIdx);
+            prog.events.push_back(std::move(e));
         }
     }
 

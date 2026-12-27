@@ -1,10 +1,12 @@
-// bind.wmc：绑一个已经开着的窗口，按标题。attach 时给 targetTitle 就等于在 0 时刻 bindWindow(标题)。
-// 这一份配的是命令行窗口（title wm01test），标题是全等匹配。
+// bind.wmc：绑一个已经开着的窗口，按标题，绑上就不再放开。
+// 窗口怎么活也是三个值：ifBind 说绑不绑、targetTitle 说绑谁、ifFuzzy 说标题要不要全等。
+// 写在 attach 里就是开场的活法——这份谱子一开头就绑，所以 ifBind:true 与 targetTitle 一起给。
+// 配的是命令行窗口（title wm01test）。
 #lang 1
 
 generateObject(target){
   attachComponent(transformer, position:(0, 0, 0))
-  attachComponent(window, targetTitle:"wm01test")
+  attachComponent(window, ifBind:true, targetTitle:"wm01test")
 }
 
 begin

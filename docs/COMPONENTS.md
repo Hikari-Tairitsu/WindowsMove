@@ -77,8 +77,9 @@
 | `size` | 结构 (**height, width**) | 声明里给 | 挂载即定 | **像素**；分量顺序是 `height` 在前 |
 | `ifShow` | 布尔 | `true` | 跳变 | 是否显示；**v0.1 只记在对象上，播放器还不看它** |
 | `displayOffset` | 结构 (**x, y, z**) | `(0, 0, 0)` | 挂载即定 | **像素**；窗口左上角相对 `transformer.position` 的偏移 |
-| `ifBind` | 布尔 | `false` | 跳变 | 此刻是不是绑在一个已有窗口上；由 `bindWindow` / `unbindWindow` 写 |
-| `targetTitle` | 字符串 | `""` | 跳变 | 绑哪个窗口（按标题）；由 `bindWindow` 写，`unbindWindow` 清空 |
+| `ifBind` | 布尔 | `false` | 跳变 | 此刻**绑不绑**；attach、`bindWindow`、`unbindWindow`、`=()=` 都能写 |
+| `targetTitle` | 字符串 | `""` | 跳变 | 绑**谁**（按标题）；写在那儿不等于绑上了，还要看 `ifBind` |
+| `ifFuzzy` | 布尔 | `false` | 跳变 | 标题要不要全等；`fuzzy:true` 写的就是它 |
 
 `size` 的分量顺序按你给的写成 `(height, width)`，元组写法就照这个顺序填：`size:(600, 800)` 是"高 600、宽 800"。
 顺序由声明定，写的人不用猜——但声明只能有一种顺序。
@@ -104,50 +105,58 @@
 | `size` | `{height, width}` | 构造值 | 连续 | 像素，逐分量插值 |
 | `ifShow` | 布尔 | `true` | 跳变 | 显隐只有开与关，赋值语义；要淡入淡出用插件。**v0.1 未接进播放器** |
 | `displayOffset` | `{x, y, z}` | `(0, 0, 0)` | 连续 | 像素；改成动它就是窗口相对自身位置滑动 |
-| `ifBind` | 布尔 | `false` | 跳变 | 与 `params` 同一个意思；v0.1 里只有那三个动词写它 |
-| `targetTitle` | 字符串 | `""` | 跳变 | 同上 |
+| `ifBind` | 布尔 | `false` | 跳变 | 此刻**绑不绑**；`bindWindow` / `unbindWindow` / `=()=` / attach 都能写 |
+| `targetTitle` | 字符串 | `""` | 跳变 | 绑**谁**（按标题）。写在那儿不等于绑上了，还要看 `ifBind` |
+| `ifFuzzy` | 布尔 | `false` | 跳变 | 标题要不要全等；`bindWindow(…, fuzzy:true)` 写的就是它 |
+
+**窗口怎么活就是这三个值，没别的。** 播放器不看动词、只值：三个值合起来说"现在该绑在谁身上"，
+它就和自己记着的"现在真的绑着谁"比一比，不一致才动手。所以状态可以来自 attach、来自动词、
+也可以来自一句 `=()=`——三条路写的是同一件事。
 
 ### `verbs`
 
-三个，都是"这一刻窗口换一种活法"，宾语一律写 `=> 对象.window`：
+三个，宾语一律写 `=> 对象.window`。前两个其实是**赋值**，第三个才是真造东西：
 
-| 动词 | 类别 | 写法 | 干了什么 |
+| 动词 | 类别 | 写法 | 编译成什么 |
 | --- | --- | --- | --- |
-| `bindWindow` | 动作 | `bindWindow(500ms, "记事本", fuzzy:true) => a.window` | 绑到一个**已有**窗口上；`fuzzy:true` 时标题含这段文字即可，默认真全等 |
-| `unbindWindow` | 动作 | `unbindWindow(2s) => a.window` | 解绑，并把那个窗口**放回它原来的矩形** |
-| `selfGenerate` | 生成 | `selfGenerate(0ms) => a.window` | 自己造一个窗口；v0.1 是**无边框、纯黑、不进任务栏** |
+| `bindWindow` | 动作 | `bindWindow(500ms, "记事本", fuzzy:true) => a.window` | 三条 `set`：`targetTitle`、`ifFuzzy`、`ifBind = true`（顺序定死，翻开关时三个值一定齐） |
+| `unbindWindow` | 动作 | `unbindWindow(2s) => a.window` | 一条 `set`：`ifBind = false`；播放器据此解绑并**放回原矩形** |
+| `selfGenerate` | 生成 | `selfGenerate(0ms) => a.window` | 一个 `spawn` 事件：真造一个窗口，v0.1 是**无边框、纯黑、不进任务栏** |
 
-它们不产生轨道——一条轨道是"某个参数随时间怎么变"，而这三件是状态翻转，
-所以躺在 `wmb` 的**窗口动作表**里（`docs/WMB.md` §1.6），和轨道是两条时间轴。
+它们不产轨道——轨道是"某个参数随时间怎么变"，这三件改的是"窗口此刻怎么活"。
+前两个就是赋值，落在事件表的 `set` 里；`selfGenerate` 是 `spawn`。事件表只有这三种事（`docs/WMB.md` §1.5）。
 
-三个动词都只吃一个时刻（按 `<clock:…>` 或全局基准读）。`unbindWindow` / `selfGenerate`
-后面再写标题没有意义，写了会得到一条警告（WM3014），不会悄悄生效。
+`bindWindow` 吃"时刻 + 标题"（标题可以 `fuzzy:true` 放开成全等/含这段文字），
+`unbindWindow` / `selfGenerate` 只吃时刻。多写的位置参数只当"写了不用"，不报警告——
+参量是写不写、用不用的问题，不是错。
 
 关窗仍然是**销毁对象**，归生成侧（`removeObject`），不是 `window` 的动词。
 
 ### 一个窗口对象怎么活：三种活法
 
-| 状态 | 谁让它进这个状态 | 播放器做什么 |
+| 状态 | 由谁决定 | 播放器做什么 |
 | --- | --- | --- |
-| 睡着 | 什么动词都没写 | 什么都不做（谱面里这个窗口不占屏幕） |
-| 绑定 | `bindWindow`，或 attach 时给 `targetTitle` | 逐帧 `SetWindowPos` 改别人窗口的矩形 |
-| 自建 | `selfGenerate` | 造一个自己的纯黑窗口，同样逐帧改矩形；播完销毁 |
+| 睡着 | `ifBind` 是假（默认） | 什么都不做（谱面里这个窗口不占屏幕） |
+| 绑定 | `ifBind` 真 + `targetTitle` | 逐帧 `SetWindowPos` 改别人窗口的矩形 |
+| 自建 | 一个 `spawn`（`selfGenerate`） | 造一个自己的纯黑窗口，同样逐帧改矩形；播完销毁 |
 
-**attach 时给 `targetTitle` 就是 0 时刻的 `bindWindow(标题)`**（全等匹配）——谱面说"我要驱动这个窗口"，
-不必再写一条动词；后头想换人，用动词改。这时候写 `ifBind:false` 是自相矛盾（WM2065），
-写 `ifBind:true` 却不给标题也是（WM2064）。
+开场的活法就写在 attach 里：`attachComponent(window, ifBind:true, targetTitle:"记事本")`——
+"我一开场就绑在这个窗口上"。中途想换人，`bindWindow` 改；想撒手，`unbindWindow`。
+也可以直接 `a.window.ifBind =()= 1s true`，效果一样，因为说到底它就是赋值。
+
+**写了标题而 `ifBind` 是假，只是"记着"，不是错。** 参量有没有人用，是谱面的事；
+编译器不替谁判定"自相矛盾"（早先那两条 WM2064 / WM2065 已经撤了）。
 
 绑定与解绑都要能"退回原样"：播放器在绑上的那一刻记下那个窗口的矩形，解绑或播完时原样放回。
 所以中途 `unbindWindow` 在谱面里看起来就是"窗口弹回去了"，而播放还在继续。
 
-命令行的标题参数（`--play x.wmb 记事本`）是**顺手**用的：它只给"谱面里没安排过"的窗口对象
-补一条 0 时刻、模糊匹配的 `bindWindow`。谱面自己写了就没有它的事。
+命令行的标题参数（`--play x.wmb 记事本`）是**顺手**用的：它只给"谱面一个字都没说过活法"的窗口对象
+补一条 0 时刻、模糊匹配的绑定。谱面自己写了就没有它的事。
 
-现成例子：`v01/charts/bind.wmc`（attach 时给标题、全等匹配）、`v01/charts/unbind.wmc`
+现成例子：`v01/charts/bind.wmc`（attach 里 `ifBind:true` + 标题，全等匹配）、`v01/charts/unbind.wmc`
 （绑上、推走、1.5 秒解绑、窗口弹回）、`v01/charts/selfwin.wmc`（自建一个纯黑窗口推着走）。
 
 ---
-
 ## 3 · `clock`
 
 给对象一条自己的时间轴，并让 `<clock:N>` 能指到它。挂载时由发放器发一个**时钟编号**
@@ -234,6 +243,8 @@
 | `transformer.position` 没给 | `(0, 0, 0)` | 比例单位，屏幕左上角；窗口左上角就落在那里 |
 | 挂了 `window` 但没给 `size` | `(640, 480)` | 播放器兜底；谱面应当自己写清楚 |
 | 挂了 `window` 但没给 `displayOffset` | `(0, 0, 0)` | 左上角即 `position`；居中要自己写负半个尺寸 |
+| 挂了 `window` 但没给 `ifBind` / `ifFuzzy` | 假 | 睡着；不占屏幕 |
+| 挂了 `window` 但没给 `targetTitle` | 空串 | 没有可绑的对象，等动词或 `=()=` 给 |
 ## 4 · 画面：五个组件，五件事
 
 对象出现在屏幕上，拆开只有五个问题，一个问题一个组件；**五个都能不挂**：

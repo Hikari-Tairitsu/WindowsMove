@@ -48,10 +48,10 @@ std::vector<ComponentSchema> build() {
         c.name = "window";
         c.params = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow"),
                      node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }),
-                     leaf("ifBind"), leaf("targetTitle") };
+                     leaf("ifBind"), leaf("targetTitle"), leaf("ifFuzzy") };
         c.members = { node("size", { leaf("height"), leaf("width") }), leaf("ifShow"),
                       node("displayOffset", { leaf("x"), leaf("y"), leaf("z") }),
-                      leaf("ifBind"), leaf("targetTitle") };
+                      leaf("ifBind"), leaf("targetTitle"), leaf("ifFuzzy") };
         out.push_back(std::move(c));
     }
 

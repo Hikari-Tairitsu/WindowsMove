@@ -1,6 +1,6 @@
 #pragma once
 
-// 播放：把 wmb 里的轨道按时间取出来，然后交给"谁来画"。
+// 播放：把 wmb 里的事件与轨道按时间走一遍，然后交给"谁来画"。
 // v0.1 的"谁来画"只有三种：往控制台打（headless，能自测）、驱动一个已有的真实窗口、
 // 自己造一个纯黑的窗口（docs/COMPONENTS.md §2）。
 
@@ -12,8 +12,6 @@
 #include "compile.h"
 
 namespace wm {
-
-using Frame = std::vector<std::pair<std::string, double>>;
 
 double programDuration(const Program& prog);
 
@@ -30,8 +28,9 @@ bool findWindowByTitle(const std::string& needle, void** hwnd, std::string& titl
 // 某个窗口现在的屏幕矩形（像素）。给人看的诊断：播放前后各量一次就知道动没动
 bool windowRect(void* hwnd, int& left, int& top, int& width, int& height);
 
-// 按谱面的窗口动作表驱动窗口：bindWindow 绑别人、selfGenerate 自建、unbindWindow 解绑并放回。
-// fallbackTitle 非空时，给"谱面没安排过"的 window 对象补一条 0 时刻的模糊绑定
+// 按事件表驱动窗口。窗口怎么活由 window.ifBind / targetTitle / ifFuzzy 这三个值说了算：
+// 初值给的是开场的活法，set 事件改的是中途的活法，spawn 事件造一个自己的窗口。
+// fallbackTitle 非空时，给"谱面没写过活法"的 window 对象补一条模糊绑定
 // ——命令行那个标题参数就是这么用的，省得为了一次试放去改谱面。
 bool playProgram(const Program& prog, const std::string& fallbackTitle, double durationMs,
                  std::string& err);

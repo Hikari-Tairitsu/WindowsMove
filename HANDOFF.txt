@@ -22,6 +22,9 @@
 只推 `main`（Codeberg 仓已删）；镜像检出在
 `D:\Sort - Disk D\Works\Projects\Mine\Github\WindowsMove`，只 fetch + ff。
 
+注意（2026-12-27 补）：上面这段「当前状态」写的是**旧树 `src/`** 的那一套，只当历史看。
+2026-12-26 起主线换成 `v01/`（产出 `wm01.exe`）：新语法、`.wmb` **version 3**、不加载插件、无 ABI。
+
 下面是从 2026-11 起的全部历史。新的一节追加在文件最末。
 
 ========================================================
@@ -6164,3 +6167,91 @@ GRAMMAR §8 函数集后新增"缓动族"：sine/quad/cubic/quart/expo/circ/back
 —— 顺手修掉一处文档不一致：`COMPONENTS.md` §2 的 `params` 表把 `ifShow` 的"动法"写成"挂载即定"，
    `members` 表写"跳变"，两处对不上。真实情况是**v0.1 只把它记在对象上、播放器根本不看它**，
    所以两张表都改标"跳变"并各自加一句"v0.1 未接进播放器"。这一条不是设计变更，是把文档拉回实话。
+
+========================================================
+第 7 批：事件表统一（2026-12-27）
+========================================================
+起因是你一句话把第 6 批的设计推平了，一共三条：
+
+  1) 「窗口动画本身也是事件」；
+  2) 「事件表里的事件是对于 C++ 而言自然的事件，切状态也就是普通的赋值而已」；
+  3) 「所有参量在没有明确的逻辑要求的情况下只是用不用的的问题，而不是会报错」。
+
+第 6 批给窗口单开了 `wops`「窗口动作表」，跟轨道当两条时间轴。这不是 C++ 的眼光——
+翻转一个状态就是一次赋值，那就该是事件表里的一条事件。于是整块重做，`.wmb` 从
+version 2 升到 **version 3**。
+
+—— 值带上类型（`compile.h`）
+   `enum class ValKind { num, boo, text }` + `struct Val { kind, num, boo, text }`，
+   配 `numVal/boolVal/textVal/sameVal/valText`。`InitEntry.value` 从 `double` 变成 `Val`；
+   `Frame` 从 `player.h` 搬到 `compile.h`，类型是 `vector<pair<string, Val>>`；
+   新增 `numAt(frame, path, def)` 与 `valAt(frame, path)`。
+
+—— 事件表只剩三种事（`compile.h` / `compile.cpp`）
+   `struct Event { time; EventKind kind ∈ {track, set, spawn}; track; path; value; object; line; col }`。
+   `TrackKind` 收窄成 `{fromTo, expr}`——`set` 那个假轨道取消。`Program` 删掉 `wops`。
+   `sampleAt` 改成「初值打底 → 按事件顺序覆盖：track 用 `trackValue(t)`、set 直接覆盖、spawn 不动值」。
+   事件在编译末尾 `stable_sort`（同刻保持书写顺序）。
+
+—— 窗口动词降级成赋值
+   `bindWindow(t, 标题, fuzzy:)` → 三条 set：`targetTitle` → `ifFuzzy` → `ifBind=true`（顺序定死，
+   翻开关时三个值一定齐）；`unbindWindow(t)` → 一条 set `ifBind=false`；`selfGenerate(t)` → 一个 spawn。
+   多余的位置参数**静默忽略**（"写了不用"），未知键仍报 WM2066。
+   `=()=` 用 `asVal()` 接受数 / `true` / `false` / 字符串 / 裸名字，直接发 set 事件，不再是零长轨道。
+
+—— 组件多一个 `ifFuzzy`（`comp.cpp`）
+   布尔、默认 false、跳变。理由：绑定结果既然是状态，匹配方式也得是状态，否则播放器没法照着值行动。
+
+—— 三条诊断退役（`docs/ERRORS.md` 立墓碑，号码不复用）
+   WM2064（ifBind:true 没标题）、WM2065（有标题又说 ifBind:false）、WM3014（窗口动词多给参数）。
+   依据就是上面第 3 条：参量是写不写、用不用的问题，不是错。WM2058 语义改成
+   「`=()=` 只能写一个值（数 / true / false / 字符串）」。
+
+—— 播放器改成状态同步（`player.cpp`）
+   每个 window 槽记两份：`wantBind/wantTitle/wantFuzzy`（谱面说该怎样）与
+   `liveTitle/liveFuzzy`（眼下真的怎样）。开场从 `sampleAt(prog, 0)` 读初值；循环里按事件游标推进，
+   set 命中三个窗口键就改 `want*` 并标脏，spawn 就造自建窗口；**同刻事件批处理完**再对脏槽
+   `applyWant()`：该绑就绑（记下原矩形）、绑上立刻摆到位，该解就解（原样放回）。
+   于是同一件事可以来自 attach、来自动词、来自一句 `=()=`——三条路写的是同一个值。
+   命令行 `fallbackTitle` 只补「谱面一个字都没写过活法」的对象（初值与 set 事件里都没有 `.window.` 记录）。
+
+—— `.wmb` version 3（`wmb.h` / `wmb.cpp`）
+   初值记录 `{path, vkind u32, num f64, text, fromChart}`（vkind：0 数 / 1 布尔 / 2 字符串）；
+   事件记录 `{time f64, kind u32, track u32, path, vkind u32, num f64, text, object}`；窗口动作表整表删除。
+   **坑**：set / spawn 事件的 `track=-1`，直接写会变成 0，往返比对必挂 → 存时 `track+1`、读时 `-1`。
+
+—— main.cpp
+   `dumpProgram` 初值行改 `valText`，事件段按 kind 分三种打印（`track #i 路径` / `set 路径 = 值` / `spawn 对象`），
+   删掉 window ops 段；`--frames` 与 headless 打印同样改；新增 `hasWindowWork(prog)` 决定 `--play`
+   走真窗口还是 headless。`--version` 升到 `0.1.0-batch7`。
+
+—— selftest 重写：**73 passed, 0 failed**（第 6 批是 61）
+   `[1]` 12 条（一轨一条 track 事件、bindWindow 写三个值、selfGenerate 一个 spawn）；
+   `[1b]` 改名 "window state is assignments" 共 13 条（三值顺序、600ms 三值齐全、时刻前不绑、
+   解绑清开关但留标题、只写标题→睡着、attach 里 ifBind:true→开场就绑）；
+   `[2]` 加 `=()=` 能写布尔与字符串；`[3]` 加「ifBind 无标题不报错」「targetTitle 配 ifBind:false 不报错且真不绑」
+   「多余参数不报错也不警告」；`[4]` 往返比对加 `sameEvent()` 与类型化值、五个取样时刻；`[5]` 加「事件按时刻有序」。
+
+—— 谱面：`bind.wmc` 改成 `attachComponent(window, ifBind:true, targetTitle:"wm01test")`。
+   旧版只写标题，新语义下那是「记着但睡着」，播放起来什么都不动。
+
+—— 验收（全过）
+   * 七份谱面 `--check` 全 `[OK] 0 warning(s)`；七份 `--compile` 与 `--dump` **逐字相同**。
+   * `bind.wmc` 真窗口：`L=43 T=51 1168×624` → 700ms `L=439 T=77 640×480` → 1400ms `L=626 T=156` → 播完精确复原。
+   * `unbind.wmc`：700ms `244,72 476×600` → 1400ms `361,72` → 2000ms 立刻回到 `69,76 1168×624` 并保持。
+   * `selfwin.wmc`：900ms `L=540 T=216 W=391 H=300` → 1800ms `L=696 W=483`（0.42×1280、0.54×1280，与手算吻合）→ 播完消失。
+—— 构建坑（又踩一次）：PowerShell 里用 `\n` 往 C++ 源码里塞换行，落进代码成了字面反斜杠 n，
+   `error C2017: 未知转义序列`（main.cpp:165）。C++ 源码要换行就用真换行，别在字符串里拼。
+
+—— 文档同步：`WMB.md`（头部 version 3 / 五张表、§1.3 初值带 vkind、§1.4 kind 只 0/1、
+   §1.5 事件表重写三类事并说明"窗口换活法不是第四种事"、§2 播放语义重写 8 条）、
+   `COMPONENTS.md`（§2 params/members 加 ifFuzzy、verbs 一节改"编译成什么"、三种活法改由值决定、
+   写明 WM2064/2065 已撤、bind.wmc 描述改、§3 默认值表补三行）、
+   `COMPILER.md`（§10.3 改"七批"并加第 7 批行、断言数 43→73、新增"第七批把这张表撤了"六条）、
+   `ERRORS.md`（WM2064/2065/3014 立墓碑并说明来历、WM2058 改名）、
+   `CHANGELOG.md`（新增 2026-12-27 条目，12-26 的 v0.1 条目按新事实改写）、本文件。
+
+—— 还没做（按你之前的口径，这些都等有需求）
+   `window.ifShow` 仍未接进播放器（第 7 批已经有布尔通路，接它只需在状态同步里多一个值）；
+   `clock.timer =()=` 跳转、对象父子关系、窗口层级、谱面段造对象、`prefab` 派生；
+   代词整层与 `abstract` 仍是"定了不实现"。

@@ -24,7 +24,7 @@
 
 namespace {
 
-const char* kVersion = "0.1.0-batch6";
+const char* kVersion = "0.1.0-batch7";
 
 using wm::Loaded;
 using wm::loadChart;
@@ -144,7 +144,6 @@ const char* trackKindText(wm::TrackKind k) {
     switch (k) {
     case wm::TrackKind::fromTo: return "from-to";
     case wm::TrackKind::expr:   return "expr";
-    case wm::TrackKind::set:    return "set";
     }
     return "?";
 }
@@ -163,7 +162,8 @@ void dumpProgram(const wm::Program& prog) {
 
     std::printf("\ninit (%zu)\n", prog.inits.size());
     for (const wm::InitEntry& e : prog.inits) {
-        std::printf("  %-34s %-10g%s\n", e.path.c_str(), e.value, e.fromChart ? "" : "  (default)");
+        std::printf("  %-34s %-10s%s\n", e.path.c_str(), wm::valText(e.value).c_str(),
+                    e.fromChart ? "" : "  (default)");
     }
 
     std::printf("\ntracks (%zu)\n", prog.tracks.size());
@@ -179,28 +179,29 @@ void dumpProgram(const wm::Program& prog) {
             std::printf(" %s", wm::exprText(tr.expr.root).c_str());
             if (tr.expr.offset != 0.0) std::printf("  (shifted by %g)", tr.expr.offset);
             break;
-        case wm::TrackKind::set:
-            std::printf(" = %g", tr.to);
-            break;
         }
         std::printf("\n");
     }
 
     std::printf("\nevents (%zu)\n", prog.events.size());
     for (const wm::Event& ev : prog.events) {
-        std::printf("  %8gms  -> track #%d\n", ev.time, ev.track);
-    }
-
-    std::printf("\nwindow ops (%zu)\n", prog.wops.size());
-    for (const wm::WindowOp& op : prog.wops) {
-        const char* kind = op.kind == wm::WinOpKind::bind   ? "bind"
-                         : op.kind == wm::WinOpKind::unbind ? "unbind"
-                                                            : "spawn";
-        std::printf("  %8gms  %-7s %-14s", op.time, kind, op.object.c_str());
-        if (op.kind == wm::WinOpKind::bind) {
-            std::printf(" \"%s\"%s", op.title.c_str(), op.fuzzy ? " (fuzzy)" : " (exact)");
+        switch (ev.kind) {
+        case wm::EventKind::track: {
+            const char* path = "-";
+            if (ev.track >= 0 && static_cast<size_t>(ev.track) < prog.tracks.size()) {
+                path = prog.tracks[static_cast<size_t>(ev.track)].pathText.c_str();
+            }
+            std::printf("  %8gms  track  #%-3d %s\n", ev.time, ev.track, path);
+            break;
         }
-        std::printf("\n");
+        case wm::EventKind::set:
+            std::printf("  %8gms  set    %-34s = %s\n", ev.time, ev.path.c_str(),
+                        wm::valText(ev.value).c_str());
+            break;
+        case wm::EventKind::spawn:
+            std::printf("  %8gms  spawn  %s\n", ev.time, ev.object.c_str());
+            break;
+        }
     }
 }
 
@@ -208,7 +209,7 @@ void dumpSamples(const wm::Program& prog, const std::vector<double>& times) {
     for (double t : times) {
         std::printf("t = %gms\n", t);
         for (const auto& kv : wm::sampleAt(prog, t)) {
-            std::printf("  %-34s %10.4f\n", kv.first.c_str(), kv.second);
+            std::printf("  %-34s %10s\n", kv.first.c_str(), wm::valText(kv.second).c_str());
         }
         std::printf("\n");
     }
@@ -216,6 +217,25 @@ void dumpSamples(const wm::Program& prog, const std::vector<double>& times) {
 
 // 一份谱面的完整前半程搬到了 pipeline.h（--check / --selftest 共用一条路），
 // 这里只留打印与命令分发。
+
+// 这份谱面有没有对自己的窗口说过点什么活法（说了就走真窗口，不说了就走 headless）
+bool hasWindowWork(const wm::Program& prog) {
+    for (const wm::Event& ev : prog.events) {
+        if (ev.kind == wm::EventKind::spawn) return true;
+        if (ev.kind == wm::EventKind::set && ev.path.find(".window.") != std::string::npos) {
+            return true;
+        }
+    }
+    for (const wm::InitEntry& e : prog.inits) {
+        if (!e.fromChart) continue;
+        if (e.path.find(".window.") == std::string::npos) continue;
+        if (e.path.find("ifBind") != std::string::npos ||
+            e.path.find("targetTitle") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
 
 int countWarnings(const std::vector<wm::Diag>& diags) {
     int n = 0;
@@ -341,7 +361,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         const double duration = wm::programDuration(prog);
-        if (args.size() >= 3 || prog.wops.size() > 0) {
+        if (args.size() >= 3 || hasWindowWork(prog)) {
             // 谱面自己说了怎么活（bindWindow / selfGenerate）就照它来；
             // 命令行给的标题只是给"谱面没安排"的对象补一条 0 时刻的模糊绑定
             const std::string fallback = args.size() >= 3 ? args[2] : std::string();
@@ -357,7 +377,7 @@ int main(int argc, char** argv) {
         // 没有窗口名：走 headless，一步一步打给人看
         wm::playHeadless(prog, 100.0, duration, [](double t, const wm::Frame& frame) {
             std::printf("%6.0fms", t);
-            for (const auto& kv : frame) std::printf("  %s=%.3f", kv.first.c_str(), kv.second);
+            for (const auto& kv : frame) std::printf("  %s=%s", kv.first.c_str(), wm::valText(kv.second).c_str());
             std::printf("\n");
         });
         return 0;
@@ -472,7 +492,7 @@ int main(int argc, char** argv) {
         const double duration = wm::programDuration(loaded.prog);
         wm::playHeadless(loaded.prog, frameStep, duration, [](double t, const wm::Frame& frame) {
             std::printf("%6.0fms", t);
-            for (const auto& kv : frame) std::printf("  %s=%.3f", kv.first.c_str(), kv.second);
+            for (const auto& kv : frame) std::printf("  %s=%s", kv.first.c_str(), wm::valText(kv.second).c_str());
             std::printf("\n");
         });
         return 0;

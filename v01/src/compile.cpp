@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 
 namespace wm {
@@ -88,6 +89,41 @@ std::string joinPath(const std::vector<std::string>& parts, size_t from) {
     return out;
 }
 
+// true / false 两种写法都认，数字非零也算真
+bool asBool(const Value& v, bool& out) {
+    if (v.kind == VKind::ident) {
+        if (v.text == "true")  { out = true;  return true; }
+        if (v.text == "false") { out = false; return true; }
+        return false;
+    }
+    if (v.kind == VKind::number) { out = (v.num != 0.0); return true; }
+    return false;
+}
+
+// 右边能直接写下的东西：数、true/false、字符串、裸名字
+bool asVal(const Value& v, Val& out) {
+    if (v.kind == VKind::number) { out = numVal(v.num); return true; }
+    if (v.kind == VKind::str)    { out = textVal(v.text); return true; }
+    if (v.kind == VKind::ident) {
+        bool b = false;
+        if (asBool(v, b)) { out = boolVal(b); return true; }
+        out = textVal(v.text);
+        return true;
+    }
+    return false;
+}
+
+void emitSet(Program& prog, double time, std::string path, Val value, const Stmt& s) {
+    Event ev;
+    ev.time  = time;
+    ev.kind  = EventKind::set;
+    ev.path  = std::move(path);
+    ev.value = std::move(value);
+    ev.line  = s.line;
+    ev.col   = s.col;
+    prog.events.push_back(std::move(ev));
+}
+
 void compileAnimate(const Stmt& s, const World& world, const SymTable& sym, Program& prog,
                     std::vector<Diag>& diags) {
     if (!s.hasObject || s.objectPath.size() < 2) {
@@ -163,7 +199,15 @@ void compileAnimate(const Stmt& s, const World& world, const SymTable& sym, Prog
         return;
     }
 
+    // 轨道一造出来就报一个事件："从这一刻起，这个参数交给第 i 条轨道"
+    Event ev;
+    ev.time  = tr.start;
+    ev.kind  = EventKind::track;
+    ev.track = static_cast<int>(prog.tracks.size());
+    ev.line  = s.line;
+    ev.col   = s.col;
     prog.tracks.push_back(std::move(tr));
+    prog.events.push_back(std::move(ev));
 }
 
 void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags) {
@@ -183,54 +227,41 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
         return;
     }
 
-    Track tr;
-    tr.object   = s.objectPath[0];
-    tr.param.assign(s.objectPath.begin() + 1, s.objectPath.end());
-    tr.pathText = joinPath(s.objectPath, 0);
-    tr.line     = s.line;
-    tr.col      = s.col;
-    if (const ObjectDef* obj = world.find(tr.object)) tr.objectId = obj->id;
-
     const ClockCtx ctx = clockOf(s, world, diags);
     double at = 0.0;
     if (!toAbsoluteMs(s.assignTime, ctx, at, diags)) return;
 
-    const Value& v = s.assignValues[0];
-    if (v.kind != VKind::number) {
-        push(diags, Layer::wm, Level::error, 2058, v.line, v.col,
-             "'=()=' can only set a number in v0.1");
+    Val v;
+    if (!asVal(s.assignValues[0], v)) {
+        push(diags, Layer::wm, Level::error, 2058, s.assignValues[0].line,
+             s.assignValues[0].col,
+             "'=()=' sets a number, true/false, or a string");
         return;
     }
     if (s.assignValues.size() > 1) {
-        push(diags, Layer::wm, Level::error, 2058, s.assignValues[1].line, s.assignValues[1].col,
-             "a member holds one number: too many values after '=()='");
+        push(diags, Layer::wm, Level::error, 2058, s.assignValues[1].line,
+             s.assignValues[1].col, "a member holds one value: too many after '=()='");
         return;
     }
 
-    tr.kind  = TrackKind::set;
-    tr.start = at;
-    tr.end   = at;
-    tr.to    = v.num;
-    prog.tracks.push_back(std::move(tr));
+    emitSet(prog, at, joinPath(s.objectPath, 0), std::move(v), s);
 }
 
-// 窗口那三件活（COMPONENTS.md §2）。它们写的不是"某个参数怎么变"，而是"窗口怎么活"，
-// 所以进 wops 表，不进轨道表：绑定与解绑是到点就生效的状态翻转，自建是真造出一个窗口。
+// 窗口那三件活（COMPONENTS.md §2）。前两件是把窗口的状态改掉——赋值，不是新动作：
+//   bindWindow   先写标题与匹配方式，最后把 ifBind 置真（顺序定了，播放器翻转时读到的是齐的）
+//   unbindWindow 把 ifBind 置假
+// selfGenerate 是真造一个窗口，那就发一个 spawn 事件。
 void compileWindowOp(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags) {
-    WindowOp op;
-    op.line = s.line;
-    op.col  = s.col;
-
     if (!s.hasObject || s.objectPath.size() != 2 || s.objectPath[1] != "window") {
         push(diags, Layer::wm, Level::error, 2063, s.line, s.col,
              "'" + s.head + "' targets a window component: '=> obj.window'");
         return;
     }
-    op.object = s.objectPath[0];
-    const ObjectDef* obj = world.find(op.object);
+    const std::string object = s.objectPath[0];
+    const ObjectDef*  obj    = world.find(object);
     if (!obj) {
         push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
-             "no such object '" + op.object + "'");
+             "no such object '" + object + "'");
         return;
     }
     if (!World::hasComponent(*obj, "window")) {
@@ -246,13 +277,9 @@ void compileWindowOp(const Stmt& s, const World& world, Program& prog, std::vect
     const Value* fuzzyV = nullptr;
     for (const Arg& a : s.args) {
         if (a.key.empty()) {
+            // 第一个位置参数是时刻，第二个是标题；再多就是写了不用，不报错
             if (!timeV)      timeV  = &a.value;
             else if (!titleV) titleV = &a.value;
-            else {
-                push(diags, Layer::wm, Level::error, 2066, a.value.line, a.value.col,
-                     "'" + s.head + "' takes a time and a title, nothing more");
-                return;
-            }
         } else if (a.key == "fuzzy") {
             fuzzyV = &a.value;
         } else {
@@ -265,42 +292,42 @@ void compileWindowOp(const Stmt& s, const World& world, Program& prog, std::vect
              "'" + s.head + "' needs a time: " + s.head + "(500ms, …)");
         return;
     }
-    if (!toAbsoluteMs(*timeV, ctx, op.time, diags)) return;
+    double at = 0.0;
+    if (!toAbsoluteMs(*timeV, ctx, at, diags)) return;
+
+    const std::string base = object + ".window.";
 
     if (s.head == "bindWindow") {
-        op.kind = WinOpKind::bind;
         if (!titleV || titleV->kind != VKind::str) {
             push(diags, Layer::wm, Level::error, 2066, s.line, s.col,
                  "bindWindow needs a title: bindWindow(500ms, \"窗口标题\")");
             return;
         }
-        op.title = titleV->text;
-        if (fuzzyV) {
-            if (fuzzyV->kind == VKind::ident)       op.fuzzy = (fuzzyV->text == "true");
-            else if (fuzzyV->kind == VKind::number) op.fuzzy = (fuzzyV->num != 0.0);
-            else {
-                push(diags, Layer::wm, Level::error, 2068, fuzzyV->line, fuzzyV->col,
-                     "'fuzzy' is true or false");
-                return;
-            }
+        bool fuzzy = false;
+        if (fuzzyV && !asBool(*fuzzyV, fuzzy)) {
+            push(diags, Layer::wm, Level::error, 2068, fuzzyV->line, fuzzyV->col,
+                 "'fuzzy' is true or false");
+            return;
         }
-    } else if (s.head == "unbindWindow") {
-        op.kind = WinOpKind::unbind;
-        if (titleV || fuzzyV) {
-            push(diags, Layer::wm, Level::warn, 3014, s.line, s.col,
-                 "unbindWindow takes only a time; the extra arguments do nothing");
-        }
-    } else {
-        op.kind = WinOpKind::spawn;
-        if (titleV || fuzzyV) {
-            push(diags, Layer::wm, Level::warn, 3014, s.line, s.col,
-                 "selfGenerate takes only a time; the window has no title to match");
-        }
+        emitSet(prog, at, base + "targetTitle", textVal(titleV->text), s);
+        emitSet(prog, at, base + "ifFuzzy", boolVal(fuzzy), s);
+        emitSet(prog, at, base + "ifBind", boolVal(true), s);
+        return;
     }
-    prog.wops.push_back(std::move(op));
+    if (s.head == "unbindWindow") {
+        emitSet(prog, at, base + "ifBind", boolVal(false), s);
+        return;
+    }
+    Event ev;
+    ev.time   = at;
+    ev.kind   = EventKind::spawn;
+    ev.object = object;
+    ev.line   = s.line;
+    ev.col    = s.col;
+    prog.events.push_back(std::move(ev));
 }
 
-// 初值表：v0.1 会被自己动到的叶子就这几个，先把默认值铺好（transformer 三个轴、window 的尺寸与偏移）
+// 初值表：每个对象此刻的样子。数按元组拆、布尔与字符串照写。
 void buildInits(const World& world, Program& prog) {
     for (const ObjectDef& o : world.objects) {
         const struct { const char* comp; const char* member; double def; } kLeaves[] = {
@@ -312,36 +339,39 @@ void buildInits(const World& world, Program& prog) {
             if (!World::hasComponent(o, l.comp)) continue;
             InitEntry e;
             e.path  = o.name + "." + l.comp + "." + l.member;
-            e.value = l.def;
+            e.value = numVal(l.def);
             // position 是元组给的：按 x/y/z 拆开取值
             if (const Value* v = o.init(l.comp, "position")) {
                 if ((v->kind == VKind::tuple || v->kind == VKind::params) && v->items.size() >= 1) {
                     const char   axis = l.member[9];   // "position." 之后那个字母
                     const size_t idx  = (axis == 'x') ? 0 : (axis == 'y' ? 1 : 2);
                     if (idx < v->items.size() && v->items[idx].kind == VKind::number) {
-                        e.value = v->items[idx].num;
+                        e.value = numVal(v->items[idx].num);
                         e.fromChart = true;
                     }
                 }
             }
-            prog.inits.push_back(e);
+            prog.inits.push_back(std::move(e));
         }
-        if (World::hasComponent(o, "window")) {
+
+        if (!World::hasComponent(o, "window")) continue;
+
+        {
             const char* names[] = {"height", "width"};
             const double defs[] = {480.0, 640.0};   // 谱面没给时的兜底
             for (int i = 0; i < 2; ++i) {
                 InitEntry e;
                 e.path  = o.name + ".window.size." + names[i];
-                e.value = defs[i];
+                e.value = numVal(defs[i]);
                 if (const Value* v = o.init("window", "size")) {
                     if ((v->kind == VKind::tuple || v->kind == VKind::params) &&
                         static_cast<size_t>(i) < v->items.size() &&
                         v->items[static_cast<size_t>(i)].kind == VKind::number) {
-                        e.value = v->items[static_cast<size_t>(i)].num;
+                        e.value = numVal(v->items[static_cast<size_t>(i)].num);
                         e.fromChart = true;
                     }
                 }
-                prog.inits.push_back(e);
+                prog.inits.push_back(std::move(e));
             }
 
             // displayOffset：窗口左上角相对 transformer.position 的像素偏移，默认 (0,0,0)
@@ -349,26 +379,110 @@ void buildInits(const World& world, Program& prog) {
             for (int i = 0; i < 3; ++i) {
                 InitEntry e;
                 e.path  = o.name + ".window.displayOffset." + offAxes[i];
-                e.value = 0.0;
+                e.value = numVal(0.0);
                 if (const Value* v = o.init("window", "displayOffset")) {
                     if ((v->kind == VKind::tuple || v->kind == VKind::params) &&
                         static_cast<size_t>(i) < v->items.size() &&
                         v->items[static_cast<size_t>(i)].kind == VKind::number) {
-                        e.value = v->items[static_cast<size_t>(i)].num;
+                        e.value = numVal(v->items[static_cast<size_t>(i)].num);
                         e.fromChart = true;
                     }
                 }
-                prog.inits.push_back(e);
+                prog.inits.push_back(std::move(e));
             }
+        }
+
+        // 窗口怎么活：一开始就写在对象上的状态。给了标题而 ifBind 是假，就只是"记着"、
+        // 不用它——不报错：参量是写不写、用不用的问题。
+        {
+            InitEntry e;
+            e.path  = o.name + ".window.ifBind";
+            e.value = boolVal(false);
+            if (const Value* v = o.init("window", "ifBind")) {
+                bool b = false;
+                if (asBool(*v, b)) { e.value = boolVal(b); e.fromChart = true; }
+            }
+            prog.inits.push_back(std::move(e));
+
+            InitEntry t;
+            t.path  = o.name + ".window.targetTitle";
+            t.value = textVal("");
+            if (const Value* v = o.init("window", "targetTitle")) {
+                if (v->kind == VKind::str) { t.value = textVal(v->text); t.fromChart = true; }
+            }
+            prog.inits.push_back(std::move(t));
+
+            InitEntry f;
+            f.path  = o.name + ".window.ifFuzzy";
+            f.value = boolVal(false);
+            if (const Value* v = o.init("window", "ifFuzzy")) {
+                bool b = false;
+                if (asBool(*v, b)) { f.value = boolVal(b); f.fromChart = true; }
+            }
+            prog.inits.push_back(std::move(f));
         }
     }
 }
 
+void setIn(Frame& frame, const std::string& path, const Val& value) {
+    for (auto& kv : frame) {
+        if (kv.first == path) {
+            kv.second = value;
+            return;
+        }
+    }
+    frame.emplace_back(path, value);
+}
+
 } // namespace
 
-double trackValue(const Track& tr, double t) {
-    if (tr.kind == TrackKind::set) return tr.to;
+Val numVal(double v) {
+    Val x;
+    x.kind = ValKind::num;
+    x.num  = v;
+    return x;
+}
 
+Val boolVal(bool v) {
+    Val x;
+    x.kind = ValKind::boo;
+    x.boo  = v;
+    return x;
+}
+
+Val textVal(std::string s) {
+    Val x;
+    x.kind = ValKind::text;
+    x.text = std::move(s);
+    return x;
+}
+
+bool sameVal(const Val& a, const Val& b) {
+    if (a.kind != b.kind) return false;
+    switch (a.kind) {
+    case ValKind::num:  return a.num == b.num;
+    case ValKind::boo:  return a.boo == b.boo;
+    case ValKind::text: return a.text == b.text;
+    }
+    return false;
+}
+
+std::string valText(const Val& v) {
+    switch (v.kind) {
+    case ValKind::num: {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%g", v.num);
+        return buf;
+    }
+    case ValKind::boo:
+        return v.boo ? "true" : "false";
+    case ValKind::text:
+        return "\"" + v.text + "\"";
+    }
+    return "?";
+}
+
+double trackValue(const Track& tr, double t) {
     const double span = tr.end - tr.start;
     double u = (span <= 0.0) ? 1.0 : (t - tr.start) / span;
     u = u < 0.0 ? 0.0 : (u > 1.0 ? 1.0 : u);
@@ -377,66 +491,43 @@ double trackValue(const Track& tr, double t) {
     return evalExpr(tr.expr, t, u);
 }
 
-std::vector<std::pair<std::string, double>> sampleAt(const Program& prog, double t) {
-    std::vector<std::pair<std::string, double>> out;
+Frame sampleAt(const Program& prog, double t) {
+    Frame out;
+    out.reserve(prog.inits.size() + prog.tracks.size());
     for (const InitEntry& e : prog.inits) out.emplace_back(e.path, e.value);
 
-    for (const Track& tr : prog.tracks) {
-        if (t < tr.start) continue;      // 还没开始：不动它
-        const double v = trackValue(tr, t);
-        bool hit = false;
-        for (auto& kv : out) {
-            if (kv.first == tr.pathText) {
-                kv.second = v;
-                hit = true;
-                break;
-            }
+    for (const Event& ev : prog.events) {
+        if (ev.time > t) break;                 // 事件表按时刻排好，后面的都不用看
+        if (ev.kind == EventKind::track) {
+            if (ev.track < 0 || static_cast<size_t>(ev.track) >= prog.tracks.size()) continue;
+            const Track& tr = prog.tracks[static_cast<size_t>(ev.track)];
+            setIn(out, tr.pathText, numVal(trackValue(tr, t)));
+        } else if (ev.kind == EventKind::set) {
+            setIn(out, ev.path, ev.value);
         }
-        if (!hit) out.emplace_back(tr.pathText, v);
     }
     return out;
+}
+
+double numAt(const Frame& frame, const std::string& path, double def) {
+    for (const auto& kv : frame) {
+        if (kv.first != path) continue;
+        return kv.second.kind == ValKind::num ? kv.second.num : def;
+    }
+    return def;
+}
+
+const Val* valAt(const Frame& frame, const std::string& path) {
+    for (const auto& kv : frame) {
+        if (kv.first == path) return &kv.second;
+    }
+    return nullptr;
 }
 
 void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
                   Program& prog, std::vector<Diag>& diags) {
     prog.objects = world.objects;
     buildInits(world, prog);
-
-    // attach 时给了 targetTitle，就等于在 0 时刻 bindWindow(标题, 精确匹配)：
-    // 谱面说"我要驱动这个窗口"，不必再写一条动词；后头想换人，用动词改。
-    // ifBind 是状态量，写 false 又给标题是自相矛盾，直接说清楚。
-    for (const ObjectDef& o : world.objects) {
-        if (!World::hasComponent(o, "window")) continue;
-        const Value* bindV = o.init("window", "ifBind");
-        bool wantsBind = false;
-        if (bindV) {
-            if (bindV->kind == VKind::ident)       wantsBind = (bindV->text == "true");
-            else if (bindV->kind == VKind::number) wantsBind = (bindV->num != 0.0);
-        }
-        const Value* titleV = o.init("window", "targetTitle");
-        const bool hasTitle = titleV && titleV->kind == VKind::str && !titleV->text.empty();
-        if (!hasTitle) {
-            if (wantsBind) {
-                push(diags, Layer::wm, Level::error, 2064, bindV->line, bindV->col,
-                     "object '" + o.name + "' says ifBind but gives no targetTitle");
-            }
-            continue;
-        }
-        if (bindV && !wantsBind) {
-            push(diags, Layer::wm, Level::error, 2065, titleV->line, titleV->col,
-                 "object '" + o.name + "' gives targetTitle but ifBind is false");
-            continue;
-        }
-        WindowOp op;
-        op.kind  = WinOpKind::bind;
-        op.time  = 0.0;
-        op.object = o.name;
-        op.title = titleV->text;
-        op.fuzzy = false;
-        op.line  = titleV->line;
-        op.col   = titleV->col;
-        prog.wops.push_back(std::move(op));
-    }
 
     bool afterBegin = false;
     for (const Stmt& s : stmts) {
@@ -482,13 +573,7 @@ void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymT
         }
     }
 
-    prog.events.clear();
-    for (size_t i = 0; i < prog.tracks.size(); ++i) {
-        Event ev;
-        ev.time  = prog.tracks[i].start;
-        ev.track = static_cast<int>(i);
-        prog.events.push_back(ev);
-    }
+    // 事件按时刻排；同一刻保持书写顺序（顺序就是语义，不去猜依赖）
     std::stable_sort(prog.events.begin(), prog.events.end(),
                      [](const Event& a, const Event& b) { return a.time < b.time; });
 }

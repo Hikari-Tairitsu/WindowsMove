@@ -48,12 +48,16 @@ const wm::Track* findTrack(const wm::Program& prog, const std::string& path) {
     return nullptr;
 }
 
-// 取样表里某个参数的值；没有就是 NaN
+// 取样表里某个参数的值；没有（或不是数）就是 NaN
 double sample(const wm::Program& prog, double t, const std::string& path) {
-    for (const auto& kv : wm::sampleAt(prog, t)) {
-        if (kv.first == path) return kv.second;
-    }
-    return std::nan("");
+    return wm::numAt(wm::sampleAt(prog, t), path, std::nan(""));
+}
+
+// 取样表里某个参数的类型化值
+wm::Val valOf(const wm::Program& prog, double t, const std::string& path) {
+    const wm::Frame frame = wm::sampleAt(prog, t);
+    const wm::Val* v = wm::valAt(frame, path);
+    return v ? *v : wm::Val{};
 }
 
 bool hasCode(const std::vector<wm::Diag>& diags, int code) {
@@ -61,6 +65,27 @@ bool hasCode(const std::vector<wm::Diag>& diags, int code) {
         if (d.code == code) return true;
     }
     return false;
+}
+
+int countLevel(const std::vector<wm::Diag>& diags, wm::Level level) {
+    int n = 0;
+    for (const wm::Diag& d : diags) {
+        if (d.level == level) ++n;
+    }
+    return n;
+}
+
+int countKind(const wm::Program& prog, wm::EventKind kind) {
+    int n = 0;
+    for (const wm::Event& e : prog.events) {
+        if (e.kind == kind) ++n;
+    }
+    return n;
+}
+
+bool sameEvent(const wm::Event& a, const wm::Event& b) {
+    return a.time == b.time && a.kind == b.kind && a.track == b.track && a.path == b.path &&
+           wm::sameVal(a.value, b.value) && a.object == b.object;
 }
 
 std::string tempPath() {
@@ -122,8 +147,13 @@ selfGenerate(2s) => card.window
             t.near("1.5s -> 1500ms", th->end - th->start, 1500.0);
             t.near("from-to halfway", trackValue(*th, 750.0), 0.5);
         }
-        t.near("events = tracks", static_cast<double>(L.prog.events.size()),
+        // 一条轨道一个 track 事件；窗口那两件事另算，不占轨道的数
+        t.near("one track event per track", static_cast<double>(countKind(L.prog, EventKind::track)),
                static_cast<double>(L.prog.tracks.size()));
+        t.near("bindWindow writes three values", static_cast<double>(countKind(L.prog, EventKind::set)),
+               3.0);
+        t.near("selfGenerate writes one spawn", static_cast<double>(countKind(L.prog, EventKind::spawn)),
+               1.0);
         // 窗口左上角 = position + displayOffset：偏移是 attach 时给的像素，不是比例
         t.near("displayOffset.x from the chart", sample(L.prog, 0.0, "card.window.displayOffset.x"), -150.0);
         t.near("displayOffset.y from the chart", sample(L.prog, 0.0, "card.window.displayOffset.y"), -200.0);
@@ -133,8 +163,8 @@ selfGenerate(2s) => card.window
         t.near("position.y defaults to 0", sample(L.prog, 0.0, "bare.transformer.position.y"), 0.0);
     }
 
-    // ---- 1b. 窗口怎么活：三条动词进 wops 表，不占轨道 ----
-    std::printf("[1b] window ops\n");
+    // ---- 1b. 窗口怎么活：不是第四种事件，只是三个值的赋值 ----
+    std::printf("[1b] window state is assignments\n");
     {
         const Loaded L = loadSource(R"A(
 #lang 1
@@ -152,30 +182,56 @@ begin
 bindWindow(500ms, "wm01test", fuzzy:true) => card.window
 selfGenerate(2s) => card.window
 unbindWindow(3s) => card.window
-)A", "selftest:wops", kernel);
+)A", "selftest:winstate", kernel);
 
         t.truth("chart E compiles clean", errorCount(L.diags) == 0);
-        // attach 时给了 targetTitle 就等于 0 时刻精确绑定；三处加起来 5 条
-        t.near("window ops counted", static_cast<double>(L.prog.wops.size()), 5.0);
-        if (L.prog.wops.size() == 5) {
-            const wm::WindowOp& hint = L.prog.wops[0];
-            t.truth("targetTitle at attach binds at 0, exact",
-                    hint.kind == wm::WinOpKind::bind && hint.time == 0.0 && !hint.fuzzy &&
-                        hint.object == "hint" && hint.title == "wm01test");
-            t.truth("ifBind:true with a title also binds",
-                    L.prog.wops[1].object == "mute" && L.prog.wops[1].kind == wm::WinOpKind::bind);
-            const wm::WindowOp& bind = L.prog.wops[2];
-            t.truth("bindWindow keeps time, title, fuzzy",
-                    bind.kind == wm::WinOpKind::bind && bind.time == 500.0 &&
-                        bind.title == "wm01test" && bind.fuzzy && bind.object == "card");
-            t.truth("selfGenerate is a spawn op",
-                    L.prog.wops[3].kind == wm::WinOpKind::spawn && L.prog.wops[3].time == 2000.0);
-            t.truth("unbindWindow is an unbind op",
-                    L.prog.wops[4].kind == wm::WinOpKind::unbind && L.prog.wops[4].time == 3000.0);
-        }
-        // 窗口动词不产轨道：card 上只有 position 那两条，一条都不来自 wops
         t.near("window verbs make no tracks", static_cast<double>(L.prog.tracks.size()), 0.0);
-        t.near("wops stretch the play length", programDuration(L.prog), 3000.0);
+        // bind 三条（标题、匹配方式、开关）+ unbind 一条
+        t.near("set events: title, fuzzy, bind, unbind", static_cast<double>(countKind(L.prog, EventKind::set)), 4.0);
+        t.near("one spawn", static_cast<double>(countKind(L.prog, EventKind::spawn)), 1.0);
+
+        const wm::Event* first = nullptr;
+        for (const wm::Event& e : L.prog.events) {
+            if (e.kind == EventKind::set) { first = &e; break; }
+        }
+        bool orderOk = false;
+        if (first != nullptr && L.prog.events.size() >= 3) {
+            const wm::Event& a = *first;
+            const wm::Event& b = L.prog.events[1];
+            const wm::Event& c = L.prog.events[2];
+            orderOk = a.time == 500.0 && a.path == "card.window.targetTitle" &&
+                      a.value.kind == ValKind::text && a.value.text == "wm01test" &&
+                      b.path == "card.window.ifFuzzy" && b.value.kind == ValKind::boo && b.value.boo &&
+                      c.path == "card.window.ifBind" && c.value.kind == ValKind::boo && c.value.boo;
+        }
+        t.truth("bind writes title, then fuzzy, then the switch", orderOk);
+
+        // 三个值一起读，才知道"这一刻它要绑谁"
+        const Val bind = valOf(L.prog, 600.0, "card.window.ifBind");
+        t.truth("ifBind is true at 600ms", bind.kind == ValKind::boo && bind.boo);
+        const Val title = valOf(L.prog, 600.0, "card.window.targetTitle");
+        t.truth("targetTitle is the chart's title", title.kind == ValKind::text && title.text == "wm01test");
+        const Val fuzzy = valOf(L.prog, 600.0, "card.window.ifFuzzy");
+        t.truth("ifFuzzy follows the verb", fuzzy.kind == ValKind::boo && fuzzy.boo);
+        t.truth("nothing is bound before its time",
+                valOf(L.prog, 400.0, "card.window.ifBind").kind == ValKind::boo &&
+                    !valOf(L.prog, 400.0, "card.window.ifBind").boo);
+        t.truth("unbind clears the switch",
+                valOf(L.prog, 3000.0, "card.window.ifBind").kind == ValKind::boo &&
+                    !valOf(L.prog, 3000.0, "card.window.ifBind").boo);
+        t.truth("unbind keeps the title written",
+                valOf(L.prog, 3000.0, "card.window.targetTitle").text == "wm01test");
+
+        // 标题写在对象上、ifBind 是假：记着，不用它。这是"写不写"的问题，不是错
+        const Val hintBind = valOf(L.prog, 0.0, "hint.window.ifBind");
+        const Val hintTitle = valOf(L.prog, 0.0, "hint.window.targetTitle");
+        t.truth("a title without ifBind just sits there, asleep",
+                hintBind.kind == ValKind::boo && !hintBind.boo &&
+                    hintTitle.kind == ValKind::text && hintTitle.text == "wm01test");
+        const Val muteBind = valOf(L.prog, 0.0, "mute.window.ifBind");
+        t.truth("ifBind:true at attach means bound from t=0",
+                muteBind.kind == ValKind::boo && muteBind.boo);
+        t.near("spawn stretches the play length", programDuration(L.prog), 3000.0);
     }
 
     // ---- 2. 表达式：t / u、平移、夹取、到点就改 ----
@@ -193,6 +249,8 @@ animate(0ms, 1000ms, expr:$sinein(u)$0.25) => card.transformer.position.y
 animate(0ms, 1000ms, expr:$t$100) => card.transformer.position.z
 animate(0ms, 1000ms, from:0, to:10) => card.window.size.height
 card.window.size.width =()= 500ms 300
+card.window.ifBind =()= 700ms true
+card.window.targetTitle =()= 800ms "later"
 )A", "selftest:expr", kernel);
 
         t.truth("chart B compiles clean", errorCount(L.diags) == 0);
@@ -225,9 +283,14 @@ card.window.size.width =()= 500ms 300
         t.near("set applies at its time", sample(L.prog, 500.0, "card.window.size.width"), 300.0);
         t.near("set does not reach back", sample(L.prog, 400.0, "card.window.size.width"), 640.0);
         t.near("init from attach is kept", sample(L.prog, 0.0, "card.window.size.width"), 640.0);
+        // 赋值能给的不只是数：布尔与字符串一样是"到点就改"
+        const Val b = valOf(L.prog, 700.0, "card.window.ifBind");
+        t.truth("=()= can set a boolean", b.kind == ValKind::boo && b.boo);
+        const Val s = valOf(L.prog, 800.0, "card.window.targetTitle");
+        t.truth("=()= can set a string", s.kind == ValKind::text && s.text == "later");
     }
 
-    // ---- 3. 该报的错要报出来 ----
+    // ---- 3. 该报的错要报出来；"写不写、用不用"不是错 ----
     std::printf("[3] diagnostics\n");
     {
         const Loaded both = loadSource(R"A(
@@ -263,24 +326,6 @@ bindWindow(0ms, "x") => card.transformer
 )A", "selftest:target", kernel);
         t.truth("binding a non-window is WM2063", hasCode(wrongTarget.diags, 2063));
 
-        const Loaded noTitle = loadSource(R"A(
-#lang 1
-generateObject(card){
-  attachComponent(window, ifBind:true)
-}
-begin
-)A", "selftest:notitle", kernel);
-        t.truth("ifBind without targetTitle is WM2064", hasCode(noTitle.diags, 2064));
-
-        const Loaded contradict = loadSource(R"A(
-#lang 1
-generateObject(card){
-  attachComponent(window, ifBind:false, targetTitle:"x")
-}
-begin
-)A", "selftest:contradict", kernel);
-        t.truth("targetTitle with ifBind:false is WM2065", hasCode(contradict.diags, 2065));
-
         // 位置参数按位置读：第一个是时间，写个字符串进去就是"时间必须是数"
         const Loaded titleFirst = loadSource(R"A(
 #lang 1
@@ -301,9 +346,44 @@ begin
 bindWindow(0ms, fuzzy:true) => card.window
 )A", "selftest:notitle2", kernel);
         t.truth("bindWindow without a title is WM2066", hasCode(noTitleAgain.diags, 2066));
+
+        // 下面三条是"参量只是写不写、用不用"：都不该出声
+        const Loaded ifBindOnly = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window, ifBind:true)
+}
+begin
+)A", "selftest:ifbindonly", kernel);
+        t.truth("ifBind without a title is not an error", errorCount(ifBindOnly.diags) == 0);
+
+        const Loaded titleAsleep = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window, ifBind:false, targetTitle:"x")
+}
+begin
+)A", "selftest:asleep", kernel);
+        t.truth("targetTitle with ifBind:false is not an error",
+                errorCount(titleAsleep.diags) == 0);
+        t.truth("and it really stays unbound",
+                valOf(titleAsleep.prog, 0.0, "card.window.ifBind").kind == ValKind::boo &&
+                    !valOf(titleAsleep.prog, 0.0, "card.window.ifBind").boo);
+
+        const Loaded extraArgs = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window)
+}
+begin
+unbindWindow(500ms, "随便写") => card.window
+selfGenerate(1s, "也随便") => card.window
+)A", "selftest:extra", kernel);
+        t.truth("extra arguments are unused, not an error",
+                errorCount(extraArgs.diags) == 0 && countLevel(extraArgs.diags, Level::warn) == 0);
     }
 
-    // ---- 4. .wmb 写出去再读回来，数值不许变 ----
+    // ---- 4. .wmb 写出去再读回来，字段不许变 ----
     std::printf("[4] wmb round trip\n");
     {
         const Loaded L = loadSource(R"A(
@@ -316,7 +396,10 @@ begin
 animate(0ms, 1000ms, expr:$cubicout(u)$) => card.transformer.position.x
 animate(0ms, 1000ms, from:0, to:10) => card.window.size.height
 card.window.size.width =()= 500ms 300
+card.window.ifBind =()= 600ms true
+card.window.targetTitle =()= 650ms "wm01test"
 bindWindow(700ms, "wm01test", fuzzy:true) => card.window
+selfGenerate(900ms) => card.window
 )A", "selftest:wmb", kernel);
         t.truth("chart D compiles clean", errorCount(L.diags) == 0);
 
@@ -337,42 +420,41 @@ bindWindow(700ms, "wm01test", fuzzy:true) => card.window
                        static_cast<double>(L.prog.events.size()));
                 t.near("inits survive", static_cast<double>(back.inits.size()),
                        static_cast<double>(L.prog.inits.size()));
+
                 bool initsSame = back.inits.size() == L.prog.inits.size();
                 if (initsSame) {
                     for (size_t i = 0; i < back.inits.size(); ++i) {
                         const InitEntry& a = L.prog.inits[i];
                         const InitEntry& b = back.inits[i];
-                        if (a.path != b.path || a.value != b.value || a.fromChart != b.fromChart) {
+                        if (a.path != b.path || a.fromChart != b.fromChart ||
+                            !sameVal(a.value, b.value)) {
                             initsSame = false;
                             break;
                         }
                     }
                 }
-                // --compile 与 --dump 要一字不差，靠的就是 fromChart 也存进了文件
+                // --compile 与 --dump 要一字不差，靠的就是 fromChart 与值类型都进了文件
                 t.truth("init entries match field by field", initsSame);
-                t.near("window ops survive", static_cast<double>(back.wops.size()),
-                       static_cast<double>(L.prog.wops.size()));
-                bool opsSame = back.wops.size() == L.prog.wops.size();
-                if (opsSame) {
-                    for (size_t i = 0; i < back.wops.size(); ++i) {
-                        const WindowOp& a = L.prog.wops[i];
-                        const WindowOp& b = back.wops[i];
-                        if (a.time != b.time || a.kind != b.kind || a.object != b.object ||
-                            a.title != b.title || a.fuzzy != b.fuzzy) {
-                            opsSame = false;
+
+                bool eventsSame = back.events.size() == L.prog.events.size();
+                if (eventsSame) {
+                    for (size_t i = 0; i < back.events.size(); ++i) {
+                        if (!sameEvent(L.prog.events[i], back.events[i])) {
+                            eventsSame = false;
                             break;
                         }
                     }
                 }
-                t.truth("window op fields match field by field", opsSame);
-                const double times[4] = {0.0, 400.0, 500.0, 1000.0};
+                t.truth("event fields match field by field", eventsSame);
+
+                const double times[5] = {0.0, 400.0, 600.0, 700.0, 1000.0};
                 for (double at : times) {
                     const auto a = sampleAt(L.prog, at);
                     const auto b = sampleAt(back, at);
                     bool same = (a.size() == b.size());
                     if (same) {
                         for (size_t i = 0; i < a.size(); ++i) {
-                            if (a[i].first != b[i].first || a[i].second != b[i].second) {
+                            if (a[i].first != b[i].first || !sameVal(a[i].second, b[i].second)) {
                                 same = false;
                                 break;
                             }
@@ -387,7 +469,7 @@ bindWindow(700ms, "wm01test", fuzzy:true) => card.window
         }
     }
 
-    // ---- 5. 同一份谱面编译两次，结果必须一样 ----
+    // ---- 5. 同一份谱面编译两次，结果必须一样；事件按时刻有序 ----
     std::printf("[5] determinism\n");
     {
         const char* src = R"A(
@@ -401,7 +483,8 @@ animate(500ms, 1s, from:1, to:0) => a.transformer.position.x
 )A";
         const Loaded one = loadSource(src, "selftest:det", kernel);
         const Loaded two = loadSource(src, "selftest:det", kernel);
-        bool same = one.prog.tracks.size() == two.prog.tracks.size();
+        bool same = one.prog.tracks.size() == two.prog.tracks.size() &&
+                    one.prog.events.size() == two.prog.events.size();
         if (same) {
             for (size_t i = 0; i < one.prog.tracks.size(); ++i) {
                 const Track& x = one.prog.tracks[i];
@@ -413,10 +496,24 @@ animate(500ms, 1s, from:1, to:0) => a.transformer.position.x
                 }
             }
         }
+        if (same) {
+            for (size_t i = 0; i < one.prog.events.size(); ++i) {
+                if (!sameEvent(one.prog.events[i], two.prog.events[i])) {
+                    same = false;
+                    break;
+                }
+            }
+        }
         t.truth("two compiles agree", same);
         t.near("two tracks, one parameter", static_cast<double>(one.prog.tracks.size()), 2.0);
         t.near("the second track wins at 600ms",
                sample(one.prog, 600.0, "a.transformer.position.x"), 0.8);
+
+        bool sorted = true;
+        for (size_t i = 1; i < one.prog.events.size(); ++i) {
+            if (one.prog.events[i].time < one.prog.events[i - 1].time) sorted = false;
+        }
+        t.truth("events come out sorted by time", sorted);
     }
 
     std::printf("\n%d passed, %d failed\n", t.pass, t.fail);
