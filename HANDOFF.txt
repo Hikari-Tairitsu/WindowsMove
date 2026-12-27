@@ -6314,3 +6314,101 @@ version 2 升到 **version 3**。
    9：渲染器按四条职责重写（推进游标 / 算值 / 比目标与现状 / 施加差异），目标后端化，顺手把 `ifShow` 接上；
    10：预处理器独立成 `pre/`，`ObjectDef` / `Expr` 搬进缓冲区；
    11：生成器等你的说明。
+================================================================================
+第 9 批：生成器 —— .wma 与自播 exe（2026-12-27）
+================================================================================
+
+一、用户给的定调（原话）
+  「缓冲区之后，所有东西都只有值，所以可以很容易包装成纯采样表，文件后缀就叫 .wma，
+    同时也可以包装成 .exe，点开就和当前运行结果一致。这是生成器。」
+
+  推论（本批全部设计都从这来）：
+    - 生成器 = 缓冲区的下游，不在播放链路上（渲染器不 include 它）。
+    - "只有值"意味着渲染器不该再看见事件——它只需要"t 时刻的整帧"。
+
+二、本批落地的代码
+
+  新增 buffer/wma.h + buffer/wma.cpp
+    数据：SampledObject{name,hasWindow,arranged}、SampleChannel{path,kind,grid,marks}、
+          OwnWindow{object,start}、Sampled{duration,step,objects,channels,ownWindows}
+    函数：bake(prog, stepMs)、sampleAt(Sampled, t)、writeWma、readWma、readWmaFromMemory
+    两种通道：数字 = 等间隔网格（t = i*step，线性插值，末格收住 duration）；
+             bool/text = 变化点（首个必为 t=0，取值往前找最后一条）
+    网格对齐：cells = ceil(duration/step)，然后 step = duration/cells，末格正好落在 duration
+
+  新增 gen/gen.h + gen/gen.cpp（目录 gen/ 至此真正存在）
+    bakeToWma(prog, stepMs, outPath)   编译产物 → 表
+    packExe(wmaPath, outExe)           复制自身 + 追加表 + 24B trailer（offset u64 / size u64 / "WMEXE1\0\0"）
+    loadEmbedded(image,size,sm)        从内存映像认尾部表
+    embeddedSample(sm)                 读自己这份 exe，无参启动时用
+    安全性：PE 只看 PE 头里的映像大小，尾巴不碰；运行中只读自身、写副本
+
+  改 render/render.h + render.cpp（行为重构，能力增加）
+    新增 struct RenderInput { objects, at(t), duration, ownWindows }
+    inputFromProgram(prog) / inputFromSampled(sm)
+    play(in, fallbackTitle, durationMs, err)  —— 唯一的播放循环
+    playProgram / playSampled 变成两行薄封装
+    playHeadless(Program) / playHeadless(Sampled) 两个重载
+    循环结构：每帧 frame = at(t) → 每槽 readWant → applyWant（命中即早返回）
+             → 到点的 spawn 造一次自建窗口 → 有句柄的 SetWindowPos(rectOf(frame)) → pump
+    撤掉：事件游标（prog.events 的游标 + 排序假设）、dirty 槽表
+    新增：Slot.arranged / Slot.spawned / triedTitle+triedFuzzy+triedAt（绑不上时 250ms 退避）
+    修缺陷：ifBind=false 原来会连自建窗口一起拆掉 —— 改成只 releaseBound()，自建窗口只听 spawn
+
+  改 app/main.cpp
+    kVersion = 0.1.0-batch9
+    新命令：--bake <chart.wmc> <out.wma> [stepMs]（默认 10）
+            --pack <in.wma> <out.exe>
+    --play 认 .wma（有窗口事就真播，没有就 headless 打印）
+    --dump 认 .wma（dumpSampled：对象表 / 自建窗口表 / 每条通道的范围或变化点）
+    无参启动：先试 embeddedSample()，认得就播（这就是打包体的入口），否则打 usage
+    usage 抬头改成 "batch 9 (sampled tables)"
+
+  改 app/selftest.cpp：73 → 88 条
+    tempPath() 拆出 tempPathOf(name)
+    新增 [6] sampled table 一组 15 条：时长/步长、动参、静参、六个时刻逐参数与 sampleAt(prog) 相等、
+    布尔仍是布尔、写/读往返（步长、通道数、四个时刻每个值）、selfGenerate → ownWindows 一条、
+    arranged 为真
+
+  改 v01/build.bat
+    注释加一行 gen\；/I 加 "%~dp0src\gen"；源文件加 buffer\wma.cpp、gen\gen.cpp
+
+三、文档
+  新增 docs/WMA.md（约 150 行）：两种通道为什么分开、字节布局（五段）、元信息各管什么、
+    exe 打包的 trailer 布局与两条现实限制（无命令行标题 / 重采样抹平尖角）、四条命令、一致性怎么保证
+  改 docs/PLAYER.md
+    §5 重写：职责三条（每帧取值 / 比目标与现状 / 施加差异），输入只剩 RenderInput，
+       明确"批次 9 撤掉事件游标与脏槽表"及其理由，写明 ifBind 不管自建窗口、绑不上 250ms 退避，
+       ifShow 仍未接（排批次 11）
+    §6 从"待定"改成定稿：两种产物（.wma / .exe）、命令表、两条硬边界、两条已知限制
+    §8 目录：buffer/ 加 wma.*，gen/ 由"待建"变 gen.*
+    §9 批次表重排：9 = 每帧读值 + 生成器；10 = 预处理器归位 + ObjectDef/Expr 搬家；11 = ifShow 等窗口参数
+    §10 加一行指向 docs/WMA.md
+  改 CHANGELOG.md：顶部新增「2026-12-27 · 生成器：.wma 与自播 exe」（无破坏性）
+
+四、验收（全部实跑）
+  构建：v01build28/29/30/31.out，exit 0（/W4 /WX 干净）
+  --selftest：88 passed, 0 failed
+  --bake slide.wmc → 6000ms / 10ms 一格 / 11 通道 / 0 自建窗口，38957 B
+  --dump sw9.wma：对象 panel window:yes arranged:yes、own window at 0ms、
+     11 条通道（position.x 0.3..0.7、size.width 300..600、ifBind bool 1 mark、targetTitle text 1 mark）
+  table 真播（selfwin）：0.7s L=504 T=216 W=370 H=300 → 1.9s L=711 T=216 W=492 H=300
+  pack → wm9pack.exe（667118 B，表 10198 B）；双击无参：
+     0.7s L=505 T=216 W=371 H=300 → 1.9s L=712 T=216 W=492 H=300（与 table 轨一致，差 1px 是采样相位）
+  table 真播（bind）：baseline L=119 T=127 1168×624 → 0.7s 435,76 640×480 → 1.4s 622,155 → 播完精确复原
+  .wmb 回归（bind.wmb）：baseline 145,152 1168×624 → 0.7s 436,76 → 1.4s 631,158 → 精确复原
+
+五、踩坑
+  - ifBind=false 拆自建窗口：旧实现"脏了才施加"，所以没暴露；改成每帧比对后立刻现形。
+    教训：从"事件驱动"改成"每帧比对"时，要把每个 early-return 分支的语义重新审一遍。
+  - 自建窗口探测必须用 Add-Type 编个 C# 静态类（PowerShell 闭包 delegate 收不到结果）。
+  - --play 一个"谱面自己安排了窗口"的表时不会退回 headless（arranged=true 就走真播），
+    想核对数值请用 --dump 或 --at。
+
+六、下一步（未做 / 待定）
+  - window.ifShow 接进渲染循环（批 11 的第一件）
+  - pre/ 真正独立、ObjectDef 与 Expr 搬进 buffer（批 10）
+  - .wma 的 stepMs 默认 10ms 是我定的，用户还没表态；表大小 = 通道数 × (duration/step + 1) × 8B
+  - ownWindows 目前每对象只记第一条 spawn；将来多次生成/销毁要改成按时刻排序的序列
+  - 打包体无法传标题这件事，需要用户确认可接受（谱面必须自己 bind 或 selfGenerate）
+  - .exe 打包只适用于 wm01.exe 自身；若将来要独立 loader，得另起一个宿主

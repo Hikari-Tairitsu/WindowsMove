@@ -11,6 +11,7 @@
 #include "pipeline.h"
 #include "render.h"
 #include "wmb.h"
+#include "wma.h"
 
 namespace {
 
@@ -88,16 +89,20 @@ bool sameEvent(const wm::Event& a, const wm::Event& b) {
            wm::sameVal(a.value, b.value) && a.object == b.object;
 }
 
-std::string tempPath() {
+std::string tempPathOf(const char* name) {
     char* dir = nullptr;
     size_t len = 0;
     if (_dupenv_s(&dir, &len, "TEMP") != 0 || dir == nullptr) {
-        return "wm01-selftest.wmb";
+        return std::string(name);
     }
     std::string base(dir);
     std::free(dir);
     if (base.empty()) base = ".";
-    return base + "\\wm01-selftest.wmb";
+    return base + "\\" + name;
+}
+
+std::string tempPath() {
+    return tempPathOf("wm01-selftest.wmb");
 }
 
 } // namespace
@@ -514,6 +519,103 @@ animate(500ms, 1s, from:1, to:0) => a.transformer.position.x
             if (one.prog.events[i].time < one.prog.events[i - 1].time) sorted = false;
         }
         t.truth("events come out sorted by time", sorted);
+    }
+
+    // ---- 6. 采样表：烘出来的表必须和现算的值一致，存下去再读回来也一样 ----
+    std::printf("[6] sampled table\n");
+    {
+        const char* src = R"A(
+#lang 1
+generateObject(p){
+  attachComponent(transformer, position:(0.1, 0.2, 0))
+  attachComponent(window, size:(200, 300), displayOffset:(-100, -150, 0))
+}
+begin
+animate(0ms, 400ms, from:0, to:1) => p.transformer.position.x
+animate(200ms, 600ms, from:300, to:500) => p.window.size.width
+)A";
+        const Loaded L = loadSource(src, "selftest:wma", kernel);
+        t.truth("chart compiles for baking", errorCount(L.diags) == 0);
+
+        const Sampled sm = bake(L.prog, 10.0);
+        const double duration = programDuration(L.prog);
+        t.near("table duration", sm.duration, duration);
+        t.near("table step", sm.step, 10.0);
+        t.near("table keeps the moving parameter",
+               numAt(sampleAt(sm, 200.0), "p.transformer.position.x", std::nan("")), 0.5);
+        t.near("table keeps the still parameter",
+               numAt(sampleAt(sm, 550.0), "p.window.size.width", std::nan("")), 475.0);
+
+        bool agree = true;
+        const double times[6] = {0.0, 100.0, 200.0, 250.0, 400.0, 600.0};
+        for (double at : times) {
+            const Frame a = sampleAt(L.prog, at);
+            const Frame b = sampleAt(sm, at);
+            for (const auto& kv : a) {
+                if (kv.second.kind != ValKind::num) continue;
+                if (std::fabs(numAt(b, kv.first, std::nan("")) - kv.second.num) > 1e-9) {
+                    agree = false;
+                    break;
+                }
+            }
+            if (!agree) break;
+        }
+        t.truth("baked numbers follow the chart", agree);
+
+        const Frame f300 = sampleAt(sm, 300.0);
+        const Val*  flag = valAt(f300, "p.window.ifBind");
+        t.truth("flags stay flags in a table", flag != nullptr && flag->kind == ValKind::boo);
+
+        const std::string path = tempPathOf("wm01-selftest.wma");
+        std::string err;
+        t.truth("table writes", writeWma(sm, path, err));
+        Sampled back;
+        const bool read = readWma(path, back, err);
+        t.truth("table reads back", read);
+        std::remove(path.c_str());
+
+        t.near("round trip keeps the step", back.step, sm.step);
+        t.near("round trip keeps the channel count",
+               static_cast<double>(back.channels.size()),
+               static_cast<double>(sm.channels.size()));
+        bool sameVals = true;
+        const double at2[4] = {0.0, 130.0, 380.0, 520.0};
+        for (double at : at2) {
+            const Frame a = sampleAt(sm, at);
+            const Frame b = sampleAt(back, at);
+            if (a.size() != b.size()) {
+                sameVals = false;
+                break;
+            }
+            for (size_t i = 0; i < a.size(); ++i) {
+                if (a[i].first != b[i].first || !sameVal(a[i].second, b[i].second)) {
+                    sameVals = false;
+                    break;
+                }
+            }
+            if (!sameVals) break;
+        }
+        t.truth("round trip keeps every value", sameVals);
+
+        // 自建窗口在表里只剩"谁、什么时候"——渲染器不需要知道别的
+        const Loaded W2 = loadSource(R"A(
+#lang 1
+generateObject(own){
+  attachComponent(transformer, position:(0.5, 0.5, 0))
+  attachComponent(window, size:(100, 100))
+}
+begin
+selfGenerate(150ms) => own.window
+)A", "selftest:wma2", kernel);
+        const Sampled s2 = bake(W2.prog, 10.0);
+        t.near("own window counted", static_cast<double>(s2.ownWindows.size()), 1.0);
+        t.near("own window time",
+               s2.ownWindows.empty() ? -1.0 : s2.ownWindows[0].start, 150.0);
+        bool arranged = false;
+        for (const SampledObject& o : s2.objects) {
+            if (o.name == "own" && o.arranged) arranged = true;
+        }
+        t.truth("a chart that arranges its own window says so", arranged);
     }
 
     std::printf("\n%d passed, %d failed\n", t.pass, t.fail);

@@ -1,7 +1,11 @@
 #pragma once
 
-// 渲染器（docs/PLAYER.md §4）：把缓冲区里的值搬到"一个目标"上。
-// 它不看动词、不解释语法，只做两件事——按时刻把事件游标往前推，把不一致的状态施加出去。
+// 渲染器（docs/PLAYER.md §5）：把缓冲区里的值搬到"一个目标"上。
+//
+// 它不认识语法、不认识动词、不认识事件——只认识**值**。
+// 输入是 RenderInput：一张对象表 + 一个「给我 t 时刻的值」的取值函数 + 自建窗口的时刻表。
+// 于是同一份渲染器既能播缓冲区（Program），也能播纯采样表（.wma）：
+// 后者只是把"算值"换成了"查表"，对渲染器没有任何区别。
 //
 // v0.1 的目标只有三种，都是同一个渲染器的不同后端：
 //   往控制台打（headless，能自测）、驱动一个已有的真实窗口、自己造一个纯黑的窗口。
@@ -12,11 +16,26 @@
 #include <vector>
 
 #include "buffer.h"
+#include "wma.h"
 
 namespace wm {
 
+// 渲染器要的东西全在这里，多一样也不要
+struct RenderInput {
+    std::vector<SampledObject>   objects;      // 只要名字 + 有没有 window + 谱面写没写过活法
+    std::function<Frame(double)> at;           // t 时刻的整帧
+    double                       duration = 0.0;
+    std::vector<OwnWindow>       ownWindows;   // 自建窗口的时刻表
+};
+
+// 两个来源：缓冲区、采样表。at 里的引用在 play() 期间有效
+RenderInput inputFromProgram(const Program& prog);
+RenderInput inputFromSampled(const Sampled& sm);
+
 // 按 stepMs 一帧一帧走，从 0 到 duration；cb 收到（时刻, 全体参数值）
 void playHeadless(const Program& prog, double stepMs, double durationMs,
+                  const std::function<void(double, const Frame&)>& cb);
+void playHeadless(const Sampled& sm, double stepMs, double durationMs,
                   const std::function<void(double, const Frame&)>& cb);
 
 #if defined(_WIN32)
@@ -28,11 +47,17 @@ bool findWindowByTitle(const std::string& needle, void** hwnd, std::string& titl
 // 某个窗口现在的屏幕矩形（像素）。给人看的诊断：播放前后各量一次就知道动没动
 bool windowRect(void* hwnd, int& left, int& top, int& width, int& height);
 
-// 按事件表驱动窗口。窗口怎么活由 window.ifBind / targetTitle / ifFuzzy 这三个值说了算：
-// 初值给的是开场的活法，set 事件改的是中途的活法，spawn 事件造一个自己的窗口。
+// 驱动窗口。窗口怎么活由 window.ifBind / targetTitle / ifFuzzy 这三个值说了算：
+// 每帧读一遍值、和眼下真的状态比一比，不一致才动手。所以状态可以来自初值、
+// 来自事件、来自一句 `=()=`，也可以来自采样表里的一个阶梯通道——对它都是值。
 // fallbackTitle 非空时，给"谱面没写过活法"的 window 对象补一条模糊绑定
 // ——命令行那个标题参数就是这么用的，省得为了一次试放去改谱面。
+bool play(const RenderInput& in, const std::string& fallbackTitle, double durationMs,
+          std::string& err);
+
 bool playProgram(const Program& prog, const std::string& fallbackTitle, double durationMs,
+                 std::string& err);
+bool playSampled(const Sampled& sm, const std::string& fallbackTitle, double durationMs,
                  std::string& err);
 #endif
 

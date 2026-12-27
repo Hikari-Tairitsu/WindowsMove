@@ -13,6 +13,7 @@
 #include "buffer.h"
 #include "comp.h"
 #include "diag.h"
+#include "gen.h"
 #include "lex.h"
 #include "parse.h"
 #include "pipeline.h"
@@ -21,10 +22,11 @@
 #include "sema.h"
 #include "sym.h"
 #include "wmb.h"
+#include "wma.h"
 
 namespace {
 
-const char* kVersion = "0.1.0-batch8";
+const char* kVersion = "0.1.0-batch9";
 
 using wm::Loaded;
 using wm::loadChart;
@@ -219,6 +221,44 @@ void dumpSamples(const wm::Program& prog, const std::vector<double>& times) {
 // 这里只留打印与命令分发。
 
 // 这份谱面有没有对自己的窗口说过点什么活法（说了就走真窗口，不说了就走 headless）
+const char* kindText(wm::ValKind k) {
+    if (k == wm::ValKind::boo) return "bool";
+    if (k == wm::ValKind::text) return "text";
+    return "num";
+}
+
+// 采样表里已经没有语法了，只剩名字、值和时刻——这就是"缓冲区之后只有值"的样子
+void dumpSampled(const wm::Sampled& sm) {
+    std::printf("sampled table: %gms, step %gms, %zu objects, %zu channels, %zu own windows\n",
+                sm.duration, sm.step, sm.objects.size(), sm.channels.size(),
+                sm.ownWindows.size());
+
+    for (const wm::SampledObject& o : sm.objects) {
+        std::printf("  object %-14s window:%s arranged:%s\n", o.name.c_str(),
+                    o.hasWindow ? "yes" : "no", o.arranged ? "yes" : "no");
+    }
+    for (const wm::OwnWindow& ow : sm.ownWindows) {
+        std::printf("  own window %-12s at %gms\n", ow.object.c_str(), ow.start);
+    }
+
+    std::printf("\nchannels (%zu)\n", sm.channels.size());
+    for (const wm::SampleChannel& ch : sm.channels) {
+        if (ch.kind == wm::ValKind::num) {
+            const double first = ch.grid.empty() ? 0.0 : ch.grid.front();
+            const double last  = ch.grid.empty() ? 0.0 : ch.grid.back();
+            std::printf("  %-34s num   %5zu cells  %g .. %g\n", ch.path.c_str(),
+                        ch.grid.size(), first, last);
+        } else {
+            std::printf("  %-34s %-5s %5zu marks", ch.path.c_str(),
+                        kindText(ch.kind), ch.marks.size());
+            for (const auto& mark : ch.marks) {
+                std::printf("  %g=%s", mark.first, wm::valText(mark.second).c_str());
+            }
+            std::printf("\n");
+        }
+    }
+}
+
 bool hasWindowWork(const wm::Program& prog) {
     for (const wm::Event& ev : prog.events) {
         if (ev.kind == wm::EventKind::spawn) return true;
@@ -246,13 +286,15 @@ int countWarnings(const std::vector<wm::Diag>& diags) {
 }
 
 void usage() {
-    std::printf("wm01 %s - WindowsMove v0.1, batch 4 (wmb + player)\n\n", kVersion);
+    std::printf("wm01 %s - WindowsMove v0.1, batch 9 (sampled tables)\n\n", kVersion);
     std::printf("  wm01 --check <file.wmc>              lex, parse, objects, names, compile\n");
     std::printf("  wm01 --compile <file.wmc>            dump objects / init / tracks / events\n");
     std::printf("  wm01 --at <ms[,ms…]> <file.wmc>      sample every parameter at those times\n");
     std::printf("  wm01 --emit <file.wmc> <out.wmb>     compile and write the binary\n");
     std::printf("  wm01 --dump <file.wmb>               read a binary back and dump it\n");
-    std::printf("  wm01 --play <file.wmb> [title]       play it; a title binds the windows the chart leaves alone\n");
+    std::printf("  wm01 --play <file.wmb|wma> [title]   play it; a title binds the windows the chart leaves alone\n");
+    std::printf("  wm01 --bake <chart.wmc> <out.wma> [stepMs]  bake the values into a pure table\n");
+    std::printf("  wm01 --pack <file.wma> <out.exe>     wrap a table into a self-playing exe\n");
     std::printf("  wm01 --frames <ms> <file.wmc>        headless run of a chart, one line per step\n");
     std::printf("  wm01 --ast <file.wmc>                dump the statement tree\n");
     std::printf("  wm01 --objects <file.wmc>            dump the object table\n");
@@ -271,6 +313,16 @@ int main(int argc, char** argv) {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
     if (args.empty()) {
+        // 打包出来的 exe：无参启动时，尾巴上那份采样表就是全部内容
+        wm::Sampled sm;
+        std::string err;
+        if (wm::embeddedSample(sm, err)) {
+            if (!wm::playSampled(sm, std::string(), sm.duration, err)) {
+                std::printf("playback failed: %s\n", err.c_str());
+                return 1;
+            }
+            return 0;
+        }
         usage();
         return 0;
     }
@@ -326,6 +378,41 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // 生成器：把值打包成 .wma / .exe。它不在播放链路上，只是缓冲区的下游
+    if (cmd == "--bake") {
+        if (args.size() < 3) {
+            std::printf("--bake needs a chart and an output file: --bake chart.wmc out.wma [stepMs]\n");
+            return 2;
+        }
+        const double step = args.size() >= 4 ? std::atof(args[3].c_str()) : 10.0;
+        Loaded loaded = loadChart(args[1], kernel);
+        if (!loaded.readOk) {
+            printDiags(args[1], loaded.diags);
+            return 2;
+        }
+        if (!loaded.diags.empty()) printDiags(args[1], loaded.diags);
+        if (wm::errorCount(loaded.diags) != 0) return 1;
+        std::string err;
+        if (!wm::bakeToWma(loaded.prog, step, args[2], err)) {
+            std::printf("bake failed: %s\n", err.c_str());
+            return 1;
+        }
+        return 0;
+    }
+
+    if (cmd == "--pack") {
+        if (args.size() < 3) {
+            std::printf("--pack needs a table and an output exe: --pack in.wma out.exe\n");
+            return 2;
+        }
+        std::string err;
+        if (!wm::packExe(args[1], args[2], err)) {
+            std::printf("pack failed: %s\n", err.c_str());
+            return 1;
+        }
+        return 0;
+    }
+
     const bool isCheck   = (cmd == "--check");
     const bool isCompile = (cmd == "--compile");
     const bool isAt      = (cmd == "--at");
@@ -343,15 +430,56 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // --dump / --play 吃的是二进制，不走编译
+    // --dump / --play 吃的是二进制产物，不走编译：.wmb 是缓冲区，.wma 是采样表
     if (isDump || isPlay) {
         if (args.size() < 2) {
-            std::printf("%s needs a .wmb file\n", cmd.c_str());
+            std::printf("%s needs a .wmb or .wma file\n", cmd.c_str());
             return 2;
         }
+        const std::string path = args[1];
+        const bool isTable =
+            path.size() >= 4 && path.compare(path.size() - 4, 4, ".wma") == 0;
+        if (isDump && isTable) {
+            wm::Sampled sm;
+            std::string err;
+            if (!wm::readWma(path, sm, err)) {
+                std::printf("%s: %s\n", path.c_str(), err.c_str());
+                return 1;
+            }
+            dumpSampled(sm);
+            return 0;
+        }
+        if (isPlay && isTable) {
+            wm::Sampled sm;
+            std::string err;
+            if (!wm::readWma(path, sm, err)) {
+                std::printf("%s: %s\n", path.c_str(), err.c_str());
+                return 1;
+            }
+            bool arrangesWindows = !sm.ownWindows.empty();
+            for (const wm::SampledObject& o : sm.objects) {
+                if (o.arranged) arrangesWindows = true;
+            }
+            if (args.size() >= 3 || arrangesWindows) {
+                const std::string fallback = args.size() >= 3 ? args[2] : std::string();
+                if (!fallback.empty()) std::printf("fallback title \"%s\"\n", fallback.c_str());
+                std::printf("playing %gms from a sampled table\n", sm.duration);
+                if (!wm::playSampled(sm, fallback, sm.duration, err)) {
+                    std::printf("playback failed: %s\n", err.c_str());
+                    return 1;
+                }
+                return 0;
+            }
+            wm::playHeadless(sm, 100.0, sm.duration, [](double t, const wm::Frame& frame) {
+                std::printf("%6.0fms", t);
+                for (const auto& kv : frame) std::printf("  %s=%s", kv.first.c_str(), wm::valText(kv.second).c_str());
+                std::printf("\n");
+            });
+            return 0;
+        }
+
         wm::Program prog;
         std::vector<wm::Diag> diags;
-        const std::string path = args[1];
         if (!wm::readWmb(path, kernel, prog, diags)) {
             printDiags(path, diags);
             return 1;
@@ -382,7 +510,6 @@ int main(int argc, char** argv) {
         });
         return 0;
     }
-
     // --at / --emit / --frames 的参数顺序各自不同，先理出来
     std::vector<double> times;
     double frameStep = 100.0;

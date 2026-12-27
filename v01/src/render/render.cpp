@@ -24,6 +24,15 @@ void playHeadless(const Program& prog, double stepMs, double durationMs,
     }
 }
 
+void playHeadless(const Sampled& sm, double stepMs, double durationMs,
+                  const std::function<void(double, const Frame&)>& cb) {
+    if (stepMs <= 0.0) stepMs = 16.0;
+    const double end = durationMs > 0.0 ? durationMs : sm.duration;
+    for (double t = 0.0; t <= end + 1e-9; t += stepMs) {
+        cb(t, sampleAt(sm, t));
+    }
+}
+
 #if defined(_WIN32)
 
 namespace {
@@ -142,6 +151,14 @@ struct Slot {
 
     std::string liveTitle;
     bool        liveFuzzy = false;
+
+    bool        arranged  = false;  // 谱面自己写过这个窗口的活法
+    bool        spawned   = false;  // 自建窗口已经造过了
+
+    // 绑不上时别每帧都满屏找一次：同一个目标 250ms 内只试一次
+    std::string triedTitle;
+    bool        triedFuzzy = false;
+    double      triedAt    = -1.0e9;
 };
 
 // 一个窗口对象此刻该在哪、多大：左上角 = position(比例 × 屏幕) + displayOffset(像素)
@@ -218,13 +235,64 @@ bool windowRect(void* hwndRaw, int& left, int& top, int& width, int& height) {
     return true;
 }
 
+// 从缓冲区来：值现算
+RenderInput inputFromProgram(const Program& prog) {
+    RenderInput in;
+    in.duration = programDuration(prog);
+
+    for (const ObjectDef& o : prog.objects) {
+        SampledObject so;
+        so.name      = o.name;
+        so.hasWindow = World::hasComponent(o, "window");
+        in.objects.push_back(std::move(so));
+    }
+    auto markArranged = [&in](const std::string& path) {
+        for (SampledObject& so : in.objects) {
+            if (path.compare(0, so.name.size() + 1, so.name + ".") != 0) continue;
+            if (path.find(".window.") == std::string::npos) continue;
+            so.arranged = true;
+        }
+    };
+    for (const InitEntry& e : prog.inits) {
+        if (e.fromChart) markArranged(e.path);
+    }
+    for (const Event& ev : prog.events) {
+        if (ev.kind == EventKind::set) markArranged(ev.path);
+        if (ev.kind == EventKind::spawn) in.ownWindows.push_back(OwnWindow{ev.object, ev.time});
+    }
+
+    in.at = [&prog](double t) { return sampleAt(prog, t); };
+    return in;
+}
+
+// 从采样表来：值只能查。对渲染器没有任何区别——它本来就只认值
+RenderInput inputFromSampled(const Sampled& sm) {
+    RenderInput in;
+    in.duration   = sm.duration;
+    in.objects    = sm.objects;
+    in.ownWindows = sm.ownWindows;
+    in.at = [&sm](double t) { return sampleAt(sm, t); };
+    return in;
+}
+
 bool playProgram(const Program& prog, const std::string& fallbackTitle, double durationMs,
                  std::string& err) {
+    return play(inputFromProgram(prog), fallbackTitle, durationMs, err);
+}
+
+bool playSampled(const Sampled& sm, const std::string& fallbackTitle, double durationMs,
+                 std::string& err) {
+    return play(inputFromSampled(sm), fallbackTitle, durationMs, err);
+}
+
+bool play(const RenderInput& in, const std::string& fallbackTitle, double durationMs,
+          std::string& err) {
     std::vector<Slot> slots;
-    for (const ObjectDef& o : prog.objects) {
-        if (!World::hasComponent(o, "window")) continue;
+    for (const SampledObject& o : in.objects) {
+        if (!o.hasWindow) continue;
         Slot s;
-        s.object = o.name;
+        s.object   = o.name;
+        s.arranged = o.arranged;
         slots.push_back(std::move(s));
     }
     if (slots.empty()) {
@@ -239,15 +307,23 @@ bool playProgram(const Program& prog, const std::string& fallbackTitle, double d
         return nullptr;
     };
 
-    auto restore = [](Slot& s) {
-        if (s.bound && s.hwnd) {
-            SetWindowPos(s.hwnd, nullptr, s.orig.left, s.orig.top, s.orig.right - s.orig.left,
-                         s.orig.bottom - s.orig.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+    // 把人家的窗口还回去（只在真的绑着的时候）
+    auto releaseBound = [](Slot& s) {
+        if (!s.bound || !s.hwnd) return;
+        SetWindowPos(s.hwnd, nullptr, s.orig.left, s.orig.top, s.orig.right - s.orig.left,
+                     s.orig.bottom - s.orig.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        s.bound = false;
+        s.liveTitle.clear();
+        s.liveFuzzy = false;
+    };
+
+    // 把这个槽位彻底放掉：还人家的窗口，拆自己造的窗口
+    auto dropWindow = [&releaseBound](Slot& s) {
+        releaseBound(s);
         if (s.own && s.hwnd) DestroyWindow(s.hwnd);
-        s.hwnd       = nullptr;
-        s.own        = false;
-        s.bound      = false;
+        s.hwnd  = nullptr;
+        s.own   = false;
+        s.bound = false;
         s.liveTitle.clear();
         s.liveFuzzy = false;
     };
@@ -255,13 +331,25 @@ bool playProgram(const Program& prog, const std::string& fallbackTitle, double d
     // 把"想怎么活"落到真的窗口上：该绑就绑、该解就解，已经一致就什么也不做
     auto applyWant = [&](Slot& sl, const Frame& frame) {
         if (!sl.wantBind) {
-            if (sl.hwnd) {
-                restore(sl);
+            // ifBind 管的是"绑不绑别人的窗口"，与自建窗口无关：
+            // 自建窗口只由 spawn 事件负责，这里不能顺手拆掉它
+            if (sl.bound) {
+                releaseBound(sl);
                 std::fprintf(stderr, "wm01: \"%s\" unbound\n", sl.object.c_str());
             }
             return;
         }
         if (sl.bound && sl.liveTitle == sl.wantTitle && sl.liveFuzzy == sl.wantFuzzy) return;
+
+        // 同一个目标刚试过就别再满屏找一遍（找不到时每帧一次太贵）
+        const double now = nowMs();
+        if (sl.triedTitle == sl.wantTitle && sl.triedFuzzy == sl.wantFuzzy &&
+            now - sl.triedAt < 250.0) {
+            return;
+        }
+        sl.triedTitle = sl.wantTitle;
+        sl.triedFuzzy = sl.wantFuzzy;
+        sl.triedAt    = now;
 
         void* found = nullptr;
         std::string actual;
@@ -270,7 +358,7 @@ bool playProgram(const Program& prog, const std::string& fallbackTitle, double d
                          sl.wantTitle.c_str(), sl.object.c_str());
             return;
         }
-        if (sl.hwnd) restore(sl);
+        if (sl.hwnd) dropWindow(sl);
         RECT r{};
         GetWindowRect(reinterpret_cast<HWND>(found), &r);
         sl.hwnd      = reinterpret_cast<HWND>(found);
@@ -291,29 +379,13 @@ bool playProgram(const Program& prog, const std::string& fallbackTitle, double d
     };
 
     // 开场：初值说的就是它现在的活法
-    const Frame first = sampleAt(prog, 0.0);
+    const Frame first = in.at(0.0);
     for (Slot& sl : slots) readWant(first, sl);
 
     // 命令行给的标题只补"谱面一个字都没写过活法"的对象
     if (!fallbackTitle.empty()) {
-        const std::string probe = ".window.";
         for (Slot& sl : slots) {
-            bool arranged = false;
-            for (const InitEntry& e : prog.inits) {
-                if (!e.fromChart) continue;
-                if (e.path.compare(0, sl.object.size() + 1, sl.object + ".") != 0) continue;
-                if (e.path.find(probe) == std::string::npos) continue;
-                arranged = true;
-                break;
-            }
-            for (const Event& ev : prog.events) {
-                if (arranged) break;
-                if (ev.kind != EventKind::set) continue;
-                if (ev.path.find(probe) == std::string::npos) continue;
-                if (ev.path.compare(0, sl.object.size() + 1, sl.object + ".") != 0) continue;
-                arranged = true;
-            }
-            if (arranged) continue;
+            if (sl.arranged) continue;
             sl.wantBind  = true;
             sl.wantTitle = fallbackTitle;
             sl.wantFuzzy = true;
@@ -323,70 +395,39 @@ bool playProgram(const Program& prog, const std::string& fallbackTitle, double d
     pumpMessages();
     for (Slot& sl : slots) applyWant(sl, first);
 
-    const double end  = durationMs > 0.0 ? durationMs : programDuration(prog);
-    const double t0   = nowMs();
-    double       t    = 0.0;
-    size_t       next = 0;
+    const double end = durationMs > 0.0 ? durationMs : in.duration;
+    const double t0  = nowMs();
 
     for (;;) {
-        t = nowMs() - t0;
+        const double t     = nowMs() - t0;
+        const Frame  frame = in.at(t);
 
-        // 把到点的事件都吃掉：set 改状态，spawn 造窗口；同刻的都处理完再一次性同步
-        std::vector<Slot*> dirty;
-        while (next < prog.events.size() && prog.events[next].time <= t) {
-            const Event& ev = prog.events[next];
-            ++next;
-            if (ev.kind == EventKind::spawn) {
-                Slot* sl = slotOf(ev.object);
-                if (!sl) continue;
-                if (sl->hwnd) restore(*sl);
-                const Frame at = sampleAt(prog, ev.time);
-                int left = 0, top = 0, width = 640, height = 480;
-                rectOf(at, sl->object, left, top, width, height);
-                HWND own = createOwnWindow(left, top, width, height);
-                if (!own) {
-                    std::fprintf(stderr,
-                                 "wm01: \"%s\" asked for its own window, but one was not made\n",
-                                 sl->object.c_str());
-                    continue;
-                }
-                sl->hwnd  = own;
-                sl->own   = true;
-                sl->bound = false;
-                std::fprintf(stderr, "wm01: \"%s\" made its own window\n", sl->object.c_str());
+        // 自建窗口：到点造一次，之后一直跟着值走
+        for (const OwnWindow& ow : in.ownWindows) {
+            if (t < ow.start) continue;
+            Slot* sl = slotOf(ow.object);
+            if (!sl || sl->spawned) continue;
+            sl->spawned = true;
+            if (sl->hwnd) dropWindow(*sl);
+            int left = 0, top = 0, width = 640, height = 480;
+            rectOf(frame, sl->object, left, top, width, height);
+            HWND own = createOwnWindow(left, top, width, height);
+            if (!own) {
+                std::fprintf(stderr,
+                             "wm01: \"%s\" asked for its own window, but one was not made\n",
+                             sl->object.c_str());
                 continue;
             }
-            if (ev.kind != EventKind::set) continue;
-
-            std::string object, rest;
-            if (!splitPath(ev.path, object, rest)) continue;
-            if (rest != "window.ifBind" && rest != "window.targetTitle" &&
-                rest != "window.ifFuzzy") {
-                continue;       // 别的参数改不改都和"怎么活"无关
-            }
-            Slot* sl = slotOf(object);
-            if (!sl) continue;
-            if (rest == "window.ifBind") {
-                bool b = false;
-                if (ev.value.kind == ValKind::boo) b = ev.value.boo;
-                else if (ev.value.kind == ValKind::num) b = ev.value.num != 0.0;
-                sl->wantBind = b;
-            } else if (rest == "window.ifFuzzy") {
-                bool b = false;
-                if (ev.value.kind == ValKind::boo) b = ev.value.boo;
-                else if (ev.value.kind == ValKind::num) b = ev.value.num != 0.0;
-                sl->wantFuzzy = b;
-            } else if (ev.value.kind == ValKind::text) {
-                sl->wantTitle = ev.value.text;
-            }
-            if (std::find(dirty.begin(), dirty.end(), sl) == dirty.end()) dirty.push_back(sl);
-        }
-        if (!dirty.empty()) {
-            const Frame at = sampleAt(prog, t);
-            for (Slot* sl : dirty) applyWant(*sl, at);
+            sl->hwnd  = own;
+            sl->own   = true;
+            sl->bound = false;
+            std::fprintf(stderr, "wm01: \"%s\" made its own window\n", sl->object.c_str());
         }
 
-        const Frame frame = sampleAt(prog, t);
+        // 每帧读一遍值：状态就是值，值变了就同步
+        for (Slot& sl : slots) readWant(frame, sl);
+        for (Slot& sl : slots) applyWant(sl, frame);
+
         for (Slot& sl : slots) {
             if (!sl.hwnd) continue;
             int left = 0, top = 0, width = 0, height = 0;
@@ -400,10 +441,9 @@ bool playProgram(const Program& prog, const std::string& fallbackTitle, double d
         Sleep(1);
     }
 
-    for (Slot& sl : slots) restore(sl);
+    for (Slot& sl : slots) dropWindow(sl);
     return true;
 }
-
 #endif
 
 } // namespace wm
