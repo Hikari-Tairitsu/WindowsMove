@@ -1,5 +1,10 @@
 #include "compile.h"
+#include "emit.h"
 #include "expr.h"
+
+#include "defaults.h"
+#include "timeunit.h"
+#include "verbs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,65 +15,38 @@ namespace wm {
 
 namespace {
 
-constexpr double kDefaultBpm    = 120.0;
-constexpr double kDefaultOrigin = 0.0;    // v0.1 里对象的生成时刻都在 0
-
-// 时间读法的上下文：一个 clock 能给的就这两样（详情 docs/COMPONENTS.md §3）
-struct ClockCtx {
-    double      origin = kDefaultOrigin;
-    double      bpm    = kDefaultBpm;
-    std::string unit   = "ms";          // 数字不写后缀时按这个解释
-};
-
-bool unitLen(const std::string& unit, double bpm, double& len, std::vector<Diag>& diags,
-             const Value& where) {
-    if (unit.empty() || unit == "ms") { len = 1.0; return true; }
-    if (unit == "s")   { len = 1000.0;   return true; }
-    if (unit == "m")   { len = 60000.0;  return true; }
-    if (unit == "b")   { len = 60000.0 / bpm; return true; }
-    push(diags, Layer::wm, Level::error, 2060, where.line, where.col,
-         "unknown time unit '" + unit + "'");
-    return false;
-}
-
-// `<clock:对象>` 说这一段按哪个计时器读；不写就取全局基准
-ClockCtx clockOf(const Stmt& s, const World& world, std::vector<Diag>& diags) {
-    ClockCtx ctx;
+// 时间基准：`<组件:对象>`——修饰词名是个组件名、参数是个对象名，意思是
+// "这一段按这个对象上那个组件的值来解释"。哪个组件能当时间基准、它的值怎么读，
+// 全在 feature/timeunit.cpp（docs/FEATURES.md），解析器不问。
+// 不写就取全局基准。
+ClockSpec clockOf(const Stmt& s, const World& world, std::vector<Diag>& diags) {
     for (const Modifier& m : s.mods) {
-        if (m.name != "clock") continue;
+        if (!isTimeBasisComponent(m.name)) continue;
         if (!m.hasValue || m.value.kind != VKind::ident) {
             push(diags, Layer::wm, Level::error, 2061, m.line, m.col,
-                 "'<clock:…>' needs an object name that carries a clock");
-            return ctx;
+                 "'<" + m.name + ":…>' needs an object name");
+            return ClockSpec{};
         }
         const ObjectDef* obj = world.find(m.value.text);
         if (!obj) {
             push(diags, Layer::pre, Level::error, 2011, m.line, m.col,
                  "no such object '" + m.value.text + "'");
-            return ctx;
+            return ClockSpec{};
         }
-        if (!hasComponent(*obj, "clock")) {
+        if (!hasComponent(*obj, m.name)) {
             push(diags, Layer::pre, Level::error, 2013, m.line, m.col,
-                 "object '" + obj->name + "' has no clock");
-            return ctx;
+                 "object '" + obj->name + "' has no '" + m.name + "' component");
+            return ClockSpec{};
         }
-        if (const Value* v = obj->init("clock", "origin")) {
-            if (v->kind == VKind::number) ctx.origin = v->num;
-        }
-        if (const Value* v = obj->init("clock", "bpm")) {
-            if (v->kind == VKind::number && v->num > 0.0) ctx.bpm = v->num;
-        }
-        if (const Value* v = obj->init("clock", "unit")) {
-            if (v->kind == VKind::ident) ctx.unit = v->text;
-            else if (v->kind == VKind::str) ctx.unit = v->text;
-        }
-        return ctx;
+        ClockSpec spec;
+        timeBasisOf(m.name, *obj, spec);
+        return spec;
     }
-    return ctx;
+    return ClockSpec{};
 }
 
-// 一个值读成绝对时刻（ms）：绝对 = origin + 读数 × 单位长度
-bool toAbsoluteMs(const Value& v, const ClockCtx& ctx, double& out, std::vector<Diag>& diags) {
+// 一个值读成绝对时刻（ms）：绝对 = origin + 读数 × 单位长度（唯一换算式）
+bool toAbsoluteMs(const Value& v, const ClockSpec& ctx, double& out, std::vector<Diag>& diags) {
     if (v.kind != VKind::number) {
         push(diags, Layer::wm, Level::error, 2062, v.line, v.col,
              "a time must be a number with a unit");
@@ -76,7 +54,11 @@ bool toAbsoluteMs(const Value& v, const ClockCtx& ctx, double& out, std::vector<
     }
     const std::string unit = v.unit.empty() ? ctx.unit : v.unit;
     double len = 1.0;
-    if (!unitLen(unit, ctx.bpm, len, diags, v)) return false;
+    if (!unitLength(unit, ctx.bpm, len)) {
+        push(diags, Layer::wm, Level::error, 2060, v.line, v.col,
+             "unknown time unit '" + unit + "'");
+        return false;
+    }
     out = ctx.origin + v.num * len;
     return true;
 }
@@ -114,16 +96,7 @@ bool asVal(const Value& v, Val& out) {
     return false;
 }
 
-void emitSet(Program& prog, double time, std::string path, Val value, const Stmt& s) {
-    Event ev;
-    ev.time  = time;
-    ev.kind  = EventKind::set;
-    ev.path  = std::move(path);
-    ev.value = std::move(value);
-    ev.line  = s.line;
-    ev.col   = s.col;
-    prog.events.push_back(std::move(ev));
-}
+
 
 void compileAnimate(const Stmt& s, const World& world, const SymTable& sym, Program& prog,
                     std::vector<Diag>& diags) {
@@ -147,7 +120,7 @@ void compileAnimate(const Stmt& s, const World& world, const SymTable& sym, Prog
     tr.col      = s.col;
     if (const ObjectDef* obj = world.find(tr.object)) tr.objectId = obj->id;
 
-    const ClockCtx ctx = clockOf(s, world, diags);
+    const ClockSpec ctx = clockOf(s, world, diags);
 
     std::vector<const Value*> times;
     const Value* fromV = nullptr;
@@ -228,7 +201,7 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
         return;
     }
 
-    const ClockCtx ctx = clockOf(s, world, diags);
+    const ClockSpec ctx = clockOf(s, world, diags);
     double at = 0.0;
     if (!toAbsoluteMs(s.assignTime, ctx, at, diags)) return;
 
@@ -248,195 +221,78 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
     emitSet(prog, at, joinPath(s.objectPath, 0), std::move(v), s);
 }
 
-// 窗口那三件活（COMPONENTS.md §2）。前两件是把窗口的状态改掉——赋值，不是新动作：
-//   bindWindow   先写标题与匹配方式，最后把 ifBind 置真（顺序定了，播放器翻转时读到的是齐的）
-//   unbindWindow 把 ifBind 置假
-// selfGenerate 是真造一个窗口，那就发一个 spawn 事件。
-void compileWindowOp(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags) {
-    if (!s.hasObject || s.objectPath.size() != 2 || s.objectPath[1] != "window") {
+// 动作动词的通用前置：解析器只做与具体功能无关的四件事——宾语是"对象.组件"两段、
+// 对象存在、组件挂着、第一个位置参数换算成绝对时刻。剩下的全交给 feature 的方案。
+void runVerbPlan(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags,
+                 const VerbPlanDef& plan) {
+    // 宾语该指哪个组件由方案自己说（plan.component），解析器不认识组件名
+    if (!s.hasObject || s.objectPath.size() != 2 || s.objectPath[1] != plan.component) {
         push(diags, Layer::wm, Level::error, 2063, s.line, s.col,
-             "'" + s.head + "' targets a window component: '=> obj.window'");
+             "'" + s.head + "' targets the '" + plan.component + "' component: '=> obj." +
+                 plan.component + "'");
         return;
     }
     const std::string object = s.objectPath[0];
-    const ObjectDef*  obj    = world.find(object);
+    const std::string comp   = s.objectPath[1];
+
+    const ObjectDef* obj = world.find(object);
     if (!obj) {
         push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
              "no such object '" + object + "'");
         return;
     }
-    if (!hasComponent(*obj, "window")) {
+    if (!hasComponent(*obj, comp)) {
         push(diags, Layer::wm, Level::error, 2067, s.line, s.col,
-             "object '" + obj->name + "' has no window");
+             "object '" + obj->name + "' has no '" + comp + "' component");
         return;
     }
 
-    const ClockCtx ctx = clockOf(s, world, diags);
-
-    const Value* timeV  = nullptr;
-    const Value* titleV = nullptr;
-    const Value* fuzzyV = nullptr;
+    VerbCall call{s, world, object, comp, 0.0, {}, {}, prog, diags};
     for (const Arg& a : s.args) {
-        if (a.key.empty()) {
-            // 第一个位置参数是时刻，第二个是标题；再多就是写了不用，不报错
-            if (!timeV)      timeV  = &a.value;
-            else if (!titleV) titleV = &a.value;
-        } else if (a.key == "fuzzy") {
-            fuzzyV = &a.value;
-        } else {
-            push(diags, Layer::wm, Level::error, 2066, a.value.line, a.value.col,
-                 "'" + s.head + "' does not take '" + a.key + "'");
-        }
+        if (a.key.empty()) call.positional.push_back(&a);
+        else               call.named.push_back(&a);
     }
-    if (!timeV) {
+    if (call.positional.empty()) {
         push(diags, Layer::wm, Level::error, 2066, s.line, s.col,
-             "'" + s.head + "' needs a time: " + s.head + "(500ms, …)");
+             "'" + s.head + "' needs a time as its first argument: " + s.head + "(500ms, …)");
         return;
     }
-    double at = 0.0;
-    if (!toAbsoluteMs(*timeV, ctx, at, diags)) return;
+    const ClockSpec spec = clockOf(s, world, diags);
+    if (!toAbsoluteMs(call.positional[0]->value, spec, call.at, diags)) return;
+    plan.plan(call);
+}
 
-    const std::string base = object + ".window.";
+// 初值表：每个对象此刻的样子。组件参数长什么样、默认值多少、元组怎么拆，
+// 全在 feature/defaults.cpp 的叶子表里——解析器只照顺序抄进缓冲区。
+void buildInits(const World& world, Program& prog) {
+    for (const ObjectDef& o : world.objects) {
+        std::vector<InitEntry> vals = initialValues(o);
+        for (InitEntry& e : vals) prog.inits.push_back(std::move(e));
+    }
+}
+} // namespace
 
-    if (s.head == "bindWindow") {
-        if (!titleV || titleV->kind != VKind::str) {
-            push(diags, Layer::wm, Level::error, 2066, s.line, s.col,
-                 "bindWindow needs a title: bindWindow(500ms, \"窗口标题\")");
-            return;
-        }
-        bool fuzzy = false;
-        if (fuzzyV && !asBool(*fuzzyV, fuzzy)) {
-            push(diags, Layer::wm, Level::error, 2068, fuzzyV->line, fuzzyV->col,
-                 "'fuzzy' is true or false");
-            return;
-        }
-        emitSet(prog, at, base + "targetTitle", textVal(titleV->text), s);
-        emitSet(prog, at, base + "ifFuzzy", boolVal(fuzzy), s);
-        emitSet(prog, at, base + "ifBind", boolVal(true), s);
-        return;
-    }
-    if (s.head == "unbindWindow") {
-        emitSet(prog, at, base + "ifBind", boolVal(false), s);
-        return;
-    }
+// 功能实现方写缓冲区只用这两个（parser/emit.h）
+void emitSet(Program& prog, double time, std::string path, Val value, const Stmt& where) {
     Event ev;
-    ev.time   = at;
-    ev.kind   = EventKind::spawn;
-    ev.object = object;
-    ev.line   = s.line;
-    ev.col    = s.col;
+    ev.time  = time;
+    ev.kind  = EventKind::set;
+    ev.path  = std::move(path);
+    ev.value = std::move(value);
+    ev.line  = where.line;
+    ev.col   = where.col;
     prog.events.push_back(std::move(ev));
 }
 
-// 初值表：每个对象此刻的样子。数按元组拆、布尔与字符串照写。
-void buildInits(const World& world, Program& prog) {
-    for (const ObjectDef& o : world.objects) {
-        const struct { const char* comp; const char* member; double def; } kLeaves[] = {
-            {"transformer", "position.x", 0.0},
-            {"transformer", "position.y", 0.0},
-            {"transformer", "position.z", 0.0},
-        };
-        for (const auto& l : kLeaves) {
-            if (!hasComponent(o, l.comp)) continue;
-            InitEntry e;
-            e.path  = o.name + "." + l.comp + "." + l.member;
-            e.value = numVal(l.def);
-            // position 是元组给的：按 x/y/z 拆开取值
-            if (const Value* v = o.init(l.comp, "position")) {
-                if ((v->kind == VKind::tuple || v->kind == VKind::params) && v->items.size() >= 1) {
-                    const char   axis = l.member[9];   // "position." 之后那个字母
-                    const size_t idx  = (axis == 'x') ? 0 : (axis == 'y' ? 1 : 2);
-                    if (idx < v->items.size() && v->items[idx].kind == VKind::number) {
-                        e.value = numVal(v->items[idx].num);
-                        e.fromChart = true;
-                    }
-                }
-            }
-            prog.inits.push_back(std::move(e));
-        }
-
-        if (!hasComponent(o, "window")) continue;
-
-        {
-            const char* names[] = {"height", "width"};
-            const double defs[] = {480.0, 640.0};   // 谱面没给时的兜底
-            for (int i = 0; i < 2; ++i) {
-                InitEntry e;
-                e.path  = o.name + ".window.size." + names[i];
-                e.value = numVal(defs[i]);
-                if (const Value* v = o.init("window", "size")) {
-                    if ((v->kind == VKind::tuple || v->kind == VKind::params) &&
-                        static_cast<size_t>(i) < v->items.size() &&
-                        v->items[static_cast<size_t>(i)].kind == VKind::number) {
-                        e.value = numVal(v->items[static_cast<size_t>(i)].num);
-                        e.fromChart = true;
-                    }
-                }
-                prog.inits.push_back(std::move(e));
-            }
-
-            // displayOffset：窗口左上角相对 transformer.position 的像素偏移，默认 (0,0,0)
-            const char* offAxes[] = {"x", "y", "z"};
-            for (int i = 0; i < 3; ++i) {
-                InitEntry e;
-                e.path  = o.name + ".window.displayOffset." + offAxes[i];
-                e.value = numVal(0.0);
-                if (const Value* v = o.init("window", "displayOffset")) {
-                    if ((v->kind == VKind::tuple || v->kind == VKind::params) &&
-                        static_cast<size_t>(i) < v->items.size() &&
-                        v->items[static_cast<size_t>(i)].kind == VKind::number) {
-                        e.value = numVal(v->items[static_cast<size_t>(i)].num);
-                        e.fromChart = true;
-                    }
-                }
-                prog.inits.push_back(std::move(e));
-            }
-        }
-
-        // 窗口怎么活：一开始就写在对象上的状态。给了标题而 ifBind 是假，就只是"记着"、
-        // 不用它——不报错：参量是写不写、用不用的问题。
-        {
-            InitEntry e;
-            e.path  = o.name + ".window.ifBind";
-            e.value = boolVal(false);
-            if (const Value* v = o.init("window", "ifBind")) {
-                bool b = false;
-                if (asBool(*v, b)) { e.value = boolVal(b); e.fromChart = true; }
-            }
-            prog.inits.push_back(std::move(e));
-
-            InitEntry t;
-            t.path  = o.name + ".window.targetTitle";
-            t.value = textVal("");
-            if (const Value* v = o.init("window", "targetTitle")) {
-                if (v->kind == VKind::str) { t.value = textVal(v->text); t.fromChart = true; }
-            }
-            prog.inits.push_back(std::move(t));
-
-            InitEntry f;
-            f.path  = o.name + ".window.ifFuzzy";
-            f.value = boolVal(false);
-            if (const Value* v = o.init("window", "ifFuzzy")) {
-                bool b = false;
-                if (asBool(*v, b)) { f.value = boolVal(b); f.fromChart = true; }
-            }
-            prog.inits.push_back(std::move(f));
-
-            // ifShow：这个对象的窗口露不露面。默认露——窗口既然造出来了，就该看得见
-            InitEntry sh;
-            sh.path  = o.name + ".window.ifShow";
-            sh.value = boolVal(true);
-            if (const Value* v = o.init("window", "ifShow")) {
-                bool b = true;
-                if (asBool(*v, b)) { sh.value = boolVal(b); sh.fromChart = true; }
-            }
-            prog.inits.push_back(std::move(sh));
-        }
-    }
+void emitSpawn(Program& prog, double time, std::string object, const Stmt& where) {
+    Event ev;
+    ev.time   = time;
+    ev.kind   = EventKind::spawn;
+    ev.object = std::move(object);
+    ev.line   = where.line;
+    ev.col    = where.col;
+    prog.events.push_back(std::move(ev));
 }
-
-
-} // namespace
 
 void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
                   Program& prog, std::vector<Diag>& diags) {
@@ -465,10 +321,12 @@ void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymT
             compileAssign(s, world, prog, diags);
             continue;
         }
-        if (s.hasHead && (s.head == "bindWindow" || s.head == "unbindWindow" ||
-                          s.head == "selfGenerate")) {
-            compileWindowOp(s, world, prog, diags);
-            continue;
+        // 自带方案的动词一律交出去：解析器只做前置检查与时刻换算（docs/FEATURES.md）
+        if (s.hasHead) {
+            if (const VerbPlanDef* plan = findVerbPlan(s.head)) {
+                runVerbPlan(s, world, prog, diags, *plan);
+                continue;
+            }
         }
         if (s.hasHead && (s.head == "generateObject" || s.head == "attachComponent")) {
             push(diags, Layer::pre, Level::warn, 3011, s.line, s.col,

@@ -3,7 +3,9 @@
 // 组件的参数表：链接器的"结构级信息"，预处理照它装、编译照它查。
 // 只写当前确实需要的参数，不为将来预留（docs/COMPONENTS.md §0）。
 //
-// 这一段是 v0.1 的实现侧副本：文档是准，这里跟着文档走。
+// **这是功能，不是解析器的一部分**（docs/FEATURES.md）。解析器只知道"有组件、有参数名、
+// 参数下面还有叶子"这套形状，它不知道 position 是三个分量、size 是高度在前——
+// 那些知识在这里，或者在 feature/defaults.cpp 的默认值表里。
 
 #include <string>
 #include <string_view>

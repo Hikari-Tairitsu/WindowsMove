@@ -15,7 +15,25 @@
 
 ---
 
-## 2026-12-27 · 预处理器独立成层
+## 2026-12-27 · 功能层 `feature/`：解析器不再认识具体功能
+
+**破坏性**：无。谱面、`.wmb`、`.wma` 与命令行全都没动；`--compile` / `--dump` 输出逐字不变。
+
+解析器里原来写着一堆具体功能，现在全搬进新的一层 `feature/`，解析器只留接口：
+
+- `common/comp.*` → `feature/comp.*`（组件模式表）
+- `compile.cpp` 的 `buildInits` → `feature/defaults.*`（叶子表：默认值 + 元组拆包顺序）
+- `compile.cpp` 的 `unitLen` / `clockOf` 后半 → `feature/timeunit.*`（`origin` / `bpm` / `unit` 与单位长度）
+- `compile.cpp` 的 `compileWindowOp` → `feature/verbs.*`（`bindWindow` / `unbindWindow` / `selfGenerate`）
+- `render.cpp` 的 `rectOf` / `readWant` → `feature/window.*`（窗口几何与"该绑谁、露不露"）
+
+解析器给功能方的接口只有三样：`emitSet` / `emitSpawn`（新文件 `parser/emit.h`）与把一次动词调用
+摊平后交过来的 `VerbCall`。于是加一个动作动词 = 在 `feature/verbs.cpp` 写一个函数 + 一张表加一行，
+解析器一个字都不用改。
+
+连带的效果：`WM2063` / `WM2066` / `WM2067` / `PRE2013` 的判定都变成通用的
+（"宾语该指哪个组件"由动词方案登记，不再由解析器写死 `window` / `clock`），
+措辞见 `docs/ERRORS.md`；新文档 `docs/FEATURES.md` 写清这层怎么用、加东西要改哪。
 
 **破坏性**：无。谱面、`.wmb`、`.wma` 三种格式一个字节没动，命令行一个开关没变。
 

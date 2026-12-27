@@ -28,6 +28,9 @@
 - **结构带 `fields`**：`position` 有三个叶子 `position.x .y .z`，每个叶子**单独登记一个参数号**
   （`GRAMMAR.md` §2「嵌套只是写法」）。所以 `position` 与 `position.x` 都能当宾语，落到 `wmb` 里都是 `slot + member`
 - **默认值写在组件声明里**，谱面不写就用它；元组写法按 `fields` 的声明顺序填（`GRAMMAR.md` §6.3）
+- **这份表落在代码的哪一处**：形状在 `v01/src/feature/comp.cpp`（`allComponents()`），
+  默认值与拆包顺序在 `v01/src/feature/defaults.cpp`（叶子表）。这是功能层，不是解析器——
+  解析器不认识 `position` / `size` / `ifBind` 这些名字（`FEATURES.md`）
 - **没有组件是必须的**：对象可以什么都不挂。`basicInfo` 是唯一例外——它是对象之所以是对象
 - **单位各归各的**：`transformer` 的位置是比例（相对参照物尺寸，参照物默认父对象），`window` 的尺寸是像素
   （它要和别的程序并排坐）

@@ -1,5 +1,7 @@
 #include "render.h"
 
+#include "window.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -166,51 +168,23 @@ struct Slot {
     double      triedAt    = -1.0e9;
 };
 
-// 一个窗口对象此刻该在哪、多大：左上角 = position(比例 × 屏幕) + displayOffset(像素)
+// 窗口的活法与矩形都归 feature/window.cpp：渲染器只按结果动手，
+// 不认识 position 是比例、displayOffset 是像素（docs/FEATURES.md）
+void readWant(const Frame& frame, Slot& sl) {
+    const WindowWant w = windowWantOf(frame, sl.object);
+    sl.wantBind  = w.bind;
+    sl.wantTitle = w.title;
+    sl.wantFuzzy = w.fuzzy;
+    sl.wantShow  = w.show;
+}
+
 void rectOf(const Frame& frame, const std::string& object, int& left, int& top, int& width,
             int& height) {
-    const std::string prefix = object + ".";
-    const double px = numAt(frame, prefix + "transformer.position.x", 0.0);
-    const double py = numAt(frame, prefix + "transformer.position.y", 0.0);
-    const double ox = numAt(frame, prefix + "window.displayOffset.x", 0.0);
-    const double oy = numAt(frame, prefix + "window.displayOffset.y", 0.0);
-    const double w  = numAt(frame, prefix + "window.size.width", 640.0);
-    const double h  = numAt(frame, prefix + "window.size.height", 480.0);
-
-    const int screenW = GetSystemMetrics(SM_CXSCREEN);
-    const int screenH = GetSystemMetrics(SM_CYSCREEN);
-    left   = static_cast<int>(std::lround(px * screenW + ox));
-    top    = static_cast<int>(std::lround(py * screenH + oy));
-    width  = static_cast<int>(std::lround(w));
-    height = static_cast<int>(std::lround(h));
-}
-
-bool readBool(const Frame& frame, const std::string& path, bool def) {
-    const Val* v = valAt(frame, path);
-    if (!v) return def;
-    if (v->kind == ValKind::boo) return v->boo;
-    if (v->kind == ValKind::num) return v->num != 0.0;
-    return def;
-}
-
-// 从取样表里读出这个窗口此刻想怎么活
-void readWant(const Frame& frame, Slot& sl) {
-    const std::string base = sl.object + ".window.";
-    sl.wantBind = readBool(frame, base + "ifBind", false);
-    if (const Val* t = valAt(frame, base + "targetTitle")) {
-        if (t->kind == ValKind::text) sl.wantTitle = t->text;
-    }
-    sl.wantFuzzy = readBool(frame, base + "ifFuzzy", false);
-    sl.wantShow  = readBool(frame, base + "ifShow", true);
-}
-
-// `<对象>.window.ifBind` 这种路径拆成对象名和后半截
-bool splitPath(const std::string& path, std::string& object, std::string& rest) {
-    const size_t dot = path.find('.');
-    if (dot == std::string::npos) return false;
-    object = path.substr(0, dot);
-    rest   = path.substr(dot + 1);
-    return true;
+    const WindowBox b = windowBoxOf(frame, object);
+    left   = b.left;
+    top    = b.top;
+    width  = b.width;
+    height = b.height;
 }
 
 } // namespace
@@ -253,10 +227,10 @@ RenderInput inputFromProgram(const Program& prog) {
         in.objects.push_back(std::move(so));
     }
     auto markArranged = [&in](const std::string& path) {
+        std::string object;
+        if (!windowPathOf(path, object)) return;
         for (SampledObject& so : in.objects) {
-            if (path.compare(0, so.name.size() + 1, so.name + ".") != 0) continue;
-            if (path.find(".window.") == std::string::npos) continue;
-            so.arranged = true;
+            if (so.name == object) { so.arranged = true; return; }
         }
     };
     for (const InitEntry& e : prog.inits) {

@@ -1,0 +1,126 @@
+# 功能层规范（feature/）
+
+状态：2026-12-27 定稿并落地（批次 12）。适用于 v0.1 的 `v01/src/feature/`。
+
+一句话：**解析器不许认识任何具体功能。** 它只负责词法、语法、表达式、摊平与调度，
+其余一切——某个组件有哪些参数、默认值是多少、`beat` 怎么换、`bindWindow` 写哪几条值、
+一个窗口此刻该在哪——都归 `feature/`，由功能提供方经解析器给的接口接进去。
+
+---
+
+## 0 · 为什么要有这一层
+
+解析器一旦写了 `"window"`、`"ifBind"`、`"bpm"` 这些字，它就替功能做了决定：
+
+- 加一个组件要改解析器，加一个动词要改解析器，改一个默认值也要改解析器；
+- 每个改动都可能碰坏调度逻辑，而调度逻辑与这些名字毫无关系；
+- 插件化没有落点——插件要提供"从编译到播放的完整方案"，可它连编译那一段都插不进去。
+
+所以划一条线：解析器提供**形状**（语句、宾语、参数、时刻），功能提供**内容**（名字、值、做法）。
+
+---
+
+## 1 · 接口：解析器给功能方的三样东西
+
+| 接口 | 在哪 | 用途 |
+| --- | --- | --- |
+| `emitSet(prog, t, path, value, where)` | `parser/emit.h` | 写一条"此刻赋值"事件 |
+| `emitSpawn(prog, t, object, where)` | `parser/emit.h` | 写一条"此刻生成窗口"事件 |
+| `VerbCall` / `runVerbPlan` | `feature/verbs.h` + `parser/compile.cpp` | 解析器把一次动词调用摊平后交过来 |
+
+`VerbCall` 只放摊平后的实参，不放语法树细节以外的东西：
+
+```cpp
+struct VerbCall {
+    const Stmt& stmt;                  // 原语句（要行号列号、要原文时用）
+    const World& world;                // 对象表（要查别的对象时用）
+    std::string object;                // 宾语第一段
+    std::string component;             // 宾语第二段
+    double at;                         // 第一个位置参数换算成绝对时刻（ms）
+    std::vector<const Arg*> positional;// 位置参数，[0] 就是 at 那一个
+    std::vector<const Arg*> named;     // 具名参数
+    Program& prog;                     // 缓冲区：只能经 emitSet / emitSpawn 写
+    std::vector<Diag>& diags;          // 报错：码自己选，层用 wm / pre
+};
+```
+
+解析器在交给功能方之前，只做**与具体功能无关**的四件事：
+
+1. 宾语必须是「对象.组件」两段；
+2. 对象必须存在；
+3. 宾语指着的那一组件必须真的挂着；
+4. 把第一个位置参数按时间基准换算成绝对时刻。
+
+第 3 条要的组件名不是解析器猜的，是方案自己登记的（见 §2 的第三列）。
+
+---
+
+## 2 · 功能方提供什么
+
+| 文件 | 提供 | 谁用 |
+| --- | --- | --- |
+| `feature/comp.*` | 组件模式：每个组件有哪些 `params` / `members`、哪些 `const`、是否 `mandatory` | 预处理器（查参数名）、`--objects` / `--symbols` |
+| `feature/defaults.*` | 叶子表：每个参数的默认值、元组的拆包顺序、`fromChart` 判定 | 解析器（造初值表） |
+| `feature/timeunit.*` | `ClockSpec`（`origin` / `bpm` / `unit`）、`unitLength`、`timeBasisOf` | 解析器（时间换算） |
+| `feature/verbs.*` | 动词方案登记表：名字、要求哪个组件、实现 | 解析器（调度） |
+| `feature/window.*` | `windowWantOf`（该绑谁、露不露）、`windowBoxOf`（该在哪、多大）、`windowPathOf` | 渲染器（动手） |
+
+`feature/window.*` 不进解析器：窗口的**值**由 `defaults` + `verbs` 写进缓冲区，
+渲染器只按 `windowWantOf` / `windowBoxOf` 的结果动手——它同样不认识 `ifBind`、`displayOffset`。
+
+---
+
+## 3 · 加一个东西要改哪
+
+### 3.1 加一个组件参数
+
+1. `feature/comp.cpp`：把参数写进组件的 `params`（或 `members`）表；
+2. `feature/defaults.cpp`：给它一行叶子（默认值 + 若是元组，写第几格）；
+3. 要参与窗口行为，才再动 `feature/window.cpp`。
+
+解析器、缓冲区、渲染器都不改。
+
+### 3.2 加一个动作动词
+
+1. `feature/verbs.cpp` 写一个 `void planXxx(VerbCall&)`，用 `emitSet` / `emitSpawn` 把要做的事
+   表达成一条条"值在此刻变成什么"；
+2. 在 `kVerbPlans[]` 加一行：`{"动词名", "要求的组件名", planXxx}`。
+
+`findVerbPlan` 找不到就说明解析器不认识这个动词，v0.1 报 `WM3013`（"这一版不排它"）。
+
+### 3.3 改时间单位
+
+只改 `feature/timeunit.cpp` 的 `unitLength`。必须是**纯函数**：认不出返回 `false`，
+报不报诊断、报哪条码由调用方定——这样同一个换算能被 `animate`、`=()=`、动词共用。
+
+---
+
+## 4 · 边界（写代码时自查）
+
+1. **解析器里不许出现组件名、参数名、动词名、单位名。** 例外只有内核自己的东西：
+   `begin`（界标）、`animate`（内核唯一动画函数）、`=()=`、以及三个生成/附着/删除动词的调度占位。
+2. **功能方不许直接 `prog.events.push_back`。** 想造事件就 `emitSet` / `emitSpawn`——
+   事件的形状（三个字段、行号）是解析器的事，换了形状不该改功能方。
+3. **功能方不许读回自己刚写的表。** 值要查就查 `World`（IR-0），不要读 `prog`。
+4. **`feature/` 不许被 `buffer/` 依赖。** 依赖方向是 `feature → buffer`，反过来就是错的；
+   `buffer.h` 也不 include `feature/`。
+
+---
+
+## 5 · 现状（批次 12）
+
+已搬出去的东西：
+
+| 原来在 | 现在在 |
+| --- | --- |
+| `common/comp.*`（四张组件模式表） | `feature/comp.*` |
+| `parser/compile.cpp` 的 `buildInits`（硬编码默认值与拆包） | `feature/defaults.*` |
+| `parser/compile.cpp` 的 `unitLen` / `clockOf` 后半（读 `origin` / `bpm` / `unit`） | `feature/timeunit.*` |
+| `parser/compile.cpp` 的 `compileWindowOp`（三个窗口动词） | `feature/verbs.*` |
+| `render/render.cpp` 的 `rectOf` / `readWant` | `feature/window.*` |
+
+解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr`，
+以及 `generateObject` / `attachComponent` / `removeObject` 的"这一版不排"占位。
+
+`compile.cpp` 因此只剩三段：词的排版（轨道与事件怎么写）、内核两式（`animate`、`=()=`）、
+以及调度（谁交给谁）。

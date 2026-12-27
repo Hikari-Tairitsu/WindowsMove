@@ -6509,3 +6509,77 @@ version 2 升到 **version 3**。
   - README 与 v0.1 现实严重脱节（仍写 v18/src/.sln/插件），标记为待重写
   - window 其余参数（多窗口 showObject、父子对象、bindWindow 之外的取景框语义）
   - clock.timer =()= 跳转（时间轴重定位），需要先定"跳转后轨道怎么续"
+
+================================================================================
+批次 12（2026-12-27）功能层 feature/：解析器不再认识具体功能
+================================================================================
+
+用户要求（原话）："请确保不要有任何的具体功能的代码污染解析代码，解析器提供几个接口方便
+功能实现；同时也是对编译器的解析器的要求。"
+
+一、判据
+  解析器里出现组件名、参数名、动词名、单位名，就是污染 —— 它替功能做了决定，
+  于是加组件/加动词/改默认值都要动解析器，而调度逻辑与这些名字毫无关系。
+  留下的字面量只许是内核自己的：begin / animate / =()= / from / to / expr，
+  以及 generateObject / attachComponent / removeObject 的"这一版不排"占位。
+
+二、搬了什么（全部 git mv / 实搬，行为零变化）
+  common/comp.*            → feature/comp.*       组件模式四张表
+  compile.cpp buildInits   → feature/defaults.*   叶子表：默认值 + 元组拆包顺序 + fromChart
+  compile.cpp unitLen/
+    clockOf 后半           → feature/timeunit.*   ClockSpec(origin/bpm/unit) + unitLength + timeBasisOf
+  compile.cpp
+    compileWindowOp        → feature/verbs.*      bindWindow / unbindWindow / selfGenerate
+  render.cpp rectOf/
+    readWant               → feature/window.*     windowWantOf / windowBoxOf / windowPathOf
+
+三、解析器给的接口（feature 只能用这三样）
+  parser/emit.h：emitSet(prog, t, path, value, where) / emitSpawn(prog, t, object, where)
+    —— emitSet 原在 compile.cpp 的匿名命名空间里，这次提到 wm 作用域并写进头文件
+  feature/verbs.h：VerbCall（stmt / world / object / component / at / positional / named / prog / diags）
+    + VerbPlanDef{name, component, plan} 一张表；findVerbPlan 找不到 → WM3013
+  runVerbPlan（compile.cpp）只做与功能无关的四件事：宾语是"对象.组件"两段、对象存在、
+    组件挂着、第一个位置参数换算成绝对时刻；之后调用 plan.plan(call)
+
+四、一个真回归（当场修）
+  分派改成"方案表命中就交出去"之后，`bindWindow(…) => obj.transformer` 不再报 WM2063 ——
+  因为 transformer 也挂着、宾语也是两段，feature 顺势往 transformer 下写了三条 set。
+  修法：方案登记项里加一列 component（"它要哪个组件"），解析器按这一列检查宾语，
+  自己仍然不认识 window。2063 的文案随之变成通用措辞（"targets the 'window' component"）。
+
+五、错误码措辞（码不变，只改描述，不新增不撤墓碑）
+  WM2061 / WM2063 / WM2066 / WM2067 / PRE2013 都改成通用说法（组件名由方案或修饰词带进来），
+  docs/ERRORS.md 已同步。自测断言只看码，90 条一条没动。
+
+六、验收
+  构建：v01build37 一次过（新增 feature/ 五对源文件 + 一条 /I）
+    —— 第一次 selftest 89/90，FAIL 就是上面那个 2063 回归
+    修完 v01build38 exit 0
+  --selftest：90 passed / 0 failed
+  八份谱面 --check 全 0 warning；--emit 后 --compile 与 --dump 逐字相同（八份全 True）
+  真窗口三条（本轮实测，与批次 10/11 的轨迹一致）：
+    bind.wmc   before 69,76 1168×624 → 0.7s 438,77 640×480 → 1.4s 625,156 640×480 → 播完 69,76 1168×624
+    selfwin    0.7s L=506 T=216 W=371 H=300 → 1.9s L=713 T=216 W=492 H=300 → 播完窗口没了
+               （上次记的是 504/711，差 2px 属于采样时刻落在动画中，公式没变）
+    hide.wmc   0.3s 可见移动中 → 0.8s --rect 找不到 → 1.5s 可见已移动 → 播完复原 1168×624
+  --objects / --symbols / --frames 照旧
+
+七、踩坑
+  - Write 工具落盘是 LF：新写的 8 个文件（feature/* 、emit.h、FEATURES.md）逐个归一化成 CRLF 无 BOM
+  - render.cpp 的 include 区只有 `#include "render.h"`，buffer.h / wma.h 是 render.h 带的；
+    想加 window.h 要挂在 render.h 之后，别去改不存在的 "buffer.h + wma.h" 两行
+  - 自建窗口对 --rect 不可见：enumProc 里 isOwnWindow 直接跳过（有意为之），
+    量自建窗口必须用 Add-Type + GetClassName 过滤 "wm01OwnWindow"
+
+八、文档
+  新增 docs/FEATURES.md（为什么分层、两侧接口、加组件参数/加动词要改哪、四条边界、批次 12 搬迁对照表）
+  PLAYER.md：§0 外围表加 feature/、§3 加"它不认识具体功能"、§8 目录、§9 批次表加 12、§10 关系表
+  COMPONENTS.md §0：说明形状在 feature/comp.cpp、默认值在 feature/defaults.cpp
+  ERRORS.md：五条码描述通用化
+  CHANGELOG.md：顶部加"功能层 feature/"
+
+九、下一步（未做）
+  - README 仍写 v18/src/.sln/插件，待重写
+  - 代词层、abstract 与预制对象派生规则（用户明确押后）
+  - clock.timer =()= 跳转、父子对象、showObject 多窗口
+  - 插件真正接进 feature/ 的方式（现在 verbs 表是内置的；插件要提供自己的表就得先定注册时机）

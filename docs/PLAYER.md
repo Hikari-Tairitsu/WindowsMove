@@ -21,7 +21,8 @@
 
 | 位置 | 是什么 | 为什么不算层 |
 | --- | --- | --- |
-| `common/` | 诊断、符号表、组件模式 | 公共设施：不产生、不消费播放数据，谁都能用 |
+| `common/` | 诊断、符号表、`Value` | 公共设施：不产生、不消费播放数据，谁都能用 |
+| `feature/` | 组件模式、组件默认值、时间读法与窗口语义、动词方案 | 功能：解析器与渲染器都只经接口调它，见 `docs/FEATURES.md` |
 | `app/` | 命令行、整条管线、自测 | 装配线：唯一知道全部五层、把线接起来的地方 |
 
 「层」的判据只有一条：**它回答的那个问题，别的层不回答**。
@@ -63,8 +64,8 @@
 4. **生成器不被播放链路 include。** 播放器一次都不该提到生成器——它是旁挂的，去掉它播放照样跑。
 5. **预处理器不碰缓冲区以后的东西。** 它的出口是 IR-0；对象怎么动、什么时候动，不关它的事。
 
-`common/` 与 `app/` 是例外而不是漏洞：前者被所有层 include（诊断人人都要报），
-后者 include 所有层（它是装配线，本来就该知道全局）。
+`common/`、`feature/` 与 `app/` 是例外而不是漏洞：`common/` 被所有层 include（诊断人人都要报），
+`feature/` 被解析器与渲染器 include（功能要接进来），`app/` include 所有层（它是装配线，本来就该知道全局）。
 
 ---
 
@@ -89,6 +90,9 @@
 - 吃 IR-0 与谱面段，做**翻译**（摊平语法糖）、**求值**（时间换算、表达式）、**编译**（摊成轨道与事件）。
 - 产出只写进缓冲区；它自己不留任何"播放期要用的东西"。
 - 名字在这一层全部消失，剩下的问题只有「它怎么动」。
+- **它不认识具体功能**：组件有哪些参数、默认值多少、`b` 怎么换、`bindWindow` 写哪几条值，
+  全在 `feature/`（`docs/FEATURES.md`）。解析器只提供三个接口——`emitSet` / `emitSpawn`
+  （`parser/emit.h`）与 `VerbCall`（把一次动词调用摊平后交给方案）。
 
 写缓冲区的三条规矩：
 
@@ -242,9 +246,11 @@ end():    解绑、复原原矩形、销毁自建窗口
 
 ```
 v01/src/
-  common/   diag.*  sym.*  comp.*  value.h 公共设施（value.h = 语法里的一个值，比语法树低一层）
+  common/   diag.*  sym.*  value.h         公共设施（不含任何具体功能）
+  feature/  comp.*  defaults.*  timeunit.*  verbs.*  window.*
+            功能：组件模式 + 组件默认值 + 时间读法 + 动词方案 + 窗口语义（docs/FEATURES.md）
   pre/      pre.*                          预处理器：对象表 + 名字检查（IR-0）
-  parser/   lex.*  ast.h  parse.*  expr.*  compile.*
+  parser/   lex.*  ast.h  parse.*  expr.*  compile.*  emit.h
   buffer/   buffer.*  object.*  exprval.*  wmb.*  wma.*
             数据契约 + 查询 + 对象档案 + 表达式求值 + 两种产物格式
   render/   render.*                       渲染器（含 headless 与窗口两个后端）
@@ -265,6 +271,7 @@ v01/src/
 | 9 | **渲染器改成「每帧读值」+ 生成器落地**：撤掉事件游标与脏槽表，渲染器只吃 `RenderInput`；`.wma` 与 `.exe` 两种产物 | 73 → 88 断言全过；表播与 `.wmb` 播的真窗口轨迹一致；打包体双击等价 |
 | 10 | **解析器与预处理器归位**：预处理器独立成 `pre/`，`ObjectDef` / `Expr` 搬进缓冲区 | 断言数不减；`--objects` / `--compile` 输出不变 |
 | 11 | **预处理器独立 + 缓冲区解耦**：`pre/` 起来，`ObjectDef` / `Expr` 搬进 `buffer/`，`Value` 下沉到 `common/` | 90 条断言全过；八份谱面 `--compile` 与 `--dump` 仍逐字相同；`buffer.h` 不再 include `parser/` |
+| 12 | **功能层 `feature/`**：解析器不留具体功能——组件模式、默认值、时间读法、窗口动词方案、窗口几何全搬出去，解析器只留接口 | 90 条断言全过；八份谱面 `--compile` 与 `--dump` 仍逐字相同；真窗口三条（绑定 / 自建 / 显隐）轨迹不变 |
 
 每批都留一个可构建、可自测的状态，不攒着一起验。
 
@@ -279,6 +286,7 @@ v01/src/
 | `.wmb` 的字节布局 | `docs/WMB.md` |
 | `.wma` 的字节布局与打包体 | `docs/WMA.md` |
 | 组件与参数（`transformer` / `window` / `clock`） | `docs/COMPONENTS.md` |
+| 功能层：解析器与功能方各提供什么、加组件/动词要改哪 | `docs/FEATURES.md` |
 | 语法本身 | `docs/GRAMMAR.md` |
 | 报错码 | `docs/ERRORS.md` |
 
