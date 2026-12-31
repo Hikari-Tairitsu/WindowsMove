@@ -80,7 +80,8 @@
 跨段不变量：**预处理出口处，被静态引用的对象已全部就位。**
 
 > v0.1 现状：`pre/pre.*` 就是这一层（`scanDirectives` / `buildObjects` / `checkNames` 三遍），
-> 组织的顺序写在 `app/pipeline.cpp` 里。它交出的对象表放在 `buffer/object.h`（`ObjectDef`），
+> 组织的顺序写在 `app/pipeline.cpp` 里。三遍里的 `scanDirectives` 读的是**约定区**，那一段
+> 设计上归链接器（`LINKER.md` §2），只是 `link/` 还没建，暂住在这里。它交出的对象表放在 `buffer/object.h`（`ObjectDef`），
 > 解析器与缓冲区都读这一份定义，谁也不需要 include 谁。
 
 ---

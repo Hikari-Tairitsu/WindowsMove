@@ -30,6 +30,10 @@
 
 ## 1 · 输入与三遍
 
+**这一层只管初始化段。** 谱面三段里，约定段归链接器（交出的是 `LINKER.md` §2 那六张表），
+从 `begin` 起的谱面段归编译器。但 `v01` 里读约定区的 `scanDirectives` 还没搬走，物理上仍在
+`pre/pre.cpp`，所以本章第 2 节照实写它——**那是临时驻地，不是归属**。
+
 入口在 `app/pipeline.cpp`：读文件（去 BOM）→ `lex` → `parse` → 三遍预处理 → 若没有错误则 `compileChart`。
 
 ```cpp
@@ -55,7 +59,14 @@ Loaded loadSource(src, name, kernel) {
 
 ---
 
-## 2 · 第一遍：指令与界标（`scanDirectives`）
+## 2 · 约定区（`scanDirectives`）——临时驻地
+
+**这一段设计上不归本层。** 约定区由链接器读走（`LINKER.md` §1、§2）：插件与模块在不在、版本够不够、
+模块叫什么名字、导出哪些预制对象，都在那里一次登记完，交出六张表。预处理器接手时，名字已经齐了。
+
+`v01` 还没建 `link/`，这遍暂住在 `pre/pre.cpp`，做的只是两件事：把词头收下（不展开、不校验版本）、
+把 `begin` 的位置数出来。等 `link/` 建起来，`#module` / `#plugin` / `#include` / `#define` 的登记
+都会挪过去，本层只剩"数 `begin`"这一件事。
 
 只认六个词头，其余一律当普通语句交给后两遍。
 
@@ -168,7 +179,7 @@ World {
 
 | 没做 | 现在的样子 | 设计在 |
 | --- | --- | --- |
-| 模块展开（`#include` / `#define` / `#plugin`） | 只警告（`PRE3001`–`PRE3003`），不读第二个文件 | `LINKER.md` §4 |
+| 模块展开（`#include` / `#define` / `#plugin`） | 声明本该由链接器登记，v0.1 里暂由 `scanDirectives` 收下；只警告（`PRE3001`–`PRE3003`），不读第二个文件 | `LINKER.md` §2、§4 |
 | 块与块内补全（残缺宾语沿层级回溯） | 块能解析，编译段报 `PRE3010` 不编译 | `GRAMMAR.md` §2「块内补全」 |
 | 父子关系（`basicInfo.parent` / `children`） | 有名字、没语义，谁也不读 | `COMPONENTS.md` §1 |
 | `begin` 之后造对象 / 销毁对象 | `PRE3011` / `PRE3012` 警告，不落地 | `COMPONENTS.md`、`GRAMMAR.md` §6 |
@@ -200,6 +211,7 @@ World {
 | --- | --- |
 | 预处理器在播放器里的位置、它不许说什么 | `docs/PLAYER.md` §2 |
 | 编译段怎么把语句变成轨道与动作 | `docs/COMPILER.md` |
-| 名字从哪来、链接段判什么 | `docs/LINKER.md` |
+| 名字从哪来、链接段判什么、交出哪六张表 | `docs/LINKER.md` §1、§2 |
+| 约定区（`#` 词头）为什么归链接器而不归本层 | `docs/LINKER.md` §1、§2；`docs/GRAMMAR.md` §1 |
 | 语句形状与块内补全的语法 | `docs/GRAMMAR.md` §2、§4 |
 | 组件表与默认值 | `docs/COMPONENTS.md`、`v01/src/feature/comp.cpp`、`feature/defaults.cpp` |
