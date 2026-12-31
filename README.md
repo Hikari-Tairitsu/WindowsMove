@@ -101,7 +101,7 @@ animate(1s,  1.5s,  expr:$80 * sin(t * 0.003)$) => hero.transformer.position.y
 `begin` 是界标，一行独占：它之前没有时刻，它之后才是"哪一刻、让谁、怎么动"。
 
 模块也是这套写法，只是没有正式谱面：它的约定要交代三件事——名字、版本
-（`#module dance(1.0)`）、内容（`#define` 声明的预制对象）。
+（`#module dance(1.0)`）、内容（`#define` 声明的预制件：一组组件与参数）。
 
 ## 五层，一条线
 
