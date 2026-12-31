@@ -272,7 +272,10 @@ void buildInits(const World& world, Program& prog) {
 }
 } // namespace
 
-// 功能实现方写缓冲区只用这两个（parser/emit.h）
+// 功能实现方写缓冲区只用这两个（parser/emit.h）。
+// 这里造出来的是**动作**，不是动词：动词名到此为止，`emitSet` / `emitSpawn` 只管
+// "哪一刻、哪个参数、变成什么"（docs/WMB.md §0.1）。所以一个动词可以产好几条，
+// 也可以一条都不产（编译期的事落在初值表里）。
 void emitSet(Program& prog, double time, std::string path, Val value, const Stmt& where) {
     Event ev;
     ev.time  = time;
@@ -321,7 +324,8 @@ void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymT
             compileAssign(s, world, prog, diags);
             continue;
         }
-        // 自带方案的动词一律交出去：解析器只做前置检查与时刻换算（docs/FEATURES.md）
+        // 自带方案的动词一律交出去：解析器只做前置检查与时刻换算，
+        // 一个动词归约成几条动作由方案自己定（docs/FEATURES.md、WMB.md §0.1）
         if (s.hasHead) {
             if (const VerbPlanDef* plan = findVerbPlan(s.head)) {
                 runVerbPlan(s, world, prog, diags, *plan);

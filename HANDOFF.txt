@@ -6583,3 +6583,56 @@ version 2 升到 **version 3**。
   - 代词层、abstract 与预制对象派生规则（用户明确押后）
   - clock.timer =()= 跳转、父子对象、showObject 多窗口
   - 插件真正接进 feature/ 的方式（现在 verbs 表是内置的；插件要提供自己的表就得先定注册时机）
+================================================================================
+批次 13（2026-12-31）明确"动词"与"动作"的分界（纯文档与注释，零行为变化）
+================================================================================
+用户要求（原话两段，第二段是对第一段的纠正）：
+  "重新再迭代一次编译流程，wmb里的动作和wmc里的动词不是一个东西，动作是对于程序自然的动作，
+   而不是wmc中对于人自然的表达。"
+  "不是不是，原先的结构保留，只是明确一下动作的设计。"
+
+一、走过的弯路（已完全回退，留个记性）
+  - 第一句被读成"要做数值寻址"：曾新建 feature/layout.h|cpp（全局参数槽表 slotCount/slotText/
+    slotComponent/slotOf）、把 buffer.h 改成 Key{object,slot} + Op{animate,write,spawn} + Action，
+    buffer.cpp 的 sampleAt/numAt/valAt 全改数值、emit.h 改成 emitAnimate/emitWrite/emitSpawn。
+  - 用户当场纠正"结构保留"，随即用 Write 把 buffer/buffer.h、buffer/buffer.cpp、parser/emit.h
+    写回批次 12 原内容，Remove-Item 删掉 feature/layout.*，三个文件归一化为 CRLF 无 BOM；
+    git status --porcelain 输出为空 → 工作树与 338ca5b 逐字一致，回退干净（defaults.h 那次 Write 未落成，本就没动）。
+  - 教训：用户说"明确一下设计"就是要文档/注释，不是要改数据布局；动结构前先问，或者先写文档再问。
+
+二、真正落的（7 个文件，86 行新增，4 行替换，全是文档与注释）
+  docs/WMB.md            新增 §0.1 · 动词与动作不是一个东西
+                         动词 = .wmc 里给人写的名字与语法糖（词汇量）
+                         动作 = .wmb 里给程序做的最小操作，只有 track / set / spawn（操作数）
+                         对应表：animate→track×1，=()=→set×1，bindWindow→set×3，
+                                 unbindWindow→set×1，selfGenerate→spawn×1，
+                                 generateObject / attachComponent → 零条（编译期落在对象表与初值表）
+                         四条规矩：(1) 动作表里不存动词名；(2) 一动词可产 0..n 条、不同动词
+                                 可产同种动作；(3) 动作不解释理由（窗口换活法只是三个参量赋值）；
+                                 (4) 拆分在编译期完成、顺序固定，播放器不重排不合并
+                         再补一句：初值表不是动作（初值零时刻之前就是这样，动作是到点做一次）；
+                                 插件自带动词时只提供"动词及其到动作的归约"，不开新动作种类
+  docs/FEATURES.md       §1 接口表后加一段：两个 emit* 造的是动作不是动词，一动词可折 0..n 条
+  docs/COMPILER.md       §10.1 范围表加"动作"一行（与"wmb""播放"并列）
+  v01/src/buffer/buffer.h 头注释改写：事件即动作（正名），动作不是动词，这张表不许出现动词名
+  v01/src/parser/compile.cpp emitSet/emitSpawn 段 + 动词分派处注释：动词名到此为止，折几条由方案定
+  v01/src/feature/verbs.cpp 表头：动词方案的性质是归约，只能是那三种动作
+  CHANGELOG.md           顶部加"明确动词与动作的分界"（破坏性：无）
+
+三、结构（照旧，用户要求保留）
+  Program{objects,inits,tracks,events}、EventKind{track,set,spawn}、Event{time,kind,track,path,
+  value,object}、Frame=vector<pair<string,Val>>、WMB1 v3 五张表、路径字符串寻址 —— 一个都没改。
+  标识符也没改名（Event 不叫 Action）：概念用文档正名，代码用现有名字。
+
+四、验收
+  v01build39 exit 0（/W4 /WX 任一警告即失败；本轮只动注释，编译面不变）
+  --selftest：90 passed / 0 failed
+  八份谱面 --check 全 0 warning(s)
+  --compile / --dump 未碰代码路径，输出与批次 12 一版一致
+
+五、下一步（仍未做）
+  - README 仍写 v18/src/.sln/插件，待重写（一直挂着）
+  - docs/PREPROCESSOR.md、docs/COMPILER.md 主体仍是旧世界描述，未按 pre/ + parser/ + feature/ 现结构改
+  - 代词层、abstract 与预制对象派生（用户押后）；clock.timer =()= 跳转；父子对象；showObject 多窗口
+  - 插件自带动词表的注册时机（现在 feature/verbs.cpp 的 kVerbPlans 是内置的）
+  - buffer/wmb.cpp 里 expr 轨道读回仍调 parseExpr（唯一 .cpp 级 parser 依赖）

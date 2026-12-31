@@ -67,6 +67,9 @@ void planSelfGenerate(VerbCall& c) {
 }
 
 // 这张表就是"动作动词"的名册：加一个动词就加一行。
+// 每个方案做的都是**归约**：把一句人话（动词）折成若干条程序要做的动作。
+// 折几条不限（bindWindow 三条 set，selfGenerate 一条 spawn），
+// 但只能是 buffer.h 里那三种动作——新动作种类意味着改 `.wmb`（docs/WMB.md §0.1）。
 // 第三列是它要的组件——解析器照这个检查宾语，自己不认识任何组件名。
 const VerbPlanDef kVerbPlans[] = {
     {"bindWindow",   "window", planBindWindow},

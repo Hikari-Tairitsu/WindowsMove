@@ -28,6 +28,11 @@
 | `emitSpawn(prog, t, object, where)` | `parser/emit.h` | 写一条"此刻生成窗口"事件 |
 | `VerbCall` / `runVerbPlan` | `feature/verbs.h` + `parser/compile.cpp` | 解析器把一次动词调用摊平后交过来 |
 
+**这两个 `emit*` 造的是"动作"，不是"动词"。** 动词（`bindWindow`、`=()=`、`animate`）是 `.wmc` 里
+给人写的名字；动作（`track` / `set` / `spawn`）是 `.wmb` 里给程序做的事，只有三种。
+一个动词可以产好几条动作，也可以一条都不产（`generateObject` 那条路落在初值表里），
+所以功能方写方案时不必迁就"一句动词一条动作"。规矩见 `docs/WMB.md` §0.1。
+
 `VerbCall` 只放摊平后的实参，不放语法树细节以外的东西：
 
 ```cpp
