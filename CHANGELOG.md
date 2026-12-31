@@ -15,6 +15,37 @@
 
 ---
 
+## 2026-12-31 · 文档回到 v0.1：README / 预处理器 / 编译器重写
+
+**破坏性**：无。只动文档，代码与 `.wmb` 一律未改。
+
+三份文档原来是两个世界的混合体：README、`docs/PREPROCESSOR.md`、`docs/COMPILER.md` 里讲的是
+v18 的插件通道、编排器、事件表三分与资源区，而 `v01/` 早就按 `common/ feature/ pre/ parser/ buffer/
+render/ gen/ app/` 分好层了。这次按现结构重写：
+
+- **`README.md`**：现在是 v0.1 的入口——能做什么（位置 / 大小 / 显隐 / 绑窗口 / 自建窗口 / 单位 /
+  `$…$`）、明确不做（画面五件套、插件、代词、块、三件修饰词、`removeObject`）、命令表、一份最小谱面、
+  五层流水线一张表、目录即分层、文档地图（每份标"现行 / 部分过时 / 旧世界"）。
+- **`docs/PREPROCESSOR.md`**：按 `pre/pre.*` 的三遍重写——`scanDirectives`（六个词头，`#include` /
+  `#define` / `#plugin` 只警告，`begin` 计数）、`buildObjects`（`generateObject`、两条 `attachComponent`、
+  组件的五项检查、编号顺序发放不复用、初值记成 `组件.键` 原文）、`checkNames`（动词 / 修饰词 / 宾语路径 /
+  `const` 目标，只判名字不判值）。输出 `World` 与 `ObjectDef` 的实际字段。
+- **`docs/COMPILER.md`**：按 `parser/compile.*` 重写——解析器的三样接口与"不认识具体功能"的边界、
+  `compileChart` 的分派顺序、唯一换算式 `绝对 = origin + 读数 × 单位长度`、轨道与 `expr` 的原文加平移量、
+  `=()=`、动词方案的四项前置与三条 `set` 的顺序理由、事件稳定排序；另立一节讲清**动作只有三种**
+  （指向 `WMB.md` §0.1），并单独列出"摊糖哪些做了、哪些没做"。
+- **"定了不实现"的诚实线**：块编译与块内补全（`PRE3010`）、`reference` / `transform` / `indeVar`（收名不生效）、
+  表达式常量折叠（每帧现算）、资源区（没有）、插件（不加载）——全部在原位置标成"没做"，不混进"已支持"。
+
+**连带对齐**（只改指向与措辞，不改结论）：`docs/GRAMMAR.md` §8 的"两条编译路径"从"资源区脚本 +
+`opcode 0x01`"改为"原文进 `exprText`、平移量进 `exprOffset`"，常量折叠标成定了不实现；`§3`、`§5`
+的交叉引用改指新的 `COMPILER.md` 章节；`docs/COMPONENTS.md` §4/§5 的"资源区"改成"v0.1 还没有"；
+`docs/LINKER.md` §4.5 的"解析器上下文栈"改指 `COMPILER.md` §3；`docs/PLAYER.md` §10 那一行改指新内容；
+`docs/WMB-EVENTS.md` 抬头标成旧世界；`docs/ERRORS.md` §0.5 标题里的 `WMB1 version 2` 更正为 3。
+
+**验收**：文档表格列数自查无错行；全库行尾统一 CRLF 无 BOM；`v01` 未改动，`--selftest` 仍 90/90。
+
+---
 ## 2026-12-31 · 明确"动词"与"动作"的分界
 
 **破坏性**：无。这个版本不动任何代码结构、不动 `.wmb` 格式、不动命令行输出——

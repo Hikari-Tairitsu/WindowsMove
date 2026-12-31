@@ -115,7 +115,7 @@ using library::hero      // 从这一行起，hero 指 library::hero
 using library            // 引入 library 的全部导出
 ```
 
-可见集是个栈，跟解析器的上下文栈同构（`COMPILER.md` §2.3）：进块压一层，出块弹一层，块内的 `using`
+可见集是个栈，跟解析器的块上下文同构（`COMPILER.md` §3、`GRAMMAR.md` §4）：进块压一层，出块弹一层，块内的 `using`
 不影响块外。这是链接器唯一需要看顺的地方——其余判定都是对着一堆表做集合运算，与顺序无关。
 
 ### 4.3 遮蔽与歧义

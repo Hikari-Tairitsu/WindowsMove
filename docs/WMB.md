@@ -8,7 +8,7 @@
 
 ## 0 · 为什么与 `.wmc` 相差很远
 
-`COMPILER.md` §10.1 说过：解析器一拿到谱面就把它换成"对 C++ 方便的形状"。
+`COMPILER.md` §9 说过：人的可读性在编译期就用完了，`.wmb` 里留下的是"对 C++ 方便的形状"。
 所以 `.wmc` 里的 `animate(0ms, 900ms, from:0, to:0.5) => hero.transformer.position.x`
 在 `.wmb` 里只剩下一行数字：
 

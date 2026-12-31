@@ -1,68 +1,166 @@
 # WindowsMove
 
-用「谱面」驱动窗口运动的 Win32 小工具：像音游读 `.aff` 一样读一个 `.wmc`，按里面写好的时间轴把**任意一个真实窗口**一步步移过去、缩放到目标尺寸。纯 C++20 + Win32 API，无第三方依赖。
+用「谱面」驱动窗口运动的 Win32 小工具：像音游读谱一样读一份 `.wmc`，按里面写好的时间轴把**任意一个真实窗口**
+一步步移过去、缩放到目标尺寸、该绑就绑、该解就解。纯 C++20 + Win32，无第三方依赖。
+
+当前是 **v0.1**：源码在 `v01/`，出来的是 `v01\bin\wm01.exe`。老树 `src/`（v18，插件与 v18 事件表）
+留在原地、不参与构建，等 v0.1 补完再整体归档。
+
+---
+
+## 现在能做什么
+
+| 能做 | 用哪个 |
+| --- | --- |
+| 改真实窗口的位置 | `transformer.position`（x / y 是屏幕比例的 0–1） |
+| 改真实窗口的大小、显隐 | `window.size`（像素，先 high 后 width）、`window.ifShow` |
+| 把窗口挪一点再挪回来 | `window.displayOffset`（左上角相对 position 的像素偏移，默认 `0,0,0`） |
+| 绑一个已经开着的窗口 / 解开并放回原处 | `ifBind` + `targetTitle` + `ifFuzzy`，`bindWindow` / `unbindWindow` |
+| 自己造一个窗口 | `selfGenerate`（v0.1 是无边框、纯黑、不进任务栏） |
+| 时间写成 `38ms` / `1.5s` / `75b`（b 按 clock 的 bpm 换算） | 数字后缀 |
+| 多套时间轴 | `clock` 组件 + `<clock:对象>` 修饰词 |
+| 曲线：`from→to` 或数学式子 | `animate(…, from:…, to:…)` / `animate(…, expr:$…$)` |
+| 到点就是某个值 | `路径 =()= 时刻 值` |
+
+## 明确不做（v0.1）
+
+画面五件套（`contour` / `paint` / `stroke` / `text` / `composite`）、资源声明、插件加载、
+代词整层、对象父子与窗口层级、块编译、`reference` / `transform` / `indeVar` 三件修饰词、
+`removeObject`、`clock.timer` 跳转、`prefab` 派生。定了不做的东西在 `COMPONENTS.md` / `GRAMMAR.md` 里
+是"留着位置"，不是"已经能用"。
+
+---
 
 ## 编译与运行
 
 ```bat
-build.bat                                     :: 生成 bin\WindowsMove.exe（VS 2026 / v145 / x64）
-bin\WindowsMove.exe                           :: 打开面板，加载谱面后播放
-bin\WindowsMove.exe --check charts\basic\hello.wmc   :: 只解析 + 采样，不动窗口
-bin\WindowsMove.exe --compile charts\basic\hello.wmc :: 编译成 charts\basic\hello.wmb（给播放器读的轨迹表）
-bin\WindowsMove.exe --play charts\basic\hello.wmb    :: 直接播放编译文件
-bin\WindowsMove.exe --diff charts\basic\hello.wmc    :: 两种播放模式互相对撞，量偏差
-bin\WindowsMove.exe --plugins                 :: 插件装了什么、提供了什么、加载有没有问题
-bin\WindowsMove.exe --selftest                :: 自测
+v01\build.bat                                        :: 出 v01\bin\wm01.exe
+v01\bin\wm01.exe --check    v01\charts\hello.wmc     :: 词法、语法、对象、名字、编译，全跑一遍
+v01\bin\wm01.exe --compile  v01\charts\hello.wmc     :: 把对象 / 初值 / 轨道 / 事件摊开给人看
+v01\bin\wm01.exe --at 0,450,900 v01\charts\hello.wmc :: 按时刻取样，核对数值
+v01\bin\wm01.exe --emit     v01\charts\hello.wmc out.wmb
+v01\bin\wm01.exe --dump     out.wmb                  :: 读回来，应与 --compile 逐字相同
+v01\bin\wm01.exe --play     out.wmb                  :: 播二进制（不给标题就走 headless）
+v01\bin\wm01.exe --play     out.wmb 记事本           :: 真的去动那个窗口，播完放回原处
+v01\bin\wm01.exe --frames 100 v01\charts\hello.wmc   :: 走时间轴，一帧一行
+v01\bin\wm01.exe --bake     v01\charts\hello.wmc out.wma 10   :: 烘成纯采样表（10ms 一格）
+v01\bin\wm01.exe --pack     out.wma out.exe          :: 表打进 exe 尾巴，双击就播
+v01\bin\wm01.exe --rect     记事本                   :: 只量窗口矩形，不碰它
+v01\bin\wm01.exe --selftest                          :: 内置回归，不读任何文件
 ```
 
-插件是真正的 DLL，装在 `bin\plugins\`，安装单是同目录的 `plugins.txt`（一行 `名字 = 文件.dll`）。目前随构建产出三个：`basic-shapes` 提供 `star` / `ngon` / `arrow` / `cross` 四个形状和一条 `basicRow(…)` 语句；`path-move` 提供 `bezierMove(…)`，把贝塞尔轨迹直接交给内核编译成 move 轨道；`easings` 提供整套缓动曲线（`sine` / `cubic` / `back` / `elastic` / `bounce` … 共 56 个名字），喂给 `tangent(group: N, mod: …)`。内核不认识这些名字——**包括缓动：内核自己只认 `linear`**。插件能加的东西有四类：形状（`shape.*`）、语句（`statement.*`）、轨迹（`track.*`）、曲线（`function.*`）；采样精度不在此列——那是内核的。
+`build.bat` 调本机 `vcvars64.bat`（VS 18 Community），编译选项 `/std:c++20 /utf-8 /W4 /WX`——
+**任何一个警告都算构建失败**，这是有意的。`--selftest` 现在 **90 条**，全过才算这一版还活着。
 
-内核为插件准备的是**一整套公共设施**：坐标系（`<transform>` / `<reference>`）、计时器、窗口作用域、操作组、采样精度。插件借这些成事，不需要自己造一套，也不该自己造一套。操作组（`=[group:N]`）就是典型的例子：它留在内核里不是因为"最基本"，而是因为它可组合——区间、缓动、多条轨迹一齐起落，插件交出的曲线挂上去就和手写轨迹一样。
+`.wmb` 与 `.wma` 是两个方向：前者是编译产物（事件与轨道都在），后者是烘出来的纯采样表，
+只有值、没有语法。`--dump` 两种都认。
 
-`function.*` 是这套划分里最干净的一刀：曲线是纯函数（时间进度进、动画进度出），内核负责采样，所以插件只贡献数学，不碰窗口、不碰时间轴。代价是谱面要先 `#plugin easings(1.0)` 才能用这些名字；好处是这类插件永远不可能把播放器搞坏，`.wmb` 里存的仍是采样好的矩形。
+---
 
-Release 用 `MSBuild WindowsMove.sln /p:Configuration=Release /p:Platform=x64`。
-
-## 两种播放模式：同一份语言，两套时间表
-
-谱面是给人写的，播放器要的是「某一毫秒，某个窗口在哪、多大」。这句话有两条实现路径，行为必须一致：
-
-- **program 模式**（`.wmc`）：文本只解析一次，缓动、参考窗口解算、对象参数每帧现算。编辑期用它——改完文本点「重载」就生效，插件和 `animateParameter` 全程有效。
-- **table 模式**（`.wmb`）：整份时间轴在编译期冻结成轨迹表，播放阶段只做查表 + 插值。不解析、不求值、不碰插件，拿到哪台机器上都一样，适合发布。
-
-两者共用同一份对象装配逻辑（`src\framesource.cpp`），差别只在数字从哪来。`--diff` 会同时构造两个 source 逐点对撞，量出位置、尺寸、对象几何的偏差；`--selftest` 里也有一条 `modes` 专门守这个不变量。
-
-## 一个最小谱面
+## 一份最小谱面
 
 ```
-Target:MoveTarget
-Units:ms
-CoordUnits:percent
-Duration:4000
+#lang 1
 
-movePosition(0, 1800, 0.2, 0.2, 0.8, 0.2, 0.8, 0.8)
-controlSize(1800, 2600, 0.5, 0.5, 0.3, 0.3)
+generateObject(hero) {
+    attachComponent(transformer, position:(0.5, 0.5, 0))
+    attachComponent(window, size:(600, 800))
+    attachComponent(clock)
+}
+
+begin
+
+animate(0ms, 900ms, from:0, to:0.5)            => hero.transformer.position.x
+animate(0ms, 900ms, expr:$cubicout(u)$)        => hero.window.size.height
+animate(1s,  1.5s,  expr:$80 * sin(t * 0.003)$) => hero.transformer.position.y
 ```
 
-`movePosition` 每两个数是一个控制点：2 点是直线、3 点二次贝塞尔、4 点三次贝塞尔；`controlSize` 给起点/终点的宽高。大小写不敏感；注释只有 C/C++ 两种（`//` 到行尾、`/* … */` 跨行），`#` 是预处理指令标记——`#plugin` 就在谱面第一行声明要用哪些插件。
+四句话读懂这份谱面：
+
+1. **`begin` 之前是初始化段**：造对象、挂组件、写初值。这里不产生时间。
+2. **`begin` 之后是谱面段**：每条语句说"哪一刻、让谁怎么动"。
+3. **宾语一律在句末**（`=> 对象.组件.成员`），块算主体的一部分。
+4. **时刻带单位**：`900ms` / `1.5s` / `75b`；不写后缀就用这个对象 clock 的 `unit`。
+
+`v01\charts\` 有八份可以直接跑的：`hello`（样板）、`slide`（对角线 + 长大）、`center`（用负半个尺寸
+把窗口摆在某点正中）、`units`（四种单位、多套时钟、表达式平移、到点就改）、`bind` / `unbind`
+（绑一个真窗口、解绑弹回）、`selfwin`（自己造窗口）、`hide`（藏起来还在算位置，露面就到位）。
+
+---
+
+## 五层，一条线
+
+```
+谱面 .wmc ──► 预处理器 ──► 解析器 ──► 缓冲区 ──► 渲染器 ──► 真实窗口
+              pre/        parser/    buffer/    render/
+                                        │
+                                        └──► 生成器 gen/ ──► .wma / 自播 .exe
+```
+
+每层只回答一个问题，层与层之间**只有一个交接面**：
+
+| 层 | 回答 | 交出 |
+| --- | --- | --- |
+| 预处理器 | 有什么、它们长什么样 | 对象表（IR-0） |
+| 解析器 | 它怎么动 | 缓冲区的静态区（对象 / 初值 / 轨道 / 事件） |
+| 缓冲区 | 此刻各参数是多少 | 一组值（纯数据 + 纯查询，不做副作用） |
+| 渲染器 | 值怎么搬到窗口上 | 真实动作：绑、移动、缩放、显隐、造窗 |
+| 生成器 | 怎么把这些值搬走 | `.wma` 采样表、自播 `.exe`（**不在播放链路上**） |
+
+解析器**不认识任何具体功能**：组件有哪些参数、默认值多少、`b` 怎么换、`bindWindow` 要写哪几条值，
+全在 `feature/`。解析器只给三个接口——`emitSet` / `emitSpawn`（`parser/emit.h`）与 `VerbCall`
+（把一次动词调用摊平后交给方案）。理由与做法见 `docs/FEATURES.md`。
+
+---
+
+## 目录
+
+```
+v01/                 现在的东西（v0.1）
+  build.bat
+  bin/               构建产物 wm01.exe
+  charts/            八份示例谱面
+  src/
+    common/          诊断、符号表、Value            （公共设施，不含具体功能）
+    feature/         组件模式、默认值、时间读法、动词方案、窗口语义
+    pre/             预处理器：对象表 + 名字检查
+    parser/          词法、语法、表达式、编译进缓冲区
+    buffer/          数据契约、取值查询、对象档案、.wmb / .wma 读写
+    render/          渲染器（headless 与真窗口两个后端）
+    gen/             生成器：烘表、打包 exe
+    app/             命令行、整条管线、自测
+docs/                规格文档（下面这张表）
+archive/             已冻结的旧快照，不参与构建
+src/ include/ lib/ plugins/ *.sln *.vcxproj     旧世界（v18），不参与 v0.1 构建
+```
+
+**目录即分层**：看目录就知道哪段代码归谁；`build.bat` 的 include 路径也按这五层排。
+
+---
+
+## 文档地图
+
+| 想知道 | 看 | 状态 |
+| --- | --- | --- |
+| 播放器怎么分层、每层不许说什么 | `docs/PLAYER.md` | 现行 |
+| 预处理器三遍、IR-0、报错归哪 | `docs/PREPROCESSOR.md` | 现行（2026-12-31 重写） |
+| 编译器一段：解析器做什么、动词怎么摊成动作 | `docs/COMPILER.md` | 现行（2026-12-31 重写） |
+| 解析器与功能方的边界、加组件/加动词要改哪 | `docs/FEATURES.md` | 现行 |
+| 语法本身（词法、语句、三种括号、块、`$…$`） | `docs/GRAMMAR.md` | 现行（含"定了不实现"的标注） |
+| 组件与参数（`transformer` / `window` / `clock`） | `docs/COMPONENTS.md` | 现行（§4/§5 是定了不实现） |
+| `.wmb` 字节布局 | `docs/WMB.md` | 现行（WMB1 v3） |
+| `.wma` 字节布局与打包体 | `docs/WMA.md` | 现行（WMA1 v1） |
+| 报错码 | `docs/ERRORS.md` | §0 政策 + §0.5 是 v0.1 真在用的码；§1–8 是 v18 旧表 |
+| 名字从哪来、谁判谁不判 | `docs/LINKER.md` | 设计稿，部分未落地（见 §7） |
+| 旧世界（插件 ABI、v18 事件表、旧语法） | `docs/PLUGINS.md`、`docs/WMB-EVENTS.md`、`docs/SYNTAX.md` | **旧世界**，随 `src/` 一起等着归档 |
+| 改过什么、什么时候改的 | `CHANGELOG.md` | 每批一条 |
+| 交接：源码结构、坑、待办 | `HANDOFF.txt` | 每轮追加 |
+
+---
 
 ## 灵感来源
 
-- **谱面逻辑**：Arcaea —— 用一份带时间轴的谱面（`.aff` 那种思路）驱动动画，配合操作组、缓动切线来做「手感」。
-- **程序功能**：Rhythm Doctor —— 用「节奏事件」去操控画面上的东西做演出，这里是拿真窗口代替贴图。
+- **谱面逻辑**：Arcaea —— 用一份带时间轴的谱面驱动动画，配合操作组、缓动来做"手感"。
+- **程序功能**：Rhythm Doctor —— 用"节奏事件"去操控画面上的东西做演出，这里拿真窗口代替贴图。
 
-`charts\basic\hello.wmc` 是这两点最小的结合：窗口从左上角平抛出去（二次贝塞尔正好是精确抛物线），落到右下角后砸扁。（记得先把里面的 `Target:` 改成你要折腾的窗口标题。）
-
-## 文档
-
-- **`docs\SYNTAX.md`** —— 语法参考。内核认的每条语句：形态、语义、约束，带目录、错误速查与一份完整示例。只讲语法本身，不讲怎么写好看，也不讲命令怎么用。
-- **`docs\PLUGINS.md`** —— 插件编写参考。契约与生命周期、四类扩展点逐条讲、烘焙的规矩、`.wmb` 数据块、安装与版本、错误话术、ABI 变更史、四个范例解剖。
-- **`docs\ERRORS.md`** —— 报错参考。按层分前缀的错误码（`PRE` / `WM` / `PLG` / `BIN` / `RUN`）、字段说明、编号总表、逐条改法，以及按症状反查。
-- **`docs\WMB-EVENTS.md`** —— 编译文件格式参考。v15 起 `.wmb` 在采样表之外带一张事件表：记录布局、`action` 与 `opcode` 两个维度、payload 编码、同刻排序、游标与 seek、插件 handler 通道。讲「文件里存了什么、播放器怎么读」。
-- `charts\` —— 可直接 `--check` / `--play` 的示例谱面，清单与玩法见 `charts\README.md`；旧写法的示例与旧源码整体收在 `archive\2026-12-04-pre-grouped\`
-- 操作面板 —— 载入 / 重载 / 播放（暂停、继续）/ 编译；进度和倍速都是「滑条 + 输入框」，填数字回车就能精确跳转或改倍速。面板上的绑定也在这里：可以临时把某个 `index` 绑到别的窗口、改成自行生成、或解绑（覆盖谱面里的 `bindWindow`，重新载入谱面时清空）。
-- **`CHANGELOG.md`** —— 变更记录：语法、行为、`.wmb` 格式、插件 ABI 什么时候改的，破坏性变更都标出来了。
-- `HANDOFF.txt` —— 交接文档：源码结构、构建陷阱、常见坑、待办。
-- `archive\` —— 冻结快照与已过时的产物，不参与构建。
-
-
+`v01\charts\hello.wmc` 是这两点最小的结合；想拿真窗口试，先把它里面的窗口标题改成你手边开着的那个。

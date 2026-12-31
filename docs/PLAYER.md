@@ -282,7 +282,7 @@ v01/src/
 | 想知道 | 看 |
 | --- | --- |
 | 预处理器三遍、IR-0 长什么样 | `docs/PREPROCESSOR.md` |
-| 解析器的通道、编排器、事件表的存法 | `docs/COMPILER.md` |
+| 解析器做什么、动词怎么摊成动作、动作只有三种 | `docs/COMPILER.md` |
 | `.wmb` 的字节布局 | `docs/WMB.md` |
 | `.wma` 的字节布局与打包体 | `docs/WMA.md` |
 | 组件与参数（`transformer` / `window` / `clock`） | `docs/COMPONENTS.md` |

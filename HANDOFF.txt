@@ -6636,3 +6636,72 @@ version 2 升到 **version 3**。
   - 代词层、abstract 与预制对象派生（用户押后）；clock.timer =()= 跳转；父子对象；showObject 多窗口
   - 插件自带动词表的注册时机（现在 feature/verbs.cpp 的 kVerbPlans 是内置的）
   - buffer/wmb.cpp 里 expr 轨道读回仍调 parseExpr（唯一 .cpp 级 parser 依赖）
+================================================================================
+批次 14（2026-12-31）文档回到 v0.1：README / 预处理器 / 编译器重写
+================================================================================
+用户要求：一句话"重写"。指的是上一轮结尾问的那三处——README 与 docs/PREPROCESSOR.md、
+docs/COMPILER.md 还是 v18 世界的描述，要按 pre/ + parser/ + feature/ 的现结构重写。
+本轮只动文档，代码一行没改。
+
+一、先摸清现状（重写前做的事）
+  读了 v01 的全部关键实现：pre/pre.h|cpp（三遍）、parser/ast.h、parse.cpp 的语句产生式、
+  compile.cpp（分派与时刻换算）、expr.cpp（只有 t/u、尾随数值记 offset）、buffer/buffer.h
+  （四张表）、wma.h（Sampled）、render.h（RenderInput）、app/pipeline.cpp（管线顺序）、
+  app/main.cpp（usage 与命令分派）、feature/{comp,defaults,verbs,timeunit}.cpp、common/sym.cpp
+  （内核基础集：动词 / 组件 / 修饰词 / 28 个数学函数 + 9×3 缓动 + linear）、ERRORS.md §0.5（v0.1 真在用的码）、
+  八份 charts。
+  三个"文档说了、代码没做"的坑抓到了：块不编译（PRE3010）、reference/transform/indeVar 收名不生效、
+  表达式没有常量折叠（exprval 里没有 fold）。这三条在新文档里一律标"没做"，不再写成"做了"。
+
+二、重写了什么
+  README.md（167 行）
+    - 定位：v0.1，源码在 v01/，出 v01\bin\wm01.exe；老树 src/ 不参与构建
+    - "现在能做什么"表（位置/大小/显隐/displayOffset/绑窗口/自建/单位/多时钟/曲线/=()=）
+    - "明确不做"一段（画面五件套、资源、插件、代词、父子、块、三件修饰词、removeObject、timer 跳转、prefab）
+    - 命令表（--check/--compile/--at/--emit/--dump/--play/--frames/--bake/--pack/--rect/--selftest）
+    - 一份最小谱面 + 四句话读法 + 八份示例各自的看点
+    - 五层流水线一张表 + "只有一个交接面：缓冲区"
+    - 目录即分层；旧世界目录列出来说明不参与构建
+    - 文档地图：每份标"现行 / 部分过时 / 旧世界"（PLUGINS/WMB-EVENTS/SYNTAX 明确标旧世界）
+  docs/PREPROCESSOR.md（206 行）
+    - §0 三段与预处理器位置；§1 入口 pipeline 顺序 + 三遍
+    - §2 第一遍：六个词头现在的实际处置（#include/#define/#plugin 只警告）、begin 计数与 WM2001/2002
+    - §3 第二遍：generateObject 骨架、两条 attachComponent、组件五项检查（LNK2003/PRE2002/PRE2010/
+      PRE2003/WM2007）、初值记成 组件.键 原文、编号顺序发放不复用、World/ObjectDef 实际字段
+    - §4 第三遍：动词/修饰词/宾语四段/const 目标（LNK2010/2011、PRE2011、WM2010、PRE2013、WM2011、WM2012），
+      并写死"只判名字、不判值"
+    - §5 边界表；§6 现在没做的六条（带码）；§7 报错分层；§8 关系表
+  docs/COMPILER.md（425 行，原来是 870 行的旧世界）
+    - §0 三段、编译段四件事（摊糖/求值/编译/排序）、产物只有缓冲区静态区
+    - §1 解析器吃什么/交出什么/三样接口（emitSet、emitSpawn、VerbCall）/三条例规矩
+    - §2 compileChart：两段分流、分派顺序表（animate / =()= / 方案 / 生成动词 PRE3011 / removeObject
+      PRE3012 / 认识不排 WM3013 / 块 PRE3010）、唯一换算式与单位表、轨道八条错、=()=、动词方案四项前置
+      与 bindWindow 三条 set 的顺序理由、stable_sort
+    - §3 摊糖清单：做了的（宾语后置、clock、单位后缀、$f$n 平移）与没做的（块补全、reference/transform/
+      indeVar、常量折叠），并写清"写了不生效"与"整块不编译"两条读出后果
+    - §4 四张表 + 三条"不写"的理由；§5 顺序四条；§6 动作只有三种（判据=对宿主是不是一次普通操作）
+    - §7 后端分工 + 为什么没有资源区；§8 摊糖在解析器里 / 后端只做时间轴；§9 WMC 给人读 WMB 给机器读
+    - §10 进范围 / 不进范围 / 批次 1–13 表 / 旧实现处置；§11 关系表
+
+三、连带对齐（改指向与措辞，不改结论）
+  docs/GRAMMAR.md   §8"两条编译路径"表改成"设计 / v0.1 现状 / wmb 留什么"三列；资源区+opcode 的说法换成
+                    exprText + exprOffset；常量折叠标成"定了不实现"；§3 的 opcode 0x01 改 track kind=expr；
+                    §5 三处交叉引用改指 COMPILER.md §5.1 / §5.4 / §3（原 §5.4 / §5.11 / §2.3）
+  docs/COMPONENTS.md §4/§5 的"资源区"改成"v0.1 还没有资源区，此刻只是定义"
+  docs/LINKER.md    §4.5 的"解析器上下文栈"改指 COMPILER.md §3 与 GRAMMAR.md §4
+  docs/PLAYER.md    §10 关系表那一行改成"解析器做什么、动词怎么摊成动作、动作只有三种"
+  docs/WMB-EVENTS.md 抬头标成旧世界，指向 WMB.md §1.5 / §0.1
+  docs/ERRORS.md    §0.5 标题 WMB1 version 2 → 3（WMB.md 早已是 v3）
+  docs/WMB.md       §0 开头那句"COMPILER.md §10.1 说过…"改指 §9（§10.1 现在是"进范围"，不再讲这件事）
+
+四、验收
+  表格列数自查：README / PREPROCESSOR / COMPILER / GRAMMAR / COMPONENTS 均无错行
+    （GRAMMAR 第 24 行报 6 列是转义竖线 \| 造成的误报，原文没问题）
+  行尾统一：九份文档全部 CRLF、无 BOM、bareLF=0
+  代码未动：v01 一行没改，无需重新构建；--selftest 仍 90/90（上一轮 v01build39 的二进制）
+
+五、下一步（仍未做）
+  - docs/LINKER.md 仍是设计稿（插件登记、代词 5.7、prefab 5.5 都还没实现），要不要也按现结构收一遍待定
+  - docs/SYNTAX.md、PLUGINS.md、WMB-EVENTS.md 是旧世界，等 src/ 归档时一并进 archive/
+  - 功能面：块编译与块内补全、reference/transform/indeVar、画面五件套、资源与插件、常量折叠
+  - 未决：.wma 步长默认 10ms、exe trailer、打包体无命令行标题、绑定失败是否升 RUN 码、bpm 变速段写 b
