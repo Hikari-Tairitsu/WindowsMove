@@ -15,7 +15,7 @@
 | 段 | 管哪一段 | 执行者 | 回答 | 交出 |
 | --- | --- | --- | --- | --- |
 | 链接 | 约定段（`#` 词头） | 链接器（v0.1：`common/sym.*` 管内核基础集，约定区暂由 `pre/scanDirectives` 收下） | 这个名字**存不存在**、版本够不够 | 六张表（`LINKER.md` §2） |
-| 预处理 | 初始化段（`begin` 以前） | `pre/pre.*` | 它**长什么样** | IR-0：对象表 + 语句树 |
+| 预处理 | 初始化段（`begin` 以前） | `pre/pre.*` | 它**长什么样**、此刻值多少 | 最初始的对象表（对象 + 组件 + 每项值）+ 原样语句树 |
 | 编译 | 谱面段（`begin` 起） | `parser/compile.*` | 它**怎么动** | 缓冲区的静态区 |
 
 段界即层界：`#` 词头写的约定由链接器读走，`begin` 以前由预处理器造世界，`begin` 以后才轮到本段。
@@ -92,7 +92,7 @@ events   事件表   三种动作，按时刻排好，同刻按书写顺序
 
 ### 2.1 两段分流
 
-`begin` 之前归预处理器（对象已造好、初值已记下）；编译段从 `begin` 之后开始走，按书写顺序逐句处理。
+`begin` 之前归预处理器（对象已造好、初值已补齐）；编译段从 `begin` 之后开始走，按书写顺序逐句处理。
 `#` 开头的词头在这一段被跳过（它们只对预处理有意义）。
 
 ### 2.2 分派顺序
@@ -235,7 +235,7 @@ std::stable_sort(events, [](a, b){ return a.time < b.time; });
 | 表 | 一条长什么样 | 谁写 | 谁读 |
 | --- | --- | --- | --- |
 | `objects` | `name` / `id` / 组件名单 | 预处理器造，编译段整表拷进来 | 渲染器（谁知道有 `window`） |
-| `inits` | `path → Val`，外加 `fromChart` | `feature/defaults.cpp` 的叶子表 | 缓冲区（初值打底）、生成器 |
+| `inits` | `path → Val`，外加 `fromChart` | 预处理器出口前按 `feature/defaults.cpp` 的叶子表补齐（v0.1 仍在 `parser/compile.cpp` 的 `buildInits`） | 缓冲区（初值打底）、生成器 |
 | `tracks` | `object` / `param` / `start` / `end` / `kind` / `from,to` / `expr` | `compileAnimate` | 缓冲区（`trackValue`）、生成器 |
 | `events` | `time` / `kind` / `track` 或 `path+value` 或 `object` | `compileAnimate`、`emitSet`、`emitSpawn` | 缓冲区（`sampleAt`） |
 
