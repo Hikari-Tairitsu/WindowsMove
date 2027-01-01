@@ -49,14 +49,20 @@ const Sym* SymTable::findAny(std::string_view name) const {
     return nullptr;
 }
 
+int SymTable::arityOf(std::string_view name) const {
+    if (const Sym* s = find(name, SymKind::func)) return s->arity;
+    return -1;
+}
+
 namespace {
 
 void put(SymTable& t, std::vector<Diag>& d, SymKind kind, const char* name,
-         VerbClass vc = VerbClass::action) {
+         VerbClass vc = VerbClass::action, int arity = -1) {
     Sym s;
     s.name   = name;
     s.kind   = kind;
     s.vclass = vc;
+    s.arity  = arity;
     s.owner  = "kernel";
     t.add(s, d);
 }
@@ -94,25 +100,29 @@ SymTable kernelSymbols(std::vector<Diag>& diags) {
     put(t, diags, SymKind::modifier, "transform");
     put(t, diags, SymKind::modifier, "indeVar");
 
-    // 数学函数名：$…$ 里能直接调用（docs/GRAMMAR.md §8）
-    const char* plain[] = {
-        "sin", "cos", "tan", "asin", "acos", "atan",
-        "sinh", "cosh", "tanh", "sqrt", "cbrt", "abs", "sign",
-        "floor", "ceil", "round", "trunc", "exp", "log", "log2", "log10",
-        "pow", "hypot", "atan2", "min", "max", "clamp",
+    // 数学函数名：$…$ 里能直接调用（docs/GRAMMAR.md §8）。
+    // 参数个数跟名字一起登记：解析器只问"这个函数要几个参数"，自己不认识任何一个名字。
+    struct Fn { const char* name; int arity; };
+    const Fn plain[] = {
+        {"sin", 1}, {"cos", 1}, {"tan", 1}, {"asin", 1}, {"acos", 1}, {"atan", 1},
+        {"sinh", 1}, {"cosh", 1}, {"tanh", 1}, {"sqrt", 1}, {"cbrt", 1}, {"abs", 1}, {"sign", 1},
+        {"floor", 1}, {"ceil", 1}, {"round", 1}, {"trunc", 1}, {"exp", 1}, {"log", 1},
+        {"log2", 1}, {"log10", 1},
+        {"pow", 2}, {"hypot", 2}, {"atan2", 2}, {"min", 2}, {"max", 2},
+        {"clamp", 3},
     };
-    for (const char* f : plain) put(t, diags, SymKind::func, f);
+    for (const Fn& f : plain) put(t, diags, SymKind::func, f.name, VerbClass::action, f.arity);
 
-    // 缓动族：族名 + 方向，输入是进度、输出 0–1
+    // 缓动族：族名 + 方向，输入是进度、输出 0–1（一个参数）
     const char* families[] = { "sine", "quad", "cubic", "quart", "expo", "circ", "back", "elastic", "bounce" };
     const char* dirs[]     = { "in", "out", "inout" };
     for (const char* fam : families) {
         for (const char* dir : dirs) {
             std::string n = std::string(fam) + dir;
-            put(t, diags, SymKind::func, n.c_str());
+            put(t, diags, SymKind::func, n.c_str(), VerbClass::action, 1);
         }
     }
-    put(t, diags, SymKind::func, "linear");
+    put(t, diags, SymKind::func, "linear", VerbClass::action, 1);
 
     return t;
 }

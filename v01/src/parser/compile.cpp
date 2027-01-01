@@ -3,6 +3,7 @@
 #include "expr.h"
 
 #include "defaults.h"
+#include "modifier.h"
 #include "timeunit.h"
 #include "verbs.h"
 
@@ -15,33 +16,46 @@ namespace wm {
 
 namespace {
 
-// 时间基准：`<组件:对象>`——修饰词名是个组件名、参数是个对象名，意思是
-// "这一段按这个对象上那个组件的值来解释"。哪个组件能当时间基准、它的值怎么读，
-// 全在 feature/timeunit.cpp（docs/FEATURES.md），解析器不问。
-// 不写就取全局基准。
-ClockSpec clockOf(const Stmt& s, const World& world, std::vector<Diag>& diags) {
+// 三层栈的"块层"（docs/COMPILER.md §2.4）：块头 `<clock:…>` 定下的时间基准，
+// 往下传给块内语句；语句自己写了一个就盖掉它（跨层覆盖，不拼接）。
+struct Ctx {
+    bool      hasClock = false;
+    ClockSpec clock;
+};
+
+// 本句自己写的 `<clock:…>`：有就填 out 并返回 true。
+// 写坏了也算"有"——这一层就此定死，不再往下看成继承来的那个（错已经说过了）。
+bool ownClock(const Stmt& s, const World& world, ClockSpec& out, std::vector<Diag>& diags) {
     for (const Modifier& m : s.mods) {
         if (!isTimeBasisComponent(m.name)) continue;
         if (!m.hasValue || m.value.kind != VKind::ident) {
             push(diags, Layer::wm, Level::error, 2061, m.line, m.col,
                  "'<" + m.name + ":…>' needs an object name");
-            return ClockSpec{};
+            return true;
         }
         const ObjectDef* obj = world.find(m.value.text);
         if (!obj) {
             push(diags, Layer::pre, Level::error, 2011, m.line, m.col,
                  "no such object '" + m.value.text + "'");
-            return ClockSpec{};
+            return true;
         }
         if (!hasComponent(*obj, m.name)) {
             push(diags, Layer::pre, Level::error, 2013, m.line, m.col,
                  "object '" + obj->name + "' has no '" + m.name + "' component");
-            return ClockSpec{};
+            return true;
         }
-        ClockSpec spec;
-        timeBasisOf(m.name, *obj, spec);
-        return spec;
+        timeBasisOf(m.name, *obj, out);
+        return true;
     }
+    return false;
+}
+
+// 这一句该按哪个时间基准解释：本句写了就用自己的，否则用块层的，再否则用全局默认
+ClockSpec clockOf(const Stmt& s, const World& world, const Ctx& inherited,
+                  std::vector<Diag>& diags) {
+    ClockSpec own;
+    if (ownClock(s, world, own, diags)) return own;
+    if (inherited.hasClock) return inherited.clock;
     return ClockSpec{};
 }
 
@@ -63,13 +77,15 @@ bool toAbsoluteMs(const Value& v, const ClockSpec& ctx, double& out, std::vector
     return true;
 }
 
-std::string joinPath(const std::vector<std::string>& parts, size_t from) {
-    std::string out;
-    for (size_t i = from; i < parts.size(); ++i) {
-        if (i > from) out.push_back('.');
-        out += parts[i];
+// 这条语句上的修饰词里，登记了却在 v0.1 不改变结果的，明说一句（WM3015）。
+// 不认识的修饰词已经由预处理报了 LNK2011，这里不重报。
+void warnUnappliedModifiers(const Stmt& s, const SymTable& sym, std::vector<Diag>& diags) {
+    for (const Modifier& m : s.mods) {
+        if (!sym.find(m.name, SymKind::modifier)) continue;
+        if (modifierAffectsCompile(m.name)) continue;
+        push(diags, Layer::wm, Level::warn, 3015, m.line, m.col,
+             "'<" + m.name + ">' is registered but changes nothing in v0.1");
     }
-    return out;
 }
 
 // true / false 两种写法都认，数字非零也算真
@@ -96,95 +112,17 @@ bool asVal(const Value& v, Val& out) {
     return false;
 }
 
-
-
-void compileAnimate(const Stmt& s, const World& world, const SymTable& sym, Program& prog,
-                    std::vector<Diag>& diags) {
-    if (!s.hasObject || s.objectPath.size() < 2) {
-        push(diags, Layer::wm, Level::error, 2050, s.line, s.col,
-             "animate needs '=> object.component.member'");
-        return;
+std::string joinPath(const std::vector<std::string>& parts, size_t from) {
+    std::string out;
+    for (size_t i = from; i < parts.size(); ++i) {
+        if (i > from) out.push_back('.');
+        out += parts[i];
     }
-    if (s.objectPath.size() < 3) {
-        push(diags, Layer::wm, Level::error, 2053, s.line, s.col,
-             "animate targets one member, not a whole component or structure: '" +
-                 joinPath(s.objectPath, 0) + "'");
-        return;
-    }
-
-    Track tr;
-    tr.object   = s.objectPath[0];
-    tr.param.assign(s.objectPath.begin() + 1, s.objectPath.end());
-    tr.pathText = joinPath(s.objectPath, 0);
-    tr.line     = s.line;
-    tr.col      = s.col;
-    if (const ObjectDef* obj = world.find(tr.object)) tr.objectId = obj->id;
-
-    const ClockSpec ctx = clockOf(s, world, diags);
-
-    std::vector<const Value*> times;
-    const Value* fromV = nullptr;
-    const Value* toV   = nullptr;
-    const Value* exprV = nullptr;
-    for (const Arg& a : s.args) {
-        if (a.key.empty()) times.push_back(&a.value);
-        else if (a.key == "from") fromV = &a.value;
-        else if (a.key == "to")   toV   = &a.value;
-        else if (a.key == "expr") exprV = &a.value;
-        else {
-            push(diags, Layer::wm, Level::error, 2055, a.value.line, a.value.col,
-                 "animate does not take '" + a.key + "': it takes from / to / expr");
-        }
-    }
-    if (times.size() < 2) {
-        push(diags, Layer::wm, Level::error, 2051, s.line, s.col,
-             "animate needs two times: animate(start, end, …)");
-        return;
-    }
-    if (!toAbsoluteMs(*times[0], ctx, tr.start, diags)) return;
-    if (!toAbsoluteMs(*times[1], ctx, tr.end, diags)) return;
-    if (tr.end < tr.start) {
-        push(diags, Layer::wm, Level::error, 2054, s.line, s.col,
-             "animate ends before it starts");
-        return;
-    }
-
-    if (exprV && (fromV || toV)) {
-        push(diags, Layer::wm, Level::error, 2059, s.line, s.col,
-             "animate takes either expr or from/to, not both");
-        return;
-    }
-    if (exprV) {
-        tr.kind = TrackKind::expr;
-        tr.expr = parseExpr(*exprV, sym, diags);
-        if (!tr.expr.ok) return;
-    } else if (fromV && toV) {
-        tr.kind = TrackKind::fromTo;
-        if (fromV->kind != VKind::number || toV->kind != VKind::number) {
-            push(diags, Layer::wm, Level::error, 2056, s.line, s.col,
-                 "from and to must be numbers");
-            return;
-        }
-        tr.from = fromV->num;
-        tr.to   = toV->num;
-    } else {
-        push(diags, Layer::wm, Level::error, 2052, s.line, s.col,
-             "animate needs from and to, or an expr");
-        return;
-    }
-
-    // 轨道一造出来就报一个事件："从这一刻起，这个参数交给第 i 条轨道"
-    Event ev;
-    ev.time  = tr.start;
-    ev.kind  = EventKind::track;
-    ev.track = static_cast<int>(prog.tracks.size());
-    ev.line  = s.line;
-    ev.col   = s.col;
-    prog.tracks.push_back(std::move(tr));
-    prog.events.push_back(std::move(ev));
+    return out;
 }
 
-void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags) {
+void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags,
+                   const Ctx& ctx) {
     if (s.objectPath.size() < 3) {
         push(diags, Layer::wm, Level::error, 2057, s.line, s.col,
              "'=()=' targets one member: '" + joinPath(s.objectPath, 0) + "'");
@@ -201,9 +139,9 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
         return;
     }
 
-    const ClockSpec ctx = clockOf(s, world, diags);
+    const ClockSpec spec = clockOf(s, world, ctx, diags);
     double at = 0.0;
-    if (!toAbsoluteMs(s.assignTime, ctx, at, diags)) return;
+    if (!toAbsoluteMs(s.assignTime, spec, at, diags)) return;
 
     Val v;
     if (!asVal(s.assignValues[0], v)) {
@@ -221,46 +159,87 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
     emitSet(prog, at, joinPath(s.objectPath, 0), std::move(v), s);
 }
 
-// 动作动词的通用前置：解析器只做与具体功能无关的四件事——宾语是"对象.组件"两段、
-// 对象存在、组件挂着、第一个位置参数换算成绝对时刻。剩下的全交给 feature 的方案。
-void runVerbPlan(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags,
-                 const VerbPlanDef& plan) {
-    // 宾语该指哪个组件由方案自己说（plan.component），解析器不认识组件名
-    if (!s.hasObject || s.objectPath.size() != 2 || s.objectPath[1] != plan.component) {
-        push(diags, Layer::wm, Level::error, 2063, s.line, s.col,
-             "'" + s.head + "' targets the '" + plan.component + "' component: '=> obj." +
-                 plan.component + "'");
-        return;
-    }
-    const std::string object = s.objectPath[0];
-    const std::string comp   = s.objectPath[1];
+// 动作动词的通用前置：解析器只做与具体功能无关的四件事——宾语分段（第一段对象、
+// 第二段组件、后面是成员）、对象存在、组件挂着、（按方案声明的个数）把位置参数
+// 换算成绝对时刻，外加把值是 `$…$` 的参数解析成表达式。剩下的全交给 feature 的方案。
+void runVerbPlan(const Stmt& s, const World& world, const SymTable& sym, Program& prog,
+                 std::vector<Diag>& diags, const VerbPlanDef& plan, const Ctx& ctx) {
+    VerbCall call{s, world, {}, {}, {}, 0.0, {}, {}, {}, {}, prog, diags};
 
-    const ObjectDef* obj = world.find(object);
-    if (!obj) {
-        push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
-             "no such object '" + object + "'");
-        return;
-    }
-    if (!hasComponent(*obj, comp)) {
-        push(diags, Layer::wm, Level::error, 2067, s.line, s.col,
-             "object '" + obj->name + "' has no '" + comp + "' component");
-        return;
+    if (s.objectPath.size() >= 2) {
+        call.object    = s.objectPath[0];
+        call.component = s.objectPath[1];
+        call.rest.assign(s.objectPath.begin() + 2, s.objectPath.end());
     }
 
-    VerbCall call{s, world, object, comp, 0.0, {}, {}, prog, diags};
+    if (plan.target == VerbTarget::component) {
+        // 宾语必须正好「对象.组件」，且组件就是方案登记的那个（解析器不认识组件名）
+        if (s.objectPath.size() != 2 || call.component != plan.component) {
+            push(diags, Layer::wm, Level::error, 2063, s.line, s.col,
+                 "'" + s.head + "' targets the '" + plan.component + "' component: '=> obj." +
+                     plan.component + "'");
+            return;
+        }
+        const ObjectDef* obj = world.find(call.object);
+        if (!obj) {
+            push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
+                 "no such object '" + call.object + "'");
+            return;
+        }
+        if (!hasComponent(*obj, call.component)) {
+            push(diags, Layer::wm, Level::error, 2067, s.line, s.col,
+                 "object '" + obj->name + "' has no '" + call.component + "' component");
+            return;
+        }
+    } else {
+        // member：宾语够长时先把前两段查掉；不够长的由方案自己报它的码（WM2050 / WM2053）
+        if (s.objectPath.size() >= 2) {
+            const ObjectDef* obj = world.find(call.object);
+            if (!obj) {
+                push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
+                     "no such object '" + call.object + "'");
+                return;
+            }
+            if (!hasComponent(*obj, call.component)) {
+                push(diags, Layer::wm, Level::error, 2067, s.line, s.col,
+                     "object '" + obj->name + "' has no '" + call.component + "' component");
+                return;
+            }
+        }
+    }
+
     for (const Arg& a : s.args) {
         if (a.key.empty()) call.positional.push_back(&a);
         else               call.named.push_back(&a);
     }
-    if (call.positional.empty()) {
-        push(diags, Layer::wm, Level::error, 2066, s.line, s.col,
-             "'" + s.head + "' needs a time as its first argument: " + s.head + "(500ms, …)");
-        return;
+
+    // 值是表达式的参数先解析好，按 stmt.args 的下标对齐（方案自己知道哪个键要表达式）
+    call.exprs.reserve(s.args.size());
+    for (const Arg& a : s.args) {
+        if (a.value.kind == VKind::expr) call.exprs.push_back(parseExpr(a.value, sym, diags));
+        else                             call.exprs.push_back(Expr{});
     }
-    const ClockSpec spec = clockOf(s, world, diags);
-    if (!toAbsoluteMs(call.positional[0]->value, spec, call.at, diags)) return;
+
+    if (plan.timeCount > 0) {
+        if (call.positional.empty()) {
+            push(diags, Layer::wm, Level::error, 2066, s.line, s.col,
+                 "'" + s.head + "' needs a time as its first argument: " + s.head + "(500ms, …)");
+            return;
+        }
+        const ClockSpec spec = clockOf(s, world, ctx, diags);
+        for (int i = 0; i < plan.timeCount && i < static_cast<int>(call.positional.size()); ++i) {
+            double ms = 0.0;
+            if (!toAbsoluteMs(call.positional[i]->value, spec, ms, diags)) return;
+            call.times.push_back(ms);
+        }
+        call.at = call.times[0];
+    }
+
     plan.plan(call);
 }
+
+void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
+                 Program& prog, std::vector<Diag>& diags, bool afterBegin, const Ctx& ctx);
 
 // 初值表：每个对象此刻的样子。组件参数长什么样、默认值多少、元组怎么拆，
 // 全在 feature/defaults.cpp 的叶子表里——解析器只照顺序抄进缓冲区。
@@ -270,7 +249,106 @@ void buildInits(const World& world, Program& prog) {
         for (InitEntry& e : vals) prog.inits.push_back(std::move(e));
     }
 }
+
+// 一段语句（文件层，或某个块体）。`afterBegin` 说谱面段开始了没有；
+// `ctx` 是外面几层块头定下的默认值。
+void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
+                 Program& prog, std::vector<Diag>& diags, bool afterBegin, const Ctx& ctx) {
+    for (const Stmt& s : stmts) {
+        if (s.hasHead && s.head.rfind('#', 0) == 0) continue;   // 指令归预处理
+
+        // 界标：名字是符号表里的 landmark（解析器不认识 "begin" 这个字）
+        if (s.hasHead) {
+            if (sym.find(s.head, SymKind::landmark)) {
+                afterBegin = true;
+                continue;
+            }
+        }
+
+        if (!afterBegin) {
+            // 谱面段从界标之后开始：之前出现"要时间的东西"，说出来（WM2003）。
+            // 生成动词归预处理造对象，这里不管。
+            if (s.isAssign) {
+                push(diags, Layer::wm, Level::error, 2003, s.line, s.col,
+                     "'=()=' before 'begin': the timeline starts at 'begin'");
+            } else if (s.hasHead) {
+                const Sym* v = sym.find(s.head, SymKind::verb);
+                if (v && v->vclass == VerbClass::action) {
+                    push(diags, Layer::wm, Level::error, 2003, s.line, s.col,
+                         "'" + s.head + "' before 'begin': the timeline starts at 'begin'");
+                }
+            }
+            continue;
+        }
+
+        warnUnappliedModifiers(s, sym, diags);
+
+        if (s.block) {
+            if (s.block->body.empty()) {
+                push(diags, Layer::wm, Level::warn, 3010, s.line, s.col,
+                     "an empty block does nothing in v0.1");
+                if (s.hasHead) continue;
+            }
+            if (!s.hasHead && !s.isAssign) {
+                // 块语句本身：裸块不编（v0.1）；带修饰词的块把块头当块内默认值，块体照编
+                if (s.mods.empty()) {
+                    push(diags, Layer::wm, Level::warn, 3010, s.line, s.col,
+                         "bare blocks are not compiled in v0.1");
+                    continue;
+                }
+                Ctx inner = ctx;
+                ClockSpec own;
+                if (ownClock(s, world, own, diags)) {
+                    inner.hasClock = true;
+                    inner.clock     = own;
+                }
+                compileBody(s.block->body, world, sym, prog, diags, true, inner);
+                continue;
+            }
+            // 带块头的语句：块体是"残缺宾语"那一套，v0.1 不编（WM3016），块头照常归约
+            const Stmt& at = s.block->body.empty() ? s : s.block->body.front();
+            push(diags, Layer::wm, Level::warn, 3016, at.line, at.col,
+                 "the block body of '" + (s.hasHead ? s.head : std::string("=()=")) +
+                     "' is not compiled in v0.1");
+        }
+
+        if (s.isAssign) {
+            compileAssign(s, world, prog, diags, ctx);
+            continue;
+        }
+        if (s.hasHead) {
+            // 自带方案的动词一律交出去：解析器只做前置检查与时刻换算，
+            // 一个动词归约成几条动作由方案自己定（docs/FEATURES.md、WMB.md §0.1）
+            if (const VerbPlanDef* plan = findVerbPlan(s.head)) {
+                runVerbPlan(s, world, sym, prog, diags, *plan, ctx);
+                continue;
+            }
+            const Sym* v = sym.find(s.head, SymKind::verb);
+            if (v && v->vclass == VerbClass::spawn) {
+                push(diags, Layer::wm, Level::warn, 3011, s.line, s.col,
+                     "'" + s.head + "' after 'begin' is not scheduled in v0.1");
+                continue;
+            }
+            // 名字在符号表里（否则链接层已经报过），但这一版不排它——说出来，别当没看见
+            push(diags, Layer::wm, Level::warn, 3013, s.line, s.col,
+                 "'" + s.head + "' is not scheduled in v0.1");
+        }
+    }
+}
+
 } // namespace
+
+void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
+                  Program& prog, std::vector<Diag>& diags) {
+    prog.objects = world.objects;
+    buildInits(world, prog);
+
+    compileBody(stmts, world, sym, prog, diags, false, Ctx{});
+
+    // 事件按时刻排；同一刻保持书写顺序（顺序就是语义，不去猜依赖）
+    std::stable_sort(prog.events.begin(), prog.events.end(),
+                     [](const Event& a, const Event& b) { return a.time < b.time; });
+}
 
 // 功能实现方写缓冲区只用这两个（parser/emit.h）。
 // 这里造出来的是**动作**，不是动词：动词名到此为止，`emitSet` / `emitSpawn` 只管
@@ -295,63 +373,6 @@ void emitSpawn(Program& prog, double time, std::string object, const Stmt& where
     ev.line   = where.line;
     ev.col    = where.col;
     prog.events.push_back(std::move(ev));
-}
-
-void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
-                  Program& prog, std::vector<Diag>& diags) {
-    prog.objects = world.objects;
-    buildInits(world, prog);
-
-    bool afterBegin = false;
-    for (const Stmt& s : stmts) {
-        if (s.hasHead && s.head == "begin") {
-            afterBegin = true;
-            continue;
-        }
-        if (s.hasHead && s.head.rfind('#', 0) == 0) continue;
-        if (!afterBegin) continue;      // 初始化段归预处理，这里只管谱面段
-
-        if (s.block) {
-            push(diags, Layer::pre, Level::warn, 3010, s.line, s.col,
-                 "blocks are not compiled in v0.1");
-        }
-
-        if (s.hasHead && s.head == "animate") {
-            compileAnimate(s, world, sym, prog, diags);
-            continue;
-        }
-        if (s.isAssign) {
-            compileAssign(s, world, prog, diags);
-            continue;
-        }
-        // 自带方案的动词一律交出去：解析器只做前置检查与时刻换算，
-        // 一个动词归约成几条动作由方案自己定（docs/FEATURES.md、WMB.md §0.1）
-        if (s.hasHead) {
-            if (const VerbPlanDef* plan = findVerbPlan(s.head)) {
-                runVerbPlan(s, world, prog, diags, *plan);
-                continue;
-            }
-        }
-        if (s.hasHead && (s.head == "generateObject" || s.head == "attachComponent")) {
-            push(diags, Layer::pre, Level::warn, 3011, s.line, s.col,
-                 "'" + s.head + "' after 'begin' is not scheduled in v0.1");
-            continue;
-        }
-        if (s.hasHead && s.head == "removeObject") {
-            push(diags, Layer::pre, Level::warn, 3012, s.line, s.col,
-                 "'removeObject' is not implemented in v0.1");
-            continue;
-        }
-        if (s.hasHead) {
-            // 名字在符号表里（否则链接层已经报过），但这一版不排它——说出来，别当没看见
-            push(diags, Layer::wm, Level::warn, 3013, s.line, s.col,
-                 "'" + s.head + "' is not scheduled in v0.1");
-        }
-    }
-
-    // 事件按时刻排；同一刻保持书写顺序（顺序就是语义，不去猜依赖）
-    std::stable_sort(prog.events.begin(), prog.events.end(),
-                     [](const Event& a, const Event& b) { return a.time < b.time; });
 }
 
 } // namespace wm

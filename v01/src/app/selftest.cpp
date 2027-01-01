@@ -394,6 +394,173 @@ selfGenerate(1s, "也随便") => card.window
                 errorCount(extraArgs.diags) == 0 && countLevel(extraArgs.diags, Level::warn) == 0);
     }
 
+    // ---- 3b. 编译器收口：该报的都报，块与指令按文档走 ----
+    std::printf("[3b] compiler closure\n");
+    {
+        // 尾逗号：值表、参数表都算错（WM1041），不当宽容
+        const Loaded tailArgs = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window)
+}
+begin
+bindWindow(0ms, "x",) => card.window
+)A", "selftest:tailargs", kernel);
+        t.truth("a trailing ',' in an argument list is WM1041", hasCode(tailArgs.diags, 1041));
+
+        const Loaded tailValue = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window, size:(300, 400,))
+}
+begin
+)A", "selftest:tailvalue", kernel);
+        t.truth("a trailing ',' in a value list is WM1041", hasCode(tailValue.diags, 1041));
+
+        // 认不出的指令现在会说出来（以前静默吞掉）
+        const Loaded unknownDir = loadSource(R"A(
+#lang 1
+#nosuchdirective 1
+generateObject(card){
+  attachComponent(window)
+}
+begin
+)A", "selftest:unknown-dir", kernel);
+        t.truth("an unknown directive is PRE2004", hasCode(unknownDir.diags, 2004));
+
+        // 指令区之后又出现指令：位置错
+        const Loaded lateDir = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window)
+}
+begin
+#module late
+)A", "selftest:late-dir", kernel);
+        t.truth("a directive after the first statement is PRE2005", hasCode(lateDir.diags, 2005));
+
+        // 语言版本只认 1
+        const Loaded badLang = loadSource(R"A(
+#lang 2
+generateObject(card){
+  attachComponent(window)
+}
+begin
+)A", "selftest:lang", kernel);
+        t.truth("#lang 2 is PRE2006", hasCode(badLang.diags, 2006));
+
+        // #randseed：认下的名字记进 world，不认的报 LNK2010
+        const Loaded seedOk = loadSource(R"A(
+#lang 1
+#randseed entropy
+generateObject(card){
+  attachComponent(window)
+}
+begin
+)A", "selftest:seed", kernel);
+        t.truth("#randseed entropy is accepted and recorded",
+                errorCount(seedOk.diags) == 0 && seedOk.world.seedSource == "entropy");
+
+        const Loaded seedDefault = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window)
+}
+begin
+)A", "selftest:seed-default", kernel);
+        t.truth("no #randseed means the default source", seedDefault.world.seedSource == "default");
+
+        const Loaded seedBad = loadSource(R"A(
+#lang 1
+#randseed nosuchsource
+generateObject(card){
+  attachComponent(window)
+}
+begin
+)A", "selftest:seed-bad", kernel);
+        t.truth("an unknown seed source is LNK2010", hasCode(seedBad.diags, 2010));
+
+        // begin 之前的动作动词：说错，不静默跳过
+        const Loaded earlyAction = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+begin
+)A", "selftest:early-action", kernel);
+        t.truth("an action before 'begin' is WM2003", hasCode(earlyAction.diags, 2003));
+
+        // 带修饰词的块：块头是块内默认值，块体照编（块内那条 animate 造出一条轨道）
+        const Loaded blockOk = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(metro){
+  attachComponent(clock, bpm:60)
+}
+begin
+<clock:metro> {
+  animate(0b, 4b, from:0, to:1) => card.transformer.position.x
+}
+)A", "selftest:block", kernel);
+        t.truth("a block with a modifier compiles its body",
+                errorCount(blockOk.diags) == 0 && blockOk.prog.tracks.size() == 1);
+        // bpm 60：4b = 4 拍 = 4000ms。若块头没下传，全局默认 bpm 120 会给出 2000ms
+        t.truth("the block header's clock is inherited by the body",
+                !blockOk.prog.tracks.empty() && blockOk.prog.tracks[0].end > 3999.0);
+
+        // 裸块：v0.1 不编，说一句（PRE3010）
+        const Loaded bareBlock = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+{
+  animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+}
+)A", "selftest:bare-block", kernel);
+        t.truth("a bare block is PRE3010 and produces nothing",
+                hasCode(bareBlock.diags, 3010) && bareBlock.prog.tracks.empty());
+
+        // 登记了却不生效的修饰词：明说它不改变结果（WM3015）
+        const Loaded inertMod = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<transform:(1, 2)> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:inert-mod", kernel);
+        t.truth("a registered but inert modifier is WM3015", hasCode(inertMod.diags, 3015));
+
+        // begin 之后的生成动词：说"不排期"（PRE3011）
+        const Loaded spawnAfter = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(window)
+}
+begin
+generateObject(late){
+  attachComponent(window)
+}
+)A", "selftest:spawn-after", kernel);
+        t.truth("a spawn verb after 'begin' is PRE3011", hasCode(spawnAfter.diags, 3011));
+
+        // 函数的参数个数：符号表说了算（插件补的名字可以不登记个数，那就不检查）
+        const Loaded arity = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, expr:$clamp(u, 0)$) => card.transformer.position.x
+)A", "selftest:arity", kernel);
+        t.truth("wrong argument count is WM1058", hasCode(arity.diags, 1058));
+    }
+
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----
     std::printf("[4] wmb round trip\n");
     {

@@ -31,6 +31,7 @@ struct Sym {
     std::string name;
     SymKind     kind  = SymKind::verb;
     VerbClass   vclass = VerbClass::action;
+    int         arity  = -1;    // 函数名要几个参数；-1 = 不管（不是函数 / 任意个）
     std::string owner;          // 内核还是插件
 };
 
@@ -43,6 +44,8 @@ public:
     void add(const Sym& s, std::vector<Diag>& diags);
     const Sym* find(std::string_view name, SymKind kind) const;
     const Sym* findAny(std::string_view name) const;
+    // 函数名的参数个数；不是函数或没登记就是 -1（不检查）
+    int arityOf(std::string_view name) const;
     const std::vector<Sym>& items() const { return items_; }
 
 private:

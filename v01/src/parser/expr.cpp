@@ -7,12 +7,8 @@ namespace wm {
 
 namespace {
 
-// 参数个数：给坏写法的报错用
-int arityOf(const std::string& name) {
-    if (name == "pow" || name == "hypot" || name == "atan2" || name == "min" || name == "max") return 2;
-    if (name == "clamp") return 3;
-    return 1;
-}
+// 参数个数问符号表（common/sym.cpp 登记）：解析器不认识任何一个函数名。
+// -1 = 没登记个数，不检查（插件补的函数可以这么留）。
 
 class Parser {
 public:
@@ -183,8 +179,8 @@ private:
                         break;
                     }
                 }
-                const int want = arityOf(name);
-                if (static_cast<int>(n.args.size()) != want) {
+                const int want = sym_.arityOf(name);
+                if (want >= 0 && static_cast<int>(n.args.size()) != want) {
                     fail(1058, "'" + name + "' takes " + std::to_string(want) + " argument(s), got " +
                                    std::to_string(n.args.size()));
                 }

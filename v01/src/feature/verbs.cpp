@@ -6,6 +6,9 @@
 
 namespace wm {
 
+// feature/animate.cpp（这个动词的方案较长，单独一个文件；名字仍然只写在表里）
+void planAnimate(VerbCall& c);
+
 namespace {
 
 // true / false 两种写法都认，数字非零也算真
@@ -18,6 +21,7 @@ bool asBool(const Value& v, bool& out) {
     if (v.kind == VKind::number) { out = (v.num != 0.0); return true; }
     return false;
 }
+
 
 // bindWindow(时刻, "标题", fuzzy:true?) => obj.window
 // 先把标题与匹配方式写下去，最后把 ifBind 置真——顺序定了，
@@ -66,18 +70,20 @@ void planSelfGenerate(VerbCall& c) {
     emitSpawn(c.prog, c.at, c.object, c.stmt);
 }
 
+} // namespace
+
 // 这张表就是"动作动词"的名册：加一个动词就加一行。
 // 每个方案做的都是**归约**：把一句人话（动词）折成若干条程序要做的动作。
-// 折几条不限（bindWindow 三条 set，selfGenerate 一条 spawn），
+// 折几条不限（bindWindow 三条 set，selfGenerate 一条 spawn，animate 一条 track），
 // 但只能是 buffer.h 里那三种动作——新动作种类意味着改 `.wmb`（docs/WMB.md §0.1）。
-// 第三列是它要的组件——解析器照这个检查宾语，自己不认识任何组件名。
+// 第二列说宾语几段，第三列说它要哪个组件（解析器照这个检查宾语，自己不认识任何组件名），
+// 第四列说前几个位置参数是时刻。
 const VerbPlanDef kVerbPlans[] = {
-    {"bindWindow",   "window", planBindWindow},
-    {"unbindWindow", "window", planUnbindWindow},
-    {"selfGenerate", "window", planSelfGenerate},
+    {"bindWindow",   VerbTarget::component, "window", 1, planBindWindow},
+    {"unbindWindow", VerbTarget::component, "window", 1, planUnbindWindow},
+    {"selfGenerate", VerbTarget::component, "window", 1, planSelfGenerate},
+    {"animate",      VerbTarget::member,    nullptr,  2, planAnimate},
 };
-
-} // namespace
 
 const VerbPlanDef* findVerbPlan(std::string_view head) {
     for (const VerbPlanDef& e : kVerbPlans) {

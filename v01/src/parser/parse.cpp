@@ -30,7 +30,11 @@ public:
             size_t before = pos_;
             out.push_back(parseStmt());
             skipEols();
-            if (pos_ == before) advance(); // 死循环保护：至少吃掉一个记号
+            if (pos_ == before) {
+                // 读不动一个记号：说得出来才不算"当没看见"（docs/ERRORS.md §0.5）
+                err(1039, cur(), std::string("expected a statement, found '") + tokText(cur().kind) + "'");
+                advance();
+            }
         }
         return out;
     }
@@ -89,7 +93,10 @@ private:
                 extra.line = cur().line;
                 extra.col  = cur().col;
                 if (!is(Tok::ident)) {
-                    err(1030, cur(), "expected a modifier name after ','");
+                    // 尾逗号、空项都在这一条上（docs/ERRORS.md WM1041）
+                    err(1041, cur(), is(Tok::rangle)
+                                    ? "trailing ',' in the modifier list"
+                                    : "expected a modifier name after ','");
                     break;
                 }
                 extra.name = cur().text;
@@ -213,7 +220,7 @@ private:
             v.keys.push_back(key);
             v.items.push_back(parseValue());
             if (accept(Tok::comma)) {
-                if (is(Tok::rparen)) break; // 容许尾逗号
+                if (is(Tok::rparen)) { err(1041, cur(), "trailing ',' in a value list"); break; }
                 continue;
             }
             break;
@@ -240,7 +247,7 @@ private:
             a.value = parseValue();
             out.push_back(std::move(a));
             if (accept(Tok::comma)) {
-                if (is(Tok::rparen)) break;
+                if (is(Tok::rparen)) { err(1041, cur(), "trailing ',' in the argument list"); break; }
                 continue;
             }
             break;
@@ -259,7 +266,10 @@ private:
             size_t before = pos_;
             blk->body.push_back(parseStmt());
             skipEols();
-            if (pos_ == before) advance();
+            if (pos_ == before) {
+                err(1039, cur(), std::string("expected a statement, found '") + tokText(cur().kind) + "'");
+                advance();
+            }
         }
         if (!accept(Tok::rbrace)) {
             err(1036, cur(), "expected '}' to close the block");
@@ -277,9 +287,14 @@ private:
             s.head    = "#" + cur().text;
             advance();
             while (!atStmtEnd()) {
+                const size_t before = pos_;
                 Arg a;
                 a.value = parseValue();
                 s.args.push_back(std::move(a));
+                if (pos_ == before) {
+                    err(1033, cur(), "expected a value after the directive");
+                    advance();
+                }
             }
             accept(Tok::eol);
             return s;

@@ -1,15 +1,16 @@
 #pragma once
 
 // 动词的"编译方案"：解析器不知道 bindWindow 是什么，只负责把语法摊平
-// （宾语两段、第一个位置参数当时刻、具名参数原样带着），然后把这一次调用
+// （宾语分段、前几个位置参数当时刻、表达式值先解析好），然后把这一次调用
 // 交给在下面登记的实现（docs/FEATURES.md）。
 //
 // 解析器提供的接口就这些：
 //   parser/emit.h 的 emitSet / emitSpawn —— 往缓冲区写事件
-//   VerbCall 里的 object / component / at / positional / named —— 摊平后的实参
+//   VerbCall 里的 object / component / rest / at / times / positional / named / exprs —— 摊平后的实参
 //   buffer.h 的值构造器（numVal / boolVal / textVal）
 //
 // 所以加一个动作动词 = 在这里写一个函数 + 一张表，解析器一个字都不用改。
+// 表里的字段都是"宾语有几段、前几个位置参数是时刻"，没有一个具体功能名。
 
 #include <string>
 #include <string_view>
@@ -18,29 +19,41 @@
 #include "ast.h"
 #include "buffer.h"
 #include "diag.h"
+#include "exprval.h"
 #include "object.h"
 #include "pre.h"
 
 namespace wm {
 
+// 宾语指向什么：
+//   component —— 「对象.组件」两段；component 字段说的就是这个组件
+//   member    —— 「对象.组件.成员…」三段以上；要哪个成员，方案自己看着办
+enum class VerbTarget { component, member };
+
 struct VerbCall {
-    const Stmt&             stmt;
-    const World&            world;
-    std::string             object;       // 宾语第一段：对象名
-    std::string             component;    // 宾语第二段：组件名
-    double                  at = 0.0;     // 第一个位置参数换算成的绝对时刻（ms）
-    std::vector<const Arg*> positional;   // 位置参数，positional[0] 就是 at 那一个
-    std::vector<const Arg*> named;        // 具名参数，键在 Arg::key 里
-    Program&                prog;
-    std::vector<Diag>&      diags;
+    const Stmt&              stmt;
+    const World&             world;
+    std::string              object;       // 宾语第一段：对象名
+    std::string              component;    // 宾语第二段：组件名
+    std::vector<std::string> rest;         // target == member 时，成员那几段
+    double                   at = 0.0;     // 第一个位置参数换算成的绝对时刻（ms）
+    std::vector<double>      times;        // 前 timeCount 个位置参数换算出的绝对时刻
+    std::vector<const Arg*>  positional;   // 位置参数，positional[0] 就是 at 那一个
+    std::vector<const Arg*>  named;        // 具名参数，键在 Arg::key 里
+    std::vector<Expr>        exprs;        // 与 stmt.args 一一对应：值不是表达式的那一格是空 Expr
+    Program&                 prog;
+    std::vector<Diag>&       diags;
 };
 
 using VerbPlan = void (*)(VerbCall&);
 
-// 一条登记：动词名、它要求的组件（宾语第二段必须等于它）、实现
+// 一条登记：动词名、宾语种类、它要求的组件（member 时不管）、
+// 前几个位置参数是时刻（解析器只按这个数换算，不猜）、实现
 struct VerbPlanDef {
     const char* name;
-    const char* component;
+    VerbTarget  target;
+    const char* component;   // target == component 时要的组件名；member 时写 nullptr
+    int         timeCount;   // 前几个位置参数是时刻
     VerbPlan    plan;
 };
 

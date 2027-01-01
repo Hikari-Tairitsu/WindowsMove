@@ -8022,3 +8022,54 @@ WM2069 / WM2070–WM2082 / WM3014(墓碑)。
 按优先级建议先补 1（含 #randseed 识别）与 2、3，其余可继续挂在欠账表上。
 
 v01/** 一行未改，--selftest 仍应 90/90（未重跑）。
+
+续二十八（同日）：把编译器完工——尾逗号、指令、块、分层四件收口
+
+用户："尾逗号不合法；自变量平移是存在的语法；把编译器完工。"
+（自变量平移本来就是文档里的语法，`COMPILER.md` §2.6、`GRAMMAR.md` §8 都写了，代码也做了，审计里那一条是我看错。）
+
+一、语法：尾逗号一律错
+- `parseParenValue`（值表）、`parseArgs`（参数表）、`parseModifiers`（修饰词组）三处都报 `WM1041`，
+  不再"容许尾逗号"。`WM1041` 的名字扩成"尾逗号、空项、漏逗号（三处都算）"。
+- 死循环保护两处（文件级、块体内）不再静默 advance，改成报 `WM1039` 再说一句；
+  指令后面读不动值时也加了进展检查（原来是潜在死循环）。
+
+二、指令区：认不出的、写晚了的、版本不对的，都报
+- `scanDirectives` 加了指令区的右边界：第一条非指令语句之后出现 `#…` → `PRE2005`。
+- 词头不认识 → `PRE2004`（以前静默吞，这就是 `#randseed` 被吃掉的那条）。
+- `#lang` 只认 `1` → 别的报 `PRE2006`。
+- `#randseed 选取方式名` 现在真读：念名字（ident / 字符串）、查 `feature/seeds.cpp` 的 `seedSources`
+  表、记进 `World::seedSource`；没写名字 `PRE2007`；名字不在表里 `LNK2010`；写两行后覆盖前。
+- `#define` 每一条都报 `PRE3003`（去掉 `prefabsDeclared` 哨兵）。
+
+三、块：按 COMPILER §2.4 落地
+- 带修饰词的块（无块头）＝作用域块：块头当块内默认值，块体照编；嵌套时内层覆盖外层。
+  三层栈压成 `compileBody(..., Ctx, ...)` 一个参数：`Ctx` 就是"块层"。
+- 裸块：`PRE3010` 不编（不变）。带块头的语句（`动词 … { … }`）：块体 `WM3016` 不编，块头照常归约。
+- 修饰词：`feature/modifier.cpp` 回答"改不改编译结果"，v0.1 只有时间基准一维 → 其余三个报 `WM3015`。
+- `begin` 之前出现动作动词或 `=()=` → `WM2003`（原来静默跳过）。
+
+四、分层：解析器不再认识动词名与函数名
+- `animate` 搬到 `feature/animate.cpp`；`VerbPlanDef` 加了三个字段：`target`（宾语两段/三段）、
+  `component`（要哪个组件，member 时为空）、`timeCount`（前几个位置参数是时刻）。
+  `VerbCall` 加了 `rest` / `times` / `exprs`（与 `stmt.args` 下标对齐，值不是表达式就是空 Expr）。
+- 于是 `compile.cpp` 里再没有 `begin` / `animate` / `generateObject` / `attachComponent` / `removeObject`
+  这五个字，也没有 `from` / `to` / `expr` 三个键：界标走 `SymKind::landmark`，生成类动词走 `VerbClass::spawn`
+  （`PRE3011` 一句话覆盖 `generateObject` / `attachComponent` / `removeObject`，`PRE3012` 退役成墓碑）。
+- 函数参数个数进符号表：`Sym::arity` + `SymTable::arityOf`，`expr.cpp` 只问数，不认识 `pow` / `clamp`。
+  插件补的函数可以不登记个数（-1 = 不检查）。
+- 踩到一次文档的坑：给动词加"位置参数过多是错"，被自测"extra arguments are unused, not an error"打回。
+  这正是 `ERRORS.md` 那三条墓碑的理由——参量写多了只是没用上，不是错。已撤掉那两处检查。
+
+结果：`v01/bin/wm01.exe --selftest` **105 passed, 0 failed**（原来 90，新加 15 条覆盖上面四类）；
+八份示例谱面 `--check` 全 0 警告，轨道数与事件数跟改前一致（units.wmc 仍 4 tracks）。
+
+文档同步：`ERRORS.md`（新码 + 反查 + `PRE3012` 墓碑）、`GRAMMAR.md`（指令区、`begin`、块、修饰词四处）、
+`COMPILER.md`（§2.5 分派表重写 + §2.4 v0.1 口径）、`LINKER.md`（§5.6 落地情况、§5.11 落地情况）、
+`PREPROCESSOR.md`（指令表重写 + 指令区边界）、`CHANGELOG.md`（顶部一节）。
+
+还没做的（记在案，不是漏）：
+- 代词整层（`WM2071`–`WM2082`）、修饰词代理（`WM2069`）、残缺宾语补全（`WM2070`、`WM2009`）；
+- `link/` 目录还没建，`#module` / `#plugin` / `#include` / `#define` 的登记仍暂住 `pre/pre.cpp`；
+- `buildInits` 仍在 `parser/compile.cpp`（该去 `pre/`）；
+- `.wmb` 里 `#randseed` 那一格仍未占位，渲染器也还没开播取种子。

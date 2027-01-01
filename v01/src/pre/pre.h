@@ -20,6 +20,7 @@ struct World {
     std::vector<ObjectDef> objects;
     int                    nextId = 0;      // 编号顺序发放、不复用
     std::string            unit;            // #module 的单元名
+    std::string            seedSource = "default";   // #randseed 的选取方式名（值不在这里）
     int                    beginCount = 0;
     bool                   prefabsDeclared = false;
 
@@ -27,7 +28,7 @@ struct World {
     ObjectDef*       find(std::string_view name);
 };
 
-// 第一遍：指令与界标（#lang / #module / begin 的位置）
+// 第一遍：指令与界标（#lang / #module / #randseed / begin 的位置）
 void scanDirectives(const std::vector<Stmt>& stmts, World& world, std::vector<Diag>& diags);
 
 // 第二遍：初始化段建对象、挂组件、发编号
