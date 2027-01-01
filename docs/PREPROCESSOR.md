@@ -88,7 +88,7 @@ Loaded loadSource(src, name, kernel) {
 | `begin` | 数一数。多于一个 → `WM2002`；一个都没有 → `WM2001`（在 `pipeline.cpp` 补报） |
 
 `begin` 是**界标**：它之前没有时刻，它之后语句里的时间才是绝对时刻。预处理器只把两段分开，
-时间数字本身不在这里算（换算归 `feature/timeunit.*`，见 `docs/COMPILER.md` §2.3）。
+时间数字本身不在这里算（换算归 `feature/timeunit.*`，见 `docs/COMPILER.md` §2.4）。
 
 ---
 
