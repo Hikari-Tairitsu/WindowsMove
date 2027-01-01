@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <random>
 
 namespace wm {
 
@@ -112,6 +113,67 @@ double programDuration(const Program& prog) {
     for (const Track& t : prog.tracks) end = std::max(end, t.end);
     for (const Event& e : prog.events) end = std::max(end, e.time);
     return end;
+}
+
+// 装载期挑选（docs/PLAYER.md §4.2）：洗一次、各用处按自己的序号取一项，取完就是死数据。
+// 洗牌用标准库（引擎是内核按种子递下来的那一颗），这里不规定算法——
+// 只保证"从这颗种子起"。同一个候选组洗一次，各用处共用这一次的次序。
+bool resolvePicks(Program& prog, std::uint64_t seed, std::vector<Diag>& diags) {
+    if (prog.picks.empty()) return true;
+
+    std::mt19937_64 rng(seed);
+    for (PickGroup& g : prog.picks) {
+        std::shuffle(g.objects.begin(), g.objects.end(), rng);
+    }
+
+    auto choose = [&prog](int group, int index, std::string& out) {
+        if (group < 0 || group >= static_cast<int>(prog.picks.size())) return false;
+        const std::vector<std::string>& items = prog.picks[group].objects;
+        if (index < 0 || index >= static_cast<int>(items.size())) return false;
+        out = items[index];
+        return true;
+    };
+
+    for (Track& tr : prog.tracks) {
+        if (tr.pick < 0) continue;
+        std::string object;
+        if (!choose(tr.pick, tr.pickIndex, object)) {
+            push(diags, Layer::bin, Level::error, 4008, tr.line, tr.col,
+                 "a candidate group cannot be resolved: the index is out of range");
+            return false;
+        }
+        const ObjectDef* def = nullptr;
+        for (const ObjectDef& o : prog.objects) {
+            if (o.name == object) { def = &o; break; }
+        }
+        if (!def) {
+            push(diags, Layer::bin, Level::error, 4008, tr.line, tr.col,
+                 "a candidate group names '" + object + "', which is not in the object table");
+            return false;
+        }
+        std::string tail;
+        for (size_t i = 0; i < tr.param.size(); ++i) {
+            if (i) tail.push_back('.');
+            tail += tr.param[i];
+        }
+        tr.object   = object;
+        tr.objectId = def->id;
+        tr.pathText = tail.empty() ? object : object + "." + tail;
+    }
+
+    for (Event& ev : prog.events) {
+        if (ev.pick < 0) continue;
+        std::string object;
+        if (!choose(ev.pick, ev.pickIndex, object)) {
+            push(diags, Layer::bin, Level::error, 4008, ev.line, ev.col,
+                 "a candidate group cannot be resolved: the index is out of range");
+            return false;
+        }
+        ev.path = ev.path.empty() ? object : object + "." + ev.path;
+    }
+
+    // 挑完就没有"待定"了：候选组留在文件里只是给下一次装载用的
+    return true;
 }
 
 } // namespace wm

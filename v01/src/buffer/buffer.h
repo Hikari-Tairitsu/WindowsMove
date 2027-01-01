@@ -17,10 +17,12 @@
 //   对应关系与四条规矩见 docs/WMB.md §0.1；这张表里**不许出现动词名**。
 //   绑定窗口不是第四种动作：让窗口换一种活法，只是对 window.ifBind / targetTitle 的赋值。
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "diag.h"
 #include "exprval.h"
 #include "object.h"
 
@@ -55,6 +57,11 @@ struct Track {
     double                   from  = 0.0;
     double                   to    = 0.0;
     Expr                     expr;
+    // 宾语位上是一个 `compare = random` 的代词：对象那一段交给装载期挑
+    // （`picks` 里那一组的第 pickIndex 项）。`object` / `objectId` / `pathText`
+    // 此刻是空的，装载期挑完才填（docs/PLAYER.md §4.2）。
+    int                      pick = -1;
+    int                      pickIndex = 0;
     int                      line = 0;
     int                      col  = 0;
 };
@@ -65,11 +72,21 @@ struct Event {
     double      time  = 0.0;
     EventKind   kind  = EventKind::track;
     int         track = -1;      // kind == track：交给哪条轨道
-    std::string path;            // kind == set：改哪一支
+    std::string path;            // kind == set：改哪一支（pick >= 0 时只存后半段）
     Val         value;           // kind == set：改成什么
     std::string object;          // kind == spawn：谁造自己的窗口
+    int         pick = -1;       // 同 Track：路径的对象那一段留给装载期挑
+    int         pickIndex = 0;
     int         line = 0;
     int         col  = 0;
+};
+
+// 候选组：一个 `compare = random` 的代词在用处展开出的那一组，留给装载期挑一项。
+// 这里只存**对象名**——同一组里几项的组件与参数必须一致（差别只在对象那一段），
+// 所以后半段留在轨道/事件的 `param` / `path` 里，挑完原样拼上去就行
+// （这条同形要求在编译段查，不一致报 WM2083）。
+struct PickGroup {
+    std::vector<std::string> objects;
 };
 
 struct InitEntry {
@@ -84,12 +101,19 @@ struct Program {
     std::vector<InitEntry> inits;
     std::vector<Track>     tracks;
     std::vector<Event>     events;
+    // 候选组（`compare = random` 的代词）：装载期按种子洗一遍，再按各用处的序号取一项
+    std::vector<PickGroup> picks;
     // 约定区 `#randseed` 定下的**选取方式名**（静态、随谱面走）。
-    // 注意这里没有种子值：值是渲染器开播那一刻才生出来的，谱面写不了、也不进文件
-    // （docs/LINKER.md §5.11、docs/PLAYER.md §5）。v0.1 里还没有谁按它洗牌，
-    // 但"取一次、记下来"这件事已经在了。
+    // 注意这里没有种子值：值是播放器装载那一刻按这个名字生出来的，谱面写不了、也不进文件
+    // （docs/LINKER.md §5.11、docs/PLAYER.md §4.2）。它唯一的用处就是洗上面的候选组。
     std::string            seedSource = "default";
 };
+
+// 装载期挑选（docs/PLAYER.md §4.2）：把每个候选组按 `seed` 洗一遍，各用处按自己的
+// 序号取一项，填进轨道的 `object` / `objectId` / `pathText` 与 set 事件的 `path`。
+// 走完这一步，`Program` 里就再没有"待定"了——渲染器只拿算好的纯数据。
+// 挑不动的（组是空的、序号越界、对象不在对象表里）报 BIN4008，返回 false。
+bool resolvePicks(Program& prog, std::uint64_t seed, std::vector<Diag>& diags);
 
 // 某一刻整张谱面的样子：路径 -> 值。初值打底，事件按时刻、同刻按书写顺序覆盖
 using Frame = std::vector<std::pair<std::string, Val>>;

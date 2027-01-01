@@ -3,12 +3,14 @@
 #include "expr.h"
 
 #include "modifier.h"
+#include "pronouns.h"
 #include "timeunit.h"
 #include "verbs.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 
 namespace wm {
@@ -22,6 +24,9 @@ struct Ctx {
     bool      hasClock = false;
     ClockSpec clock;
     std::vector<std::vector<std::string>> outer;
+    // 代词绑定账（`into` 往里记、`unbindPronoun` 从里退）。块会复制这一层 Ctx，
+    // 所以账用 shared_ptr 指针共享：绑定是整张谱面一个账，不随块进出（docs/GRAMMAR.md §3.2）
+    std::shared_ptr<PronounAccounts> pronouns = std::make_shared<PronounAccounts>();
 };
 
 // 本句自己写的 `<clock:…>`：有就填 out 并返回 true。
@@ -148,8 +153,244 @@ bool resolveObjectPath(const std::vector<std::string>& path, const Ctx& ctx, con
     return false;
 }
 
+// —— 代词（docs/GRAMMAR.md §3、docs/LINKER.md §5.7）——
+//
+// 展开在**用处**发生：这里只负责"这个名字此刻展开成什么"，不替作者保存一份影子。
+// 顺序由表项 `compare` 一档决定；`random` 不在这里排——只登记一个候选组，
+// 装载期洗一次、各处按自己的序号取一项（docs/PLAYER.md §4.2）。
+struct Expansion {
+    bool                     ok = false;
+    std::vector<std::string> items;       // 展开结果（排过的；random 时是账上原样）
+    std::string              path;        // 展开出的那一条（picked 时是第 0 项，只用来量形状）
+    bool                     picked = false;
+    int                      pick = -1;
+    int                      pickIndex = 0;
+    std::string              tail;        // 候选同形时，对象之后的那一段（"window.x"）
+};
+
+// 一条路径切成段（代词产物一律是路径，所以按 '.' 切）
+std::vector<std::string> splitPath(const std::string& text) {
+    std::vector<std::string> out;
+    size_t pos = 0;
+    for (;;) {
+        const size_t next = text.find('.', pos);
+        out.push_back(text.substr(pos, next == std::string::npos ? std::string::npos : next - pos));
+        if (next == std::string::npos) break;
+        pos = next + 1;
+    }
+    return out;
+}
+
+std::string joinFrom(const std::vector<std::string>& parts, size_t from) {
+    std::string out;
+    for (size_t i = from; i < parts.size(); ++i) {
+        if (i > from) out.push_back('.');
+        out += parts[i];
+    }
+    return out;
+}
+
+bool paramKnown(const PronounDef& def, const std::string& key) {
+    for (const std::string& p : def.params) {
+        if (p == key) return true;
+    }
+    return false;
+}
+
+// 展开一个代词引用。`atKnown` 是这句自己的时刻（知道的时候才查"引用早于绑定"）
+Expansion expandPronoun(const PronounRef& r, const Ctx& ctx, Program& prog, std::vector<Diag>& diags,
+                        double at, bool atKnown) {
+    Expansion e;
+    const PronounDef* def = findPronoun(r.name);
+    if (!def) {
+        push(diags, Layer::wm, Level::error, 2071, r.line, r.col,
+             "no pronoun by the name '" + r.name + "'");
+        return e;
+    }
+    for (const Arg& a : r.params) {
+        if (!paramKnown(*def, a.key)) {
+            push(diags, Layer::wm, Level::error, 2073, r.line, r.col,
+                 "the pronoun '" + r.name + "' has no property '" + a.key + "'");
+            return e;
+        }
+    }
+
+    PronounAccount& account = ctx.pronouns->open(r.name);
+
+    // 取哪些访问号：写了的先都查一遍（缺了就报），再**按账上原样**挑出来——
+    // 位次是绑定先后，不是第二项里写的顺序（docs/GRAMMAR.md §3.3）
+    std::vector<const PronounBind*> sel;
+    if (r.accesses.empty()) {
+        for (const PronounBind& b : account.items) sel.push_back(&b);
+    } else {
+        for (const std::string& a : r.accesses) {
+            bool found = false;
+            for (const PronounBind& b : account.items) {
+                if (b.access == a) { found = true; break; }
+            }
+            if (!found) {
+                push(diags, Layer::wm, Level::error, 2076, r.line, r.col,
+                     "nothing is bound to '[" + r.name + ", " + a +
+                         "]' here: the 'into' is missing or written elsewhere");
+                return e;
+            }
+        }
+        for (const PronounBind& b : account.items) {
+            for (const std::string& a : r.accesses) {
+                if (a == b.access) { sel.push_back(&b); break; }
+            }
+        }
+    }
+    if (sel.empty()) {
+        push(diags, Layer::wm, Level::error, 2076, r.line, r.col,
+             "nothing is bound to '[" + r.name + "]' here: the 'into' is missing or written elsewhere");
+        return e;
+    }
+    if (atKnown) {
+        for (const PronounBind* b : sel) {
+            if (b->at > at + 1e-9) {
+                push(diags, Layer::wm, Level::error, 2077, r.line, r.col,
+                     "'[" + r.name + ", " + b->access + "]' is bound at " +
+                         std::to_string(static_cast<long long>(b->at)) +
+                         "ms, later than this use");
+                return e;
+            }
+        }
+    }
+
+    std::vector<std::string> items;
+    items.reserve(sel.size());
+    for (const PronounBind* b : sel) items.push_back(b->product);
+
+    // 顺序：none / default 不排、账上原样；random 只留标记；模式名走比较函数排一次
+    const bool shuffle = orderByCompare(*def, items);
+
+    // 选取：`[代词, …][序号, 属性:值…]`（像列表那样按下标取，只许非负）
+    long long index = -1;
+    if (r.hasSelect) {
+        for (const Arg& a : r.selectParams) {
+            if (a.key != "only") {
+                push(diags, Layer::wm, Level::error, 2082, r.line, r.col,
+                     "'" + a.key + "' is not a selection property (v0.1 knows 'only:')");
+                return e;
+            }
+            push(diags, Layer::wm, Level::warn, 3017, r.line, r.col,
+                 "'only:' is taken but does not filter in v0.1");
+        }
+        if (def->card == Card::one) {
+            push(diags, Layer::wm, Level::error, 2080, r.line, r.col,
+                 "'" + r.name + "' holds one thing: it has no n-th to pick");
+            return e;
+        }
+        if (!r.indices.empty()) index = r.indices[0];
+        if (index < 0) {
+            push(diags, Layer::wm, Level::error, 2079, r.line, r.col,
+                 "a selection index counts from 0 up: no negative indices");
+            return e;
+        }
+        if (index >= static_cast<long long>(items.size())) {
+            push(diags, Layer::wm, Level::error, 2078, r.line, r.col,
+                 "the selection index " + std::to_string(index) + " is out of range: '" + r.name +
+                     "' holds " + std::to_string(items.size()));
+            return e;
+        }
+    }
+
+    if (index >= 0) {
+        if (!shuffle) {
+            e.items = items;
+            e.path  = items[static_cast<size_t>(index)];
+            e.ok    = true;
+            return e;
+        }
+        // compare = random：给候选组留位置。这一组几项的组件与参数必须一致
+        // （差别只在对象那一段），否则装载期挑完也拼不出正确的路径（WM2083）
+        const std::vector<std::string> firstShape = splitPath(items[0]);
+        for (const std::string& it : items) {
+            const std::vector<std::string> shape = splitPath(it);
+            if (shape.size() != firstShape.size() ||
+                joinFrom(shape, 1) != joinFrom(firstShape, 1)) {
+                push(diags, Layer::wm, Level::error, 2083, r.line, r.col,
+                     "the candidates of '[" + r.name + "]' disagree in shape: '" + items[0] +
+                         "' vs '" + it + "'");
+                return e;
+            }
+        }
+        PickGroup group;
+        for (const std::string& it : items) group.objects.push_back(splitPath(it)[0]);
+        e.picked    = true;
+        e.pick      = static_cast<int>(prog.picks.size());
+        e.pickIndex = static_cast<int>(index);
+        e.tail      = joinFrom(firstShape, 1);
+        e.path      = items[0];
+        e.items     = items;
+        e.ok        = true;
+        prog.picks.push_back(std::move(group));
+        return e;
+    }
+
+    if (items.size() == 1) {
+        e.items = items;
+        e.path  = items[0];
+        e.ok    = true;
+        return e;
+    }
+    // 一组东西交给只要一个的地方：不许自动取一个
+    push(diags, Layer::wm, Level::error, 2074, r.line, r.col,
+         "'[" + r.name + "]' unfolds into " + std::to_string(items.size()) +
+             " things: it needs a selection, e.g. '[" + r.name + ", …][0]'");
+    return e;
+}
+
+// 绑定：`… into [代词名, 访问号]`（docs/GRAMMAR.md §3.2）。产物就是这句的宾语。
+void bindInto(const Stmt& s, const std::vector<std::string>& path, const Ctx& ctx,
+              std::vector<Diag>& diags, double at) {
+    if (!s.hasInto) return;
+    const PronounRef& r = s.into;
+    const PronounDef* def = findPronoun(r.name);
+    if (!def) {
+        push(diags, Layer::wm, Level::error, 2071, r.line, r.col,
+             "no pronoun by the name '" + r.name + "'");
+        return;
+    }
+    for (const Arg& a : r.params) {
+        if (!paramKnown(*def, a.key)) {
+            push(diags, Layer::wm, Level::error, 2073, r.line, r.col,
+                 "the pronoun '" + r.name + "' has no property '" + a.key + "'");
+            return;
+        }
+    }
+    if (r.accesses.empty()) {
+        push(diags, Layer::wm, Level::error, 2073, r.line, r.col,
+             "'into [" + r.name + "]' needs an access number");
+        return;
+    }
+    if (path.empty()) {
+        push(diags, Layer::wm, Level::error, 2084, s.line, s.col,
+             "'into' has nothing to bind: this statement names no object");
+        return;
+    }
+
+    PronounAccount& account = ctx.pronouns->open(r.name);
+    const std::string product = joinPath(path, 0);
+    for (const std::string& a : r.accesses) {
+        bool had = false;
+        for (const PronounBind& b : account.items) {
+            if (b.access == a) { had = true; break; }
+        }
+        if (had && !def->repeat) {
+            push(diags, Layer::wm, Level::error, 2085, r.line, r.col,
+                 "'[" + r.name + ", " + a + "]' is already bound and '" + r.name +
+                     "' does not repeat");
+            return;
+        }
+        account.items.push_back(PronounBind{a, product, at});
+    }
+}
+
 void compileAssign(const Stmt& s, const std::vector<std::string>& path, const World& world,
-                   Program& prog, std::vector<Diag>& diags, const Ctx& ctx) {
+                   Program& prog, std::vector<Diag>& diags, const Ctx& ctx,
+                   int pick, int pickIndex, const std::string& tail) {
     if (path.size() < 3) {
         push(diags, Layer::wm, Level::error, 2057, s.line, s.col,
              "'=()=' targets one member: '" + joinPath(path, 0) + "'");
@@ -183,6 +424,21 @@ void compileAssign(const Stmt& s, const std::vector<std::string>& path, const Wo
         return;
     }
 
+    if (pick >= 0) {
+        // 宾语的对象那一段留给装载期挑：路径只写后半段，挑完再拼
+        const std::string rest = tail.empty() ? "" : "." + tail;
+        Event ev;
+        ev.time      = at;
+        ev.kind      = EventKind::set;
+        ev.path      = rest.empty() ? std::string() : tail;
+        ev.value     = std::move(v);
+        ev.pick      = pick;
+        ev.pickIndex = pickIndex;
+        ev.line      = s.line;
+        ev.col       = s.col;
+        prog.events.push_back(std::move(ev));
+        return;
+    }
     emitSet(prog, at, joinPath(path, 0), std::move(v), s);
 }
 
@@ -191,8 +447,15 @@ void compileAssign(const Stmt& s, const std::vector<std::string>& path, const Wo
 // 换算成绝对时刻，外加把值是 `$…$` 的参数解析成表达式。剩下的全交给 feature 的方案。
 void runVerbPlan(const Stmt& s, const std::vector<std::string>& path, const World& world,
                  const SymTable& sym, Program& prog, std::vector<Diag>& diags,
-                 const VerbPlanDef& plan, const Ctx& ctx) {
-    VerbCall call{s, world, path, {}, {}, {}, 0.0, {}, {}, {}, {}, prog, diags};
+                 const VerbPlanDef& plan, const Ctx& ctx, int pick = -1, int pickIndex = 0) {
+    VerbCall call{s, world, path, pick, pickIndex, {}, {}, {}, 0.0, {}, {}, {}, {},
+                  ctx.pronouns.get(), prog, diags};
+
+    if (plan.target == VerbTarget::none) {
+        // 不要宾语的动词：编译器自己的机件（`unbindPronoun`）。一个动作也不产
+        plan.plan(call);
+        return;
+    }
 
     if (path.size() >= 2) {
         call.object    = path[0];
@@ -269,6 +532,20 @@ void runVerbPlan(const Stmt& s, const std::vector<std::string>& path, const Worl
 void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
                  Program& prog, std::vector<Diag>& diags, bool afterBegin, const Ctx& ctx);
 
+// 这句自己的起始时刻。只给"引用早于绑定"（WM2077）判断用：换算不在这里报错，
+// 真报错留给正经那一趟（同一条值会被换两次，错只算一次）。
+bool startTimeOf(const Stmt& s, int timeCount, const World& world, const Ctx& ctx, double& out) {
+    if (timeCount <= 0) return false;
+    const Arg* first = nullptr;
+    for (const Arg& a : s.args) {
+        if (a.key.empty()) { first = &a; break; }
+    }
+    if (!first || first->value.kind != VKind::number) return false;
+    std::vector<Diag> quiet;
+    const ClockSpec spec = clockOf(s, world, ctx, quiet);
+    return toAbsoluteMs(first->value, spec, out, quiet);
+}
+
 // 一段语句（文件层，或某个块体）。`afterBegin` 说谱面段开始了没有；
 // `ctx` 是外面几层块头定下的默认值。
 void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
@@ -303,9 +580,28 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
         warnUnappliedModifiers(s, sym, diags);
 
         // 宾语先解一遍：完整的原样用；残缺的由外层各块的宾语补全（GRAMMAR §2 块内补全）。
-        // 补不出来就是 WM2070，这一句不再往下走。
+        // 补不出来就是 WM2070，这一句不再往下走。宾语位上是个代词时，展开在**这里**发生
+        // （用处展开，不存影子）；`compare = random` 的只登记候选组，挑选留给装载期。
         std::vector<std::string> path;
-        if (!resolveObjectPath(s.objectPath, ctx, world, path, diags, s)) continue;
+        int pick = -1;
+        int pickIndex = 0;
+        std::string tail;
+        const VerbPlanDef* plan = s.hasHead ? findVerbPlan(s.head) : nullptr;
+        if (s.objectIsPronoun) {
+            double at = 0.0;
+            const bool atKnown = startTimeOf(s, plan ? plan->timeCount : 0, world, ctx, at);
+            const Expansion exp = expandPronoun(s.objectPronoun, ctx, prog, diags, at, atKnown);
+            if (!exp.ok) continue;
+            path = splitPath(exp.path);
+            if (exp.picked) {
+                pick      = exp.pick;
+                pickIndex = exp.pickIndex;
+                tail      = exp.tail;
+            }
+        } else if (!resolveObjectPath(s.objectPath, ctx, world, path, diags, s)) {
+            continue;
+        }
+        const size_t evBefore = prog.events.size();
 
         if (s.block) {
             // 块分三种：
@@ -333,25 +629,32 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
         }
 
         if (s.isAssign) {
-            compileAssign(s, path, world, prog, diags, ctx);
-            continue;
-        }
-        if (s.hasHead) {
+            compileAssign(s, path, world, prog, diags, ctx, pick, pickIndex, tail);
+        } else if (plan) {
             // 自带方案的动词一律交出去：解析器只做前置检查与时刻换算，
             // 一个动词归约成几条动作由方案自己定（docs/FEATURES.md、WMB.md §0.1）
-            if (const VerbPlanDef* plan = findVerbPlan(s.head)) {
-                runVerbPlan(s, path, world, sym, prog, diags, *plan, ctx);
-                continue;
-            }
+            runVerbPlan(s, path, world, sym, prog, diags, *plan, ctx, pick, pickIndex);
+        } else if (s.hasHead) {
             const Sym* v = sym.find(s.head, SymKind::verb);
             if (v && v->vclass == VerbClass::spawn) {
                 push(diags, Layer::wm, Level::warn, 3011, s.line, s.col,
                      "'" + s.head + "' after 'begin' is not scheduled in v0.1");
-                continue;
+            } else {
+                // 名字在符号表里（否则链接层已经报过），但这一版不排它——说出来，别当没看见
+                push(diags, Layer::wm, Level::warn, 3013, s.line, s.col,
+                     "'" + s.head + "' is not scheduled in v0.1");
             }
-            // 名字在符号表里（否则链接层已经报过），但这一版不排它——说出来，别当没看见
-            push(diags, Layer::wm, Level::warn, 3013, s.line, s.col,
-                 "'" + s.head + "' is not scheduled in v0.1");
+        }
+
+        // `into`：产物就是这句的宾语，绑定时刻取这句动作的起始时间
+        //（同刻按书写序：编译是按书写序走的，账上 append 就是那个次序）
+        if (s.hasInto) {
+            double at    = 0.0;
+            bool   known = false;
+            for (size_t i = evBefore; i < prog.events.size(); ++i) {
+                if (!known || prog.events[i].time < at) { at = prog.events[i].time; known = true; }
+            }
+            bindInto(s, path, ctx, diags, known ? at : 0.0);
         }
     }
 }

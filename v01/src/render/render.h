@@ -26,9 +26,8 @@ struct RenderInput {
     std::function<Frame(double)> at;           // t 时刻的整帧
     double                       duration = 0.0;
     std::vector<OwnWindow>       ownWindows;   // 自建窗口的时刻表
-    // 谱面声明的种子**选取方式名**（不是种子值）。开播那一刻按它取一次，
-    // 取到的值不落在任何地方，只挂在这一次播放上（docs/PLAYER.md §5）
-    std::string                  seedSource = "default";
+    // 这里没有种子，也没有候选组：种子的取用与挑选都在装载那一侧做完了
+    // （docs/PLAYER.md §4.2），渲染器只吃算好的纯数据
 };
 
 // 两个来源：缓冲区、采样表。at 里的引用在 play() 期间有效

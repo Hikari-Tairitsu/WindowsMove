@@ -58,19 +58,19 @@ path="hero.transformer.position.x"  start=0  end=900  kind=fromTo  from=0  to=0.
 
 ## 1 · 五张表
 
-文件头是 `WMB1` 四个字节 + `version`（u32，当前 **4**）。1 → 2 加过一张窗口动作表，2 → 3 把它撤了：初值带类型，事件表一张表说清所有到点发生的事。3 → 4 在版本后面加了一格字符串：`#randseed` 的**选取方式名**。
+文件头是 `WMB1` 四个字节 + `version`（u32，当前 **5**）。1 → 2 加过一张窗口动作表，2 → 3 把它撤了：初值带类型，事件表一张表说清所有到点发生的事。3 → 4 在版本后面加了一格字符串：`#randseed` 的**选取方式名**。4 → 5 在尾部加了一张候选组表，轨道表与事件表各加两格（`pick`、`pickIndex`）：宾语位上写成 `compare = random` 的代词时，对象那一段由装载期挑。
 所有整数是小端 u32，所有浮点是 IEEE-754 双精度按小端写的 8 字节。字符串是 `len u32` + UTF-8 字节。
 
 ```
-WMB1 | version u32 | seedSource（len u32 + bytes） | 五张表…
+WMB1 | version u32 | seedSource（len u32 + bytes） | 五张表 + 候选组表
 ```
 
 **那一格只存选取方式名，不存种子值。** 名字是静态的（谱面写死 `#randseed entropy`、编译期就知道），所以它进文件；
-种子本身是开播那一刻才生出来的，永远不进（`PREPROCESSOR.md` §3.3、`PLAYER.md` §5）。
+种子本身是装载那一刻才生出来的，永远不进（`PREPROCESSOR.md` §3.3、`PLAYER.md` §4.2）。
 不写 `#randseed` 的谱面写出来就是 `default`——它不提供"没有种子"这种状态。
 
 读的时候先看 `version`，对不上直接报 `BIN4005`，不猜（加格就升一位，这条规矩没变）。
-名字读出来本机没有这一档，是加载期的事：`BIN4007`（`PLAYER.md` §5）。
+名字读出来本机没有这一档，是加载期的事：`BIN4007`（`PLAYER.md` §4.2）。
 
 ### 1.1 字符串表
 
@@ -122,18 +122,20 @@ count × ( path 下标, vkind u32, num f64, text 下标, fromChart u32 )
 ```
 count u32
 count × ( path 下标, start f64, end f64, kind u32, from f64, to f64,
-          exprText 下标, exprOffset f64, objectId u32 )
+          exprText 下标, exprOffset f64, objectId u32, pick u32, pickIndex u32 )
 ```
 
 | 字段 | 意思 |
 | --- | --- |
-| `path` | `对象.组件.参数`，到叶子 |
+| `path` | `对象.组件.参数`，到叶子；待挑的轨道只写对象之后那一段（文件里是 `"." + 后半段`） |
 | `start` / `end` | 绝对毫秒。单位后缀、`<clock:…>` 的 `origin`、`bpm` 在编译期就乘完了 |
 | `kind` | 0 = from→to，1 = expr。轨道里只有数：连续变化只能是数 |
 | `from` / `to` | `from→to` 的两个端点 |
 | `exprText` | `$…$` 里的原文；别的 kind 写空串 |
 | `exprOffset` | `$f$n` 的那个 `n`（自变量平移） |
-| `objectId` | 对回对象表的 `id`，省一次按名字查 |
+| `objectId` | 对回对象表的 `id`，省一次按名字查；待挑的轨道写 `-1` |
+| `pick` | 候选组的号（`+1` 存，`-1` 原样回来）；非负表示对象那一段交给装载期挑 |
+| `pickIndex` | 这一处取候选组里的第几项 |
 
 **表达式只存原文，不存语法树。** 两个理由：一是文件小、人还能看懂；
 二是语法树是"我怎么算"的中间产物，`$…$` 的读法由语言定，不由文件定——播放器按当前版本的读法重新解析，
@@ -143,7 +145,8 @@ count × ( path 下标, start f64, end f64, kind u32, from f64, to f64,
 
 ```
 count u32
-count × ( time f64, kind u32, track u32, path 下标, vkind u32, num f64, text 下标, object 下标 )
+count × ( time f64, kind u32, track u32, path 下标, vkind u32, num f64, text 下标, object 下标,
+          pick u32, pickIndex u32 )
 ```
 
 "到这一刻，有件事发生"。按 `time` 升序，同一刻保持书写顺序。只有三种事：
@@ -167,6 +170,22 @@ count × ( time f64, kind u32, track u32, path 下标, vkind u32, num f64, text 
 
 attach 时写 `ifBind:true, targetTitle:"…"` 就是开场的活法，落在初值表里，不产生事件。
 写了标题而 `ifBind` 是假，就只是"记着"——参量是写不写、用不用的问题，不是错。
+
+### 1.6 候选组表
+
+```
+count u32
+count × ( 项数 u32, 项数 × 对象名下标 )
+```
+
+只在宾语位上写了 `compare = random` 的代词时才有内容；没有就是张空表（空表也写，表个数是格式的一部分）。
+
+**为什么留到文件里，而不是编译期取一项。** `random` 的次序是**播放期**才有的事（重播也不同），
+所以编译期只能把"这一组"整个留下、把序号一起留下，装载那一刻洗一遍再取（`PLAYER.md` §4.2）。
+表里只存**对象名**：一组候选项的组件与参数必须一致（差别只在对象那一段），这道检查在编译段做
+（不一致报 `WM2083`），所以文件里不必把整条路径重复一遍——后半段在轨道/事件里已经存了。
+
+装载期挑完，`pick` 与 `pickIndex` 就没用了：缓冲区里所有路径都是定死的，渲染器拿到的全是纯数据。
 
 ## 2 · 播放语义（读文件的人要照这个来）
 

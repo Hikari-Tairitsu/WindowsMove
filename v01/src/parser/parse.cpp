@@ -261,6 +261,103 @@ private:
         return out;
     }
 
+    // 代词引用：`[名, 访问号 | (访问号, 访问号), 属性:值…][下标, 属性:值…]`
+    // 解析器只把三件东西分开装好，一个名字也不认（docs/LINKER.md §5.7）。
+    PronounRef parsePronounRef() {
+        PronounRef r;
+        r.line = cur().line;
+        r.col  = cur().col;
+        advance(); // [
+        if (is(Tok::ident)) {
+            r.name = cur().text;
+            advance();
+        } else {
+            err(1033, cur(), "expected a pronoun name after '['");
+        }
+        while (accept(Tok::comma)) {
+            if (is(Tok::ident) && peek(1).kind == Tok::colon) {
+                Arg a;
+                a.key = cur().text;
+                advance(); // 属性名
+                advance(); // :
+                a.value = parseValue();
+                r.params.push_back(std::move(a));
+                continue;
+            }
+            if (is(Tok::lparen)) {
+                advance(); // (
+                if (!accept(Tok::rparen)) {
+                    for (;;) {
+                        if (!is(Tok::ident)) {
+                            err(1033, cur(), "expected an access number inside '(...)'");
+                            break;
+                        }
+                        r.accesses.push_back(cur().text);
+                        advance();
+                        if (accept(Tok::comma)) {
+                            if (is(Tok::rparen)) { err(1041, cur(), "trailing ',' in the access list"); break; }
+                            continue;
+                        }
+                        break;
+                    }
+                    if (!accept(Tok::rparen)) {
+                        err(1034, cur(), "expected ')' to close the access list");
+                    }
+                }
+                r.many = true;
+                continue;
+            }
+            if (is(Tok::ident)) {
+                r.accesses.push_back(cur().text);
+                advance();
+                continue;
+            }
+            err(1033, cur(), std::string("expected an access number, found '") + tokText(cur().kind) + "'");
+            break;
+        }
+        if (!accept(Tok::rbrack)) {
+            err(1034, cur(), "expected ']' to close the pronoun");
+        }
+
+        // 第二对方括号 = 选取（docs/GRAMMAR.md §3.3）
+        if (is(Tok::lbrack)) {
+            r.hasSelect = true;
+            advance(); // [
+            if (!accept(Tok::rbrack)) {
+                for (;;) {
+                    if (is(Tok::number)) {
+                        r.indices.push_back(static_cast<long long>(cur().value));
+                        advance();
+                    } else if (is(Tok::op) && cur().text == "-") {
+                        // 负索引：不支持从尾部数（WM2079）。位置就在这里说，不留到编译段
+                        err(2079, cur(), "a selection index counts from 0 up: no negative indices");
+                        advance();
+                        if (is(Tok::number)) advance();
+                    } else if (is(Tok::ident) && peek(1).kind == Tok::colon) {
+                        Arg a;
+                        a.key = cur().text;
+                        advance();
+                        advance();
+                        a.value = parseValue();
+                        r.selectParams.push_back(std::move(a));
+                    } else {
+                        err(1033, cur(), std::string("expected an index, found '") + tokText(cur().kind) + "'");
+                        break;
+                    }
+                    if (accept(Tok::comma)) {
+                        if (is(Tok::rbrack)) { err(1041, cur(), "trailing ',' in the selection"); break; }
+                        continue;
+                    }
+                    break;
+                }
+                if (!accept(Tok::rbrack)) {
+                    err(1034, cur(), "expected ']' to close the selection");
+                }
+            }
+        }
+        return r;
+    }
+
     std::unique_ptr<Block> parseBlock() {
         auto blk = std::make_unique<Block>();
         advance(); // {
@@ -353,8 +450,21 @@ private:
         }
 
         if (accept(Tok::arrow)) {
-            s.objectPath = parsePath();
-            s.hasObject  = true;
+            if (is(Tok::lbrack)) {
+                // 宾语位上是个代词：`=> [group, (a,b)][0]`
+                s.objectIsPronoun = true;
+                s.objectPronoun   = parsePronounRef();
+            } else {
+                s.objectPath = parsePath();
+            }
+            s.hasObject = true;
+        }
+
+        // 绑定：`… into [代词名, 访问号]`，宾语之后、全句最末（docs/GRAMMAR.md §3.2）
+        if (is(Tok::ident) && cur().text == "into" && peek(1).kind == Tok::lbrack) {
+            advance(); // into
+            s.hasInto = true;
+            s.into    = parsePronounRef();
         }
 
         if (is(Tok::eol)) {

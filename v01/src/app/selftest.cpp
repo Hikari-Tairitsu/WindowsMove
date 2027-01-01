@@ -10,6 +10,7 @@
 #include "buffer.h"
 #include "diag.h"
 #include "pipeline.h"
+#include "pronouns.h"
 #include "render.h"
 #include "seeds.h"
 #include "wmb.h"
@@ -624,6 +625,287 @@ begin
 animate(0ms, 1s, expr:$clamp(u, 0)$) => card.transformer.position.x
 )A", "selftest:arity", kernel);
         t.truth("wrong argument count is WM1058", hasCode(arity.diags, 1058));
+    }
+
+    // ---- 3c. 代词：绑定、展开、选取、装载期挑选 ----
+    std::printf("[3c] pronouns\n");
+    {
+        // 表可补：插件/宿主 registerPronoun 加一族，与内核的没有特权差别
+        PronounDef solo;
+        solo.name    = "solo";
+        solo.target  = PronounTarget::group;
+        solo.card    = Card::one;
+        solo.compare = "default";
+        t.truth("a pronoun can be registered", registerPronoun(solo));
+
+        PronounDef pool;
+        pool.name    = "pool";
+        pool.target  = PronounTarget::group;
+        pool.card    = Card::many;
+        pool.compare = "random";            // 要洗牌的那种
+        pool.modes.push_back(CompareMode{"lexical", compareLexical});
+        t.truth("a random pronoun can be registered", registerPronoun(pool));
+
+        // 绑定 + 用处展开：`[group, a1]` 在宾语位上就是那句 `into` 挂上去的产物
+        const Loaded use1 = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:5) => hero.transformer.position.y into [group, a2]
+animate(0ms, 1s, from:0, to:9) => [group, a1]
+)A", "selftest:pronoun-use", kernel);
+        t.truth("a bound pronoun expands at the use site",
+                errorCount(use1.diags) == 0 && use1.prog.tracks.size() == 3 &&
+                use1.prog.tracks[2].pathText == "hero.transformer.position.x");
+
+        // 位次按绑定先后，不按第二项里写的顺序：写成 (a2, a1) 取 [0] 还是 a1 那一项
+        const Loaded use2 = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:5) => hero.transformer.position.y into [group, a2]
+animate(0ms, 1s, from:0, to:9) => [group, (a2, a1)][0]
+)A", "selftest:pronoun-order", kernel);
+        t.truth("the written order of accesses does not decide the position",
+                errorCount(use2.diags) == 0 && use2.prog.tracks.size() == 3 &&
+                use2.prog.tracks[2].pathText == "hero.transformer.position.x");
+
+        // 一组的写法交给只要一个的地方：不许自动取一个
+        const Loaded many2one = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:5) => hero.transformer.position.y into [group, a2]
+animate(0ms, 1s, from:0, to:9) => [group, (a1, a2)]
+)A", "selftest:pronoun-many", kernel);
+        t.truth("a group in a single-valued place is WM2074", hasCode(many2one.diags, 2074));
+
+        // 号写对了但没有绑定：WM2076
+        const Loaded unbound = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:9) => [group, a1]
+)A", "selftest:pronoun-unbound", kernel);
+        t.truth("an access number with no binding is WM2076", hasCode(unbound.diags, 2076));
+
+        // 名字不在代词表里：WM2071
+        const Loaded nopron = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:9) => [nope, a1]
+)A", "selftest:pronoun-missing", kernel);
+        t.truth("an unknown pronoun name is WM2071", hasCode(nopron.diags, 2071));
+
+        // 索引：负的、越界的、单数代词上写序号
+        const Loaded negIdx = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:5) => hero.transformer.position.y into [group, a2]
+animate(0ms, 1s, from:0, to:9) => [group, (a1, a2)][-1]
+)A", "selftest:pronoun-neg", kernel);
+        t.truth("a negative selection index is WM2079", hasCode(negIdx.diags, 2079));
+
+        const Loaded overIdx = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:5) => hero.transformer.position.y into [group, a2]
+animate(0ms, 1s, from:0, to:9) => [group, (a1, a2)][5]
+)A", "selftest:pronoun-over", kernel);
+        t.truth("a selection index past the end is WM2078", hasCode(overIdx.diags, 2078));
+
+        const Loaded oneIdx = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [solo, s1]
+animate(0ms, 1s, from:0, to:9) => [solo, s1][0]
+)A", "selftest:pronoun-one-index", kernel);
+        t.truth("an index on a single-valued pronoun is WM2080", hasCode(oneIdx.diags, 2080));
+
+        // 选取参数：`only:` 收下但不筛（WM3017），别的不认（WM2082）
+        const Loaded onlyArg = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:5) => hero.transformer.position.y into [group, a2]
+animate(0ms, 1s, from:0, to:9) => [group, (a1, a2)][0, only:hero.transformer]
+)A", "selftest:pronoun-only", kernel);
+        t.truth("'only:' is taken but does not filter (WM3017)",
+                errorCount(onlyArg.diags) == 0 && hasCode(onlyArg.diags, 3017));
+
+        const Loaded weightArg = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:5) => hero.transformer.position.y into [group, a2]
+animate(0ms, 1s, from:0, to:9) => [group, (a1, a2)][0, weight:2]
+)A", "selftest:pronoun-weight", kernel);
+        t.truth("an unknown selection property is WM2082", hasCode(weightArg.diags, 2082));
+
+        // `into` 挂在没有宾语的语句上：WM2084
+        const Loaded intoNoObject = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:1) into [group, a1]
+)A", "selftest:pronoun-into-empty", kernel);
+        t.truth("'into' with nothing to bind is WM2084", hasCode(intoNoObject.diags, 2084));
+
+        // 一个号绑第二次，而表项不许重复：WM2085
+        const Loaded repeatBind = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:1) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:1) => hero.transformer.position.y into [group, a1]
+)A", "selftest:pronoun-repeat", kernel);
+        t.truth("binding one access number twice is WM2085", hasCode(repeatBind.diags, 2085));
+
+        // 解绑：退一个之后再用就是 WM2076；全退也是；宾语既不是代词也不是路径是 WM2081
+        const Loaded unboundOne = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+unbindPronoun => [group, a1]
+animate(0ms, 1s, from:0, to:9) => [group, a1]
+)A", "selftest:pronoun-unbind-one", kernel);
+        t.truth("unbinding one access number makes the next use WM2076",
+                hasCode(unboundOne.diags, 2076));
+
+        const Loaded unboundAll = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => hero.transformer.position.x into [group, a1]
+unbindPronoun => [group]
+animate(0ms, 1s, from:0, to:9) => [group, a1]
+)A", "selftest:pronoun-unbind-all", kernel);
+        t.truth("unbinding the whole pronoun makes the next use WM2076",
+                hasCode(unboundAll.diags, 2076));
+
+        const Loaded unbindBad = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+unbindPronoun
+)A", "selftest:pronoun-unbind-bad", kernel);
+        t.truth("'unbindPronoun' without a pronoun or a path is WM2081",
+                hasCode(unbindBad.diags, 2081));
+
+        // compare = random：编译期只留候选组，装载期才挑一项（渲染器不参与）
+        const Loaded randomChart = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(spare){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:1) => hero.transformer.position.x into [pool, p1]
+animate(0ms, 1s, from:0, to:1) => spare.transformer.position.x into [pool, p2]
+animate(0ms, 1s, from:0, to:9) => [pool, (p1, p2)][0]
+)A", "selftest:pronoun-random", kernel);
+        t.truth("a random group is left to the loader",
+                errorCount(randomChart.diags) == 0 && randomChart.prog.picks.size() == 1 &&
+                randomChart.prog.picks[0].objects.size() == 2 &&
+                randomChart.prog.tracks.size() == 3 &&
+                randomChart.prog.tracks[2].pick == 0 &&
+                randomChart.prog.tracks[2].object.empty());
+
+        if (randomChart.prog.picks.size() == 1 && randomChart.prog.tracks.size() == 3) {
+            Program picked = randomChart.prog;
+            std::vector<Diag> pd;
+            const bool okPick = resolvePicks(picked, 1, pd);
+            t.truth("the loader picks one candidate",
+                    okPick && (picked.tracks[2].object == "hero" ||
+                               picked.tracks[2].object == "spare") &&
+                    picked.tracks[2].pathText ==
+                        picked.tracks[2].object + ".transformer.position.x" &&
+                    picked.tracks[2].objectId >= 0);
+
+            Program again = randomChart.prog;
+            std::vector<Diag> pd2;
+            resolvePicks(again, 1, pd2);
+            t.truth("the same seed picks the same candidate",
+                    again.tracks[2].object == picked.tracks[2].object);
+
+            bool sawA = false, sawB = false;
+            for (std::uint64_t s = 1; s <= 16; ++s) {
+                Program c = randomChart.prog;
+                std::vector<Diag> pd3;
+                resolvePicks(c, s, pd3);
+                if (c.tracks[2].object == "hero")  sawA = true;
+                if (c.tracks[2].object == "spare") sawB = true;
+            }
+            t.truth("a random group can pick either candidate", sawA && sawB);
+
+            // 候选组跟着文件走：形状与序号都要能读回来
+            std::vector<Diag> wd;
+            const std::string p = tempPath();
+            const bool wroteP = writeWmb(p, randomChart.prog, wd);
+            Program backP;
+            std::vector<Diag> rd;
+            const bool readP = wroteP && readWmb(p, kernel, backP, rd);
+            t.truth("candidate groups survive the file",
+                    readP && backP.picks.size() == 1 && backP.picks[0].objects.size() == 2 &&
+                    backP.tracks.size() == 3 && backP.tracks[2].pick == 0);
+        }
+
+        // 候选的组件与参数不一致：装载期挑完也拼不出正确路径，编译期就说（WM2083）
+        const Loaded mixedShape = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:1) => hero.transformer.position.x into [pool, q1]
+animate(0ms, 1s, from:0, to:1) => hero.transformer.position.y into [pool, q2]
+animate(0ms, 1s, from:0, to:9) => [pool, (q1, q2)][0]
+)A", "selftest:pronoun-shape", kernel);
+        t.truth("candidates that disagree in shape are WM2083", hasCode(mixedShape.diags, 2083));
     }
 
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----

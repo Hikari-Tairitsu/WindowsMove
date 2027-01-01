@@ -86,6 +86,16 @@ void planAnimate(VerbCall& c) {
     tr.end      = end;
     if (const ObjectDef* obj = c.world.find(tr.object)) tr.objectId = obj->id;
 
+    if (c.pick >= 0) {
+        // 宾语位上是个 `compare = random` 的代词：对象那一段等装载期挑（docs/PLAYER.md §4.2）。
+        // 形状（组件与成员）编译段已经查过一致，这里只把后半段留下来
+        tr.object.clear();
+        tr.objectId = -1;
+        tr.pick     = c.pick;
+        tr.pickIndex = c.pickIndex;
+        tr.pathText = "." + joinPath(path, 1);
+    }
+
     if (exprV) {
         tr.kind = TrackKind::expr;
         tr.expr = exprAt < c.exprs.size() ? c.exprs[exprAt] : Expr{};

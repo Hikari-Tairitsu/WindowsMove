@@ -34,7 +34,7 @@ cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX ^
    /Fo:"%~dp0bin\\" /Fe:"%~dp0bin\\wm01.exe" ^
    "%~dp0src\common\diag.cpp" "%~dp0src\common\sym.cpp" ^
    "%~dp0src\feature\comp.cpp" "%~dp0src\feature\defaults.cpp" "%~dp0src\feature\timeunit.cpp" ^
-   "%~dp0src\feature\modifier.cpp" "%~dp0src\feature\seeds.cpp" ^
+   "%~dp0src\feature\modifier.cpp" "%~dp0src\feature\seeds.cpp" "%~dp0src\feature\pronouns.cpp" ^
    "%~dp0src\feature\animate.cpp" "%~dp0src\feature\verbs.cpp" "%~dp0src\feature\window.cpp" ^
    "%~dp0src\parser\lex.cpp" "%~dp0src\parser\parse.cpp" ^
    "%~dp0src\parser\expr.cpp" "%~dp0src\parser\compile.cpp" ^

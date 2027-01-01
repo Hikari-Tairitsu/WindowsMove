@@ -492,6 +492,22 @@ int main(int argc, char** argv) {
                         path.c_str(), prog.seedSource.c_str());
             return 1;
         }
+
+        // 装载期的最后一步（docs/PLAYER.md §4.2）：取一次种子，把候选组洗一遍，
+        // 每个用处按自己的序号取定一项。走完这一步缓冲区里没有"待定"了，
+        // 渲染器拿到的全是算好的纯数据——它不参与挑选，也看不见这一次有没有随机。
+        // 种子值不落盘：想复现就记下这一行。
+        {
+            std::string usedName;
+            const std::uint64_t sessionSeed = wm::takeSessionSeed(prog.seedSource, usedName);
+            std::printf("[seed] %llu (%s)\n", static_cast<unsigned long long>(sessionSeed),
+                        usedName.c_str());
+            std::vector<wm::Diag> pickDiags;
+            if (!wm::resolvePicks(prog, sessionSeed, pickDiags)) {
+                printDiags(path, pickDiags);
+                return 1;
+            }
+        }
         if (isDump) {
             dumpProgram(prog);
             return 0;

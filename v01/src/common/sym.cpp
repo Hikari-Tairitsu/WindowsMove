@@ -1,5 +1,7 @@
 #include "sym.h"
 
+#include "pronouns.h"
+
 namespace wm {
 
 const char* symKindText(SymKind k) {
@@ -80,6 +82,8 @@ SymTable kernelSymbols(std::vector<Diag>& diags) {
     put(t, diags, SymKind::verb, "attachComponent", VerbClass::spawn);
     put(t, diags, SymKind::verb, "removeObject",    VerbClass::spawn);
     put(t, diags, SymKind::verb, "animate",         VerbClass::action);
+    // 编译期动词：不产动作，只动代词账（docs/GRAMMAR.md §3.4）
+    put(t, diags, SymKind::verb, "unbindPronoun",   VerbClass::action);
 
     // 窗口的三件活：绑定 / 解绑 / 自建（COMPONENTS.md §2）。
     // 绑定与解绑到点就生效、不插值，但它们是**改变窗口状态**的动作，不是生成对象；
@@ -99,6 +103,12 @@ SymTable kernelSymbols(std::vector<Diag>& diags) {
     put(t, diags, SymKind::modifier, "reference");
     put(t, diags, SymKind::modifier, "transform");
     put(t, diags, SymKind::modifier, "indeVar");
+
+    // 代词：名字来自代词表（feature/pronouns.cpp）。链接器只管"这个名字能不能用"，
+    // 一族代词装几个、要不要顺序是表项自己的事（docs/LINKER.md §5.7）
+    for (const PronounDef& p : pronounTable()) {
+        put(t, diags, SymKind::pronoun, p.name.c_str());
+    }
 
     // 数学函数名：$…$ 里能直接调用（docs/GRAMMAR.md §8）。
     // 参数个数跟名字一起登记：解析器只问"这个函数要几个参数"，自己不认识任何一个名字。

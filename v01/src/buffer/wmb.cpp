@@ -10,10 +10,11 @@ namespace wm {
 
 namespace {
 
+// 5 = 尾部加一张候选组表，轨道与事件各加一格"对象那一段留给装载期挑"
 // 4 = 头部加一格：`#randseed` 的选取方式名（种子值仍然不进文件）
 // 3 = 初值带类型（数 / 布尔 / 字符串）；事件表一张表装 track / set / spawn，
 //     窗口动作表取消（绑定就是赋值）
-constexpr std::uint32_t kVersion = 4;
+constexpr std::uint32_t kVersion = 5;
 
 std::uint32_t kindCode(ValKind k) {
     switch (k) {
@@ -121,6 +122,7 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
     std::vector<std::uint32_t> objectName, initPath, initText, trackPath, trackExpr;
     std::vector<std::uint32_t> evPath, evText, evObject;
     std::vector<std::vector<std::uint32_t>> objectComps;
+    std::vector<std::vector<std::uint32_t>> pickItems;
     for (const ObjectDef& o : prog.objects) {
         objectName.push_back(intern(o.name));
         std::vector<std::uint32_t> comps;
@@ -139,6 +141,11 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
         evPath.push_back(intern(e.path));
         evText.push_back(intern(e.value.kind == ValKind::text ? e.value.text : std::string()));
         evObject.push_back(intern(e.object));
+    }
+    for (const PickGroup& g : prog.picks) {
+        std::vector<std::uint32_t> items;
+        for (const std::string& obj : g.objects) items.push_back(intern(obj));
+        pickItems.push_back(std::move(items));
     }
 
     w.u32(static_cast<std::uint32_t>(strings.size()));
@@ -176,6 +183,8 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
         w.u32(trackExpr[i]);
         w.f64(t.kind == TrackKind::expr ? t.expr.offset : 0.0);
         w.u32(static_cast<std::uint32_t>(t.objectId));
+        w.u32(static_cast<std::uint32_t>(t.pick + 1));   // -1 也原样回来：+1 存
+        w.u32(static_cast<std::uint32_t>(t.pickIndex));
     }
 
     w.u32(static_cast<std::uint32_t>(prog.events.size()));
@@ -189,6 +198,15 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
         w.f64(e.value.kind == ValKind::boo ? (e.value.boo ? 1.0 : 0.0) : e.value.num);
         w.u32(evText[i]);
         w.u32(evObject[i]);
+        w.u32(static_cast<std::uint32_t>(e.pick + 1));
+        w.u32(static_cast<std::uint32_t>(e.pickIndex));
+    }
+
+    // 候选组表：只在 `compare = random` 的代词上有东西；空表也要写，表个数是格式的一部分
+    w.u32(static_cast<std::uint32_t>(prog.picks.size()));
+    for (size_t i = 0; i < prog.picks.size(); ++i) {
+        w.u32(static_cast<std::uint32_t>(pickItems[i].size()));
+        for (std::uint32_t idx : pickItems[i]) w.u32(idx);
     }
 
     std::fclose(f);
@@ -285,7 +303,7 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
 
     if (r.u32(count)) {
         for (std::uint32_t i = 0; i < count && r.ok; ++i) {
-            std::uint32_t pathIdx = 0, kind = 0, exprIdx = 0, objectId = 0;
+            std::uint32_t pathIdx = 0, kind = 0, exprIdx = 0, objectId = 0, pick = 0, pickIndex = 0;
             double start = 0.0, end = 0.0, from = 0.0, to = 0.0, offset = 0.0;
             r.u32(pathIdx);
             r.f64(start);
@@ -296,6 +314,8 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
             r.u32(exprIdx);
             r.f64(offset);
             r.u32(objectId);
+            r.u32(pick);
+            r.u32(pickIndex);
             Track t;
             t.pathText = sref(pathIdx);
             t.start    = start;
@@ -304,7 +324,9 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
             t.from     = from;
             t.to       = to;
             t.objectId = static_cast<int>(objectId);
-            // 路径拆回 对象 + 参数段，播放器要用
+            t.pick     = static_cast<int>(pick) - 1;
+            t.pickIndex = static_cast<int>(pickIndex);
+            // 路径拆回 对象 + 参数段，播放器要用（待挑的轨道 pathText 只有后半段，拆不出来）
             size_t dot = t.pathText.find('.');
             if (dot != std::string::npos) {
                 t.object = t.pathText.substr(0, dot);
@@ -333,6 +355,7 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
         for (std::uint32_t i = 0; i < count && r.ok; ++i) {
             double time = 0.0, num = 0.0;
             std::uint32_t kind = 0, track = 0, pathIdx = 0, vkind = 0, textIdx = 0, objectIdx = 0;
+            std::uint32_t pick = 0, pickIndex = 0;
             r.f64(time);
             r.u32(kind);
             r.u32(track);
@@ -341,11 +364,15 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
             r.f64(num);
             r.u32(textIdx);
             r.u32(objectIdx);
+            r.u32(pick);
+            r.u32(pickIndex);
             Event e;
             e.time   = time;
             e.kind   = (kind == 1) ? EventKind::set : (kind == 2 ? EventKind::spawn : EventKind::track);
             e.track  = static_cast<int>(track) - 1;
             e.path   = sref(pathIdx);
+            e.pick   = static_cast<int>(pick) - 1;
+            e.pickIndex = static_cast<int>(pickIndex);
             e.value.kind = kindOf(vkind);
             switch (e.value.kind) {
             case ValKind::num:  e.value.num = num; break;
@@ -354,6 +381,21 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
             }
             e.object = sref(objectIdx);
             prog.events.push_back(std::move(e));
+        }
+    }
+
+    // 候选组表
+    if (r.u32(count)) {
+        for (std::uint32_t i = 0; i < count && r.ok; ++i) {
+            std::uint32_t n = 0;
+            r.u32(n);
+            PickGroup g;
+            for (std::uint32_t k = 0; k < n && r.ok; ++k) {
+                std::uint32_t idx = 0;
+                r.u32(idx);
+                g.objects.push_back(sref(idx));
+            }
+            prog.picks.push_back(std::move(g));
         }
     }
 

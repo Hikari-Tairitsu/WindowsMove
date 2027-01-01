@@ -1,11 +1,9 @@
 #include "render.h"
 
-#include "seeds.h"
 #include "window.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cwchar>
 #include <string>
@@ -221,7 +219,6 @@ bool windowRect(void* hwndRaw, int& left, int& top, int& width, int& height) {
 RenderInput inputFromProgram(const Program& prog) {
     RenderInput in;
     in.duration = programDuration(prog);
-    in.seedSource = prog.seedSource;
 
     for (const ObjectDef& o : prog.objects) {
         SampledObject so;
@@ -283,13 +280,8 @@ bool play(const RenderInput& in, const std::string& fallbackTitle, double durati
         return false;
     }
 
-    // 开播那一刻取一次种子（docs/PLAYER.md §5）：这一次播放里所有随机都由它推出来。
-    // 取到的值不落盘、不回写谱面——想复现就记下这一行。
-    {
-        std::string usedName;
-        const std::uint64_t seed = takeSessionSeed(in.seedSource, usedName);
-        std::printf("[seed] %llu (%s)\n", static_cast<unsigned long long>(seed), usedName.c_str());
-    }
+    // 种子的取用与候选组的挑选都在装载那一侧（docs/PLAYER.md §4.2）：渲染器到这里
+    // 拿到的每一个路径都已经是定死的，它不需要知道这一次播放有没有随机过。
 
     auto slotOf = [&slots](const std::string& name) -> Slot* {
         for (Slot& s : slots) {

@@ -8,6 +8,8 @@ namespace wm {
 
 // feature/animate.cpp（这个动词的方案较长，单独一个文件；名字仍然只写在表里）
 void planAnimate(VerbCall& c);
+// feature/pronouns.cpp：`unbindPronoun` 不产动作，只从绑定账上退
+void planUnbindPronoun(VerbCall& c);
 
 namespace {
 
@@ -83,6 +85,8 @@ const VerbPlanDef kVerbPlans[] = {
     {"unbindWindow", VerbTarget::component, "window", 1, planUnbindWindow},
     {"selfGenerate", VerbTarget::component, "window", 1, planSelfGenerate},
     {"animate",      VerbTarget::member,    nullptr,  2, planAnimate},
+    // 编译期动词：不要宾语、不产动作，只把代词账上的绑定退掉（docs/GRAMMAR.md §3.4）
+    {"unbindPronoun", VerbTarget::none,     nullptr,  0, planUnbindPronoun},
 };
 
 const VerbPlanDef* findVerbPlan(std::string_view head) {

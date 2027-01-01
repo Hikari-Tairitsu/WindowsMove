@@ -93,6 +93,10 @@ struct VerbCall {
 
 `findVerbPlan` 找不到就说明解析器不认识这个动词，v0.1 报 `WM3013`（"这一版不排它"）。
 
+**第三种方案：`VerbTarget::none`——编译期动词。** 不要宾语、一个动作也不产，只动编译器自己的机件。
+v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `planUnbindPronoun`）。
+它不是"例外"，是同一张表里的第三种宾语种类：方案照样由 `feature/` 提供，解析器照样一个字都不认识。
+
 ### 3.3 改时间单位
 
 只改 `feature/timeunit.cpp` 的 `unitLength`。必须是**纯函数**：认不出返回 `false`，
@@ -123,6 +127,7 @@ struct VerbCall {
 | `parser/compile.cpp` 的 `unitLen` / `clockOf` 后半（读 `origin` / `bpm` / `unit`） | `feature/timeunit.*` |
 | `parser/compile.cpp` 的 `compileWindowOp`（三个窗口动词） | `feature/verbs.*` |
 | `render/render.cpp` 的 `rectOf` / `readWant` | `feature/window.*` |
+| （新增）代词表与解绑 | `feature/pronouns.*`：`PronounDef` / `findPronoun` / `registerPronoun` / `compareLexical` / `orderByCompare` / `PronounAccounts` / `planUnbindPronoun` |
 
 解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr` / `into` / `unbindPronoun`（只是挂代词的关键词，
 不认代词名），以及 `generateObject` / `attachComponent` / `removeObject` 的"这一版不排"占位。

@@ -8152,3 +8152,52 @@ V01 八份示例谱面 `--check` 全 0 警告，轨道数与事件数与改前�
 环境先行事实（供下一轮省时间）：`v01/src/` 现有 `app buffer common feature gen link parser pre render`；
 `selectFiles` 名单里 `link/link.cpp` 已加；`Program` 有 `seedSource`；渲染器有 `[seed]` 那一行；
 `E:\DoubaoScratch\tmp\msg229.txt` / `msg230.txt` 已用，下一个写 `msg231.txt`。
+
+## 续三十 · 批三：代词整层落地，random 走"候选组 + 装载期挑"（2027-01-01）
+
+口径（用户这一轮拍板，不翻案）：`compare: random` 不许多编期抽签，也不许让渲染器挑。
+**给候选组留位置，挑选发生在"播放器的解析器"那一段（.wmb → 可播放程序，即装载），渲染器只拿缓冲区算好的纯数据。**
+
+落了什么：
+
+1. `parser/ast.h` 加 `PronounRef`（名 / 访问号（可成组）/ 参数 / 第二对方括号的选取）；`Stmt` 加 `hasInto` / `into`
+   与宾语位上的 `objectIsPronoun` / `objectPronoun`。
+2. `parser/parse.cpp`：`parsePronounRef()` 把方括号三件东西分开装好（一个名字也不认）；`=> [ … ]`、`into [ … ]`、
+   `[ … ][下标, only:…]` 都认；负索引在词法位就报 `WM2079`。
+3. `feature/pronouns.h/.cpp`（新）：`PronounDef`（target / card / compare / repeat / inherits / params / modes）、
+   `findPronoun` / `registerPronoun`（一名一主）/ `pronounTable` / `compareLexical` / `orderByCompare`（四档）、
+   `PronounBind` / `PronounAccount` / `PronounAccounts`（账：open / find / unbindByPrefix）、
+   `planUnbindPronoun`（四档解绑，零动作）。内核只装 `group`（group / many / none）。
+4. `parser/compile.cpp`：`Ctx` 加 `shared_ptr<PronounAccounts> pronouns`（块复制 Ctx，账共享、整谱面一个）；
+   `expandPronoun`（认名 / 认参数 / 按账上原样选号 / 时刻早于绑定 / 排一次 / 选取 / 落定）与
+   `bindInto`（产物＝本句宾语，时刻＝本句动作里最早那个事件）；`startTimeOf` 只为 `WM2077` 静默换算。
+   `compileAssign` / `runVerbPlan` 各加 `pick` / `pickIndex` 参数；`VerbTarget::none` 直通方案（不查宾语）。
+5. `feature/verbs.h`：`VerbCall` 加 `pick` / `pickIndex` / `pronouns`；`kVerbPlans` 加 `unbindPronoun`
+   （`VerbTarget::none`）。`feature/animate.cpp`：`c.pick >= 0` 时清空 object、`objectId = -1`、
+   `pathText = "." + 后半段`、照抄 pick / pickIndex。
+6. `buffer/buffer.h`：`PickGroup{objects}`、`Program::picks`、`Track` / `Event` 各加 `pick` / `pickIndex`；
+   `resolvePicks(Program&, seed, diags)` 在 `buffer/buffer.cpp`（`mt19937_64` + `std::shuffle`，纯函数，给种子就定）。
+7. `.wmb` 4 → 5：尾部候选组表 + 两表各两格（`pick` 按 `+1` 存）。
+8. 种子挪到装载侧：`app/main.cpp` 读完 `.wmb` 后取一次种子、打 `[seed]`、紧接着 `resolvePicks`；
+   `render::RenderInput` 撤掉 `seedSource`，`render.cpp` 不再 include `seeds.h`——**渲染器不认识种子**。
+9. `common/sym.cpp`：代词名从 `pronounTable()` 登记成 `SymKind::pronoun`；加 `unbindPronoun` 动词。
+
+新码（改法各不相同，所以各开一条）：`WM2083`（一组候选形状不一致）、`WM2084`（`into` 没东西可绑）、
+`WM2085`（同一号绑第二次）、`WM3017`（`only:` 收下不筛）、`BIN4008`（候选组挑不动）。
+`WM2072` / `WM2075` 仍可达不了（只有 target=group、还没有"要一组的地方"），两条不撤。
+
+验证：`v01/bin/wm01.exe --selftest` **137 passed / 0 failed**（114 → 137，新增 [3c] 23 条）；
+`v01/charts` 八份 `--check` 全 0 警告，轨道/事件数与改前一致（bind 2/2、center 2/2、hello 3/3、hide 1/3、
+selfwin 2/3、slide 3/3、unbind 2/6、units 4/5）；`--emit` + `--dump` 走通 v5（dump 前打出 `[seed]` 一行）。
+
+文档：`ERRORS.md`（§0.5 逐条标"已实现"、新码五条、代词段末尾"v0.1 落地情况"、反查四行、版本 5）、
+`WMB.md` §1（version 5、1.4/1.5 两格、新 1.6 候选组表）、`PLAYER.md`（4.1 加 picks 行、新 4.3「装载期挑候选组」、
+§5 改成"渲染器不认识种子"）、`GRAMMAR.md` §3（括号表与开头去掉"不实现"、末尾新增「落地情况」）、
+`COMPILER.md`（摊糖表两行、新 §3.1）、`LINKER.md` §5.7 落地段、`FEATURES.md`（pronouns 行、编译期动词一段）、
+`CHANGELOG.md` 批三。
+
+接着做（按顺序，都不需要再定口径）：
+- `inherits`（作用域继承）与第一个 `target = object` 的代词——一落地 `WM2072` / `WM2075` 就有人碰
+- 修饰词代理 `WM2069`：把 `Parser` 从 `parse.cpp` 匿名命名空间变成公开扩展面
+- 资源表 / 预制件（`LNK2012`、`PRE3013`）
+- `only:` 真筛（现在只提醒）；`mode:` 一类选取参数若要从"重播可复现"里拿出来，先定口径
