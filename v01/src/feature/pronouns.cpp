@@ -18,10 +18,13 @@ std::vector<PronounDef>& table() {
     static std::vector<PronounDef> defs = [] {
         std::vector<PronounDef> init;
         PronounDef group;
-        group.name    = "group";
-        group.target  = PronounTarget::group;
-        group.card    = Card::many;
-        group.compare = "none";     // 无序：写不出顺序就不承诺顺序（不排，账上原样）
+        group.name     = "group";
+        group.target   = PronounTarget::group;
+        group.card     = Card::many;
+        group.compare  = "none";    // 无序：写不出顺序就不承诺顺序（不排，账上原样）
+        // 组可以穿块：块外绑的组，块里照样用（docs/GRAMMAR.md §3「可继承」）。
+        // 一次绑定跨作用域是它的正常用法——"这一批先绑好，块里逐条用"。
+        group.inherits = true;
         init.push_back(std::move(group));
         return init;
     }();

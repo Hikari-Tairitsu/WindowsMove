@@ -991,6 +991,13 @@ animate(0ms, 1s, from:0, to:9) => [pool, (q1, q2)][0]
         chain.inherits = true;                    // 声明了才往下传
         t.truth("a pronoun that inherits can be registered", registerPronoun(chain));
 
+        PronounDef wall;                          // 不声明 inherits：块外的绑定块里看不见
+        wall.name     = "wall";
+        wall.target   = PronounTarget::group;
+        wall.card     = Card::many;
+        wall.compare  = "none";
+        t.truth("a pronoun that does not inherit can be registered", registerPronoun(wall));
+
         // 声明了 inherits：块外绑的，块里看得见
         const Loaded intoBlock = loadSource(R"A(
 #lang 1
@@ -1007,20 +1014,37 @@ animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [chain, c1]
                 errorCount(intoBlock.diags) == 0 && intoBlock.prog.tracks.size() == 2 &&
                 intoBlock.prog.tracks[1].pathText == "card.transformer.position.x");
 
-        // 没声明 inherits（`group` 就是）：块外绑的，块里看不见——WM2086，改法在表项不在 `into`
+        // 没声明 inherits（`wall` 就是）：块外绑的，块里看不见——WM2086，改法在表项不在 `into`
         const Loaded notInheriting = loadSource(R"A(
 #lang 1
 generateObject(card){
   attachComponent(transformer, position:(0, 0, 0))
 }
 begin
-animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [wall, a1]
 {
-  animate(2s, 3s, from:0, to:9) => [group, a1]
+  animate(2s, 3s, from:0, to:9) => [wall, a1]
 } => card.transformer
 )A", "selftest:pronoun-no-inherit", kernel);
         t.truth("a binding of a non-inheriting pronoun stops at the block (WM2086)",
                 hasCode(notInheriting.diags, 2086) && notInheriting.prog.tracks.size() == 1);
+
+        // 内核的 `group` 声明了 inherits（2027-01-01 定）：块外绑的组，块里照样能用。
+        // 一次绑定跨作用域正是它的正常用法——"这一批先绑好，块里逐条用"
+        const Loaded groupThrough = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [group, g1]
+{
+  animate(2s, 3s, from:0, to:9) => [group, g1]
+} => card.transformer
+)A", "selftest:pronoun-group-through", kernel);
+        t.truth("the kernel group pronoun crosses a block",
+                errorCount(groupThrough.diags) == 0 && groupThrough.prog.tracks.size() == 2 &&
+                groupThrough.prog.tracks[1].pathText == "card.transformer.position.x");
 
         // 反向：块里绑的出了块就看不见（往上不流），仍报"没绑"（WM2076）
         const Loaded outOfBlock = loadSource(R"A(

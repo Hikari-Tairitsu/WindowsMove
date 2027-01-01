@@ -479,7 +479,9 @@ pronoun {
 > 里登记的 C++ 函数；`random` 只标记，次序由装载期定（`PLAYER.md` §4.3）。
 > **`inherits` 也落了**：账按作用域分层（谱面一层、每块一层），进块只抄 `inherits` 为真的绑定，
 > 块内解绑只退子账，块内新绑的不出块；"绑在块外、族里没声明 `inherits`"报 `WM2086`
-> （`GRAMMAR.md` §3「可继承」、`COMPILER.md` §3.1）。`repeat` 同规矩，两者都是可选性质，不写就没有。
+> （`GRAMMAR.md` §3「可继承」、`COMPILER.md` §3.1）。内核唯一的代词 `group` 声明了 `inherits = true`
+> ——块外绑一批、块里逐条用是它的正常用法；`WM2086` 因此现在只有插件自造的族会碰到。
+> `repeat` 同规矩，两者都是可选性质，不写就没有。
 > 还没落的只剩 `target = object / action / resource` 三族（它们才让 `WM2072` / `WM2075` 有东西可查）。
 
 ### 5.8 判据靠哪些字段
