@@ -8638,3 +8638,37 @@ AUTHORING §3.8、GRAMMAR §3（落地情况第 2 条写两处挂点 + 末尾"�
     `WM2061`/`PRE2011`/`PRE2013` 收成"按表判值域"，按 ERROR 判据（改法不同就分码）大概要新开一条
     "值不是那个类型"的码；
   · `WM2075`（一个东西交给要一组的地方）仍然不可达，等第一个收一组的用处。
+
+
+--- 续三十九 · 批九（代词后面接成员段；宾语位可以以代词开头）---
+
+用户选了 a：「允许 `[族, 号].段.段`，代词当前缀、后面接着读路径段」。落完了。
+
+改动三处，都很小：
+  · parser/parse.cpp：宾语位遇上 `[` 就读代词（原有），**此后再若碰到 `.` 就接着读普通路径段**，
+    存进 `s.objectPath`（这个字段原本只在宾语不是代词时用，代词句本来是空的，所以不复用冲突、
+    也不新增 AST 字段）。解析器仍然只照读：不查值域、不拼前缀。
+  · parser/compile.cpp：展开之后把两截拼起来——`path = splitPath(exp.path)` 再
+    `for (seg : s.objectPath) path.push_back(seg)`；`compare = random` 的那一族还要把 `tail` 接上
+    （`tail = tail.empty() ? extra : tail + "." + extra`），否则装载期挑完拼出来的路径会少这一段。
+  · pre/pre.cpp：`checkObjectPath` 开头加 `if (s.objectIsPronoun) return;`。
+    踩到的坑：不加这条，`=> [group, a1].transformer.position.x` 会在预处理层报
+    `PRE2011: no such object 'transformer'`——那一层拿 `s.objectPath[0]` 当对象名，
+    而代词句里 `s.objectPath` 装的是**方括号之后的段**。改完 PRE 层对代词句整段让路。
+
+自测 181 → **184**，`[3g]` 加三条：代词后接成员段（1 轨道、不报 2050/1040）、
+group 族同样接得上（3 轨道）、resource 族接了段仍报 `WM2072`（值域判据不看后面接了什么）。
+十份谱面 `--check` 全 0 警告，轨道/事件数一条没动。
+
+文档：GRAMMAR §2 新增「第一段可以是一个代词」（含 read 法与两截界线：方括号里是指代、方括号外是结构访问）、
+§3 落地情况第 3 条补一句、"还没落地的"那条把"接不了成员段"改成"已补齐"；
+COMPILER §10 代词那条重写（批九补齐宾语位写法、`checkObjectPath` 让路）；CHANGELOG 批九节。
+
+至此对象一族从"能绑不能用"变成能用：`generateObject(hero){…} into [obj, o1]` 之后
+`=> [obj, o1].transformer.position.x` 与手写 `hero.transformer.position.x` 等价。
+
+下一批的自然候选（仍要用户拍板）：
+  · `ModifierDef::value` 加字段、`clock` 登记成 `value: ref`，把散在 `timeBaseOfMod` 的
+    `WM2061`/`PRE2011`/`PRE2013` 收成"按表判值域"；按"改法不同就分码"大概要新开一条"值不是那个类型"的码；
+  · `WM2075`（一个东西交给要一组的地方）仍不可达，等第一个收一组的用处；
+  · `only:` 只收下不筛（`WM3017`）；`using` 未实现；`prefab.abstract` 与派生仍是空字段。

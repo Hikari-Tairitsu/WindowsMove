@@ -398,6 +398,10 @@ const Field* resolveMemberPath(const ComponentSchema& schema, const std::vector<
 
 void checkObjectPath(const Stmt& s, World& world, std::vector<Diag>& diags, bool isAssignTarget,
                      bool nested) {
+    // 宾语位上是个代词：第一段要等编译期展开才知道是谁（`[obj, o1].transformer.position.x`
+    // 里的 `obj`、`o1` 在这一层查不出来）。代词那一截归编译段，后面接的段也跟着它一起过
+    //（docs/GRAMMAR.md §3「代词后面接成员段」）
+    if (s.objectIsPronoun) return;
     if (!s.hasObject || s.objectPath.empty()) return;
 
     const ObjectDef* obj = world.find(s.objectPath[0]);

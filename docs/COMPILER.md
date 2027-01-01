@@ -792,8 +792,11 @@ path="hero.transformer.position.x" start=0 end=900 kind=fromTo from=0 to=0.5   /
   选取 / 解绑 / `compare` 四档 / `inherits` 作用域都在链上，`.wmb` 因此到 version 5（候选组表）。
   `target = action / resource` 两族的**值域判据**在批八落地（`WM2072`）：宾语位上要对象，两族站不进来。
   第二处挂点也在批八落地：生成动词的词块之后可以写 `into`，绑的是那次造出来的东西（按表 `VerbClass::spawn` 认，
-  不认动词名；有宾语取宾语，没宾语取第一个位置参数）。**仍欠**：宾语位写不出"对象之后接成员段"，
-  所以 `target = object` 这一族虽然能绑、值域也过得去，当宾语用还差这一段语法（`WM2050`）
+  不认动词名；有宾语取宾语，没宾语取第一个位置参数）。宾语位的写法在批九补齐：**代词后面接成员段**
+  （`=> [obj, o1].transformer.position.x`）——解析器把方括号读成代词、后面读成普通段，
+  编译段 `expandPronoun` 之后把两截拼起来（`random` 族的 `tail` 也跟着接上）。
+  于是 `target = object` 这一族从"能绑不能用"变成能用；预处理层的 `checkObjectPath` 遇到
+  `objectIsPronoun` 直接让路（第一段要等编译期展开才知道是谁）
 - **修饰词代理（两段式）**：已落地（2027-01-01 批五，本文 §2.3）——表是真表（`feature/modifier.cpp`），
   读段只借 `ReadSurface`、产段只拿 `EmitSurface`，中间一只捕获袋；三种结局各有自测样板（`selftest [3d]`）。
   内核四个修饰词**都还没挂代理**（`clock` 的时间基准是编译期直接读值）。`scope` / `exclusive` 两栏在批六

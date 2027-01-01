@@ -733,10 +733,17 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
             const Expansion exp = expandPronoun(s.objectPronoun, ctx, prog, diags, at, atKnown);
             if (!exp.ok) continue;
             path = splitPath(exp.path);
+            // 代词后面接的成员段（`=> [obj, o1].transformer.position.x`）：接在展开出来的那一截之后，
+            // 合起来才是这个宾语。解析器只把两截都读进来，拼在这里（docs/GRAMMAR.md §3）
+            for (const std::string& seg : s.objectPath) path.push_back(seg);
             if (exp.picked) {
                 pick      = exp.pick;
                 pickIndex = exp.pickIndex;
                 tail      = exp.tail;
+                if (!s.objectPath.empty()) {
+                    const std::string extra = joinPath(s.objectPath, 0);
+                    tail = tail.empty() ? extra : tail + "." + extra;
+                }
             }
         } else if (!resolveObjectPath(s.objectPath, ctx, world, path, diags, s)) {
             continue;

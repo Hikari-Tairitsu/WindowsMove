@@ -552,6 +552,10 @@ private:
                 // 宾语位上是个代词：`=> [group, (a,b)][0]`
                 s.objectIsPronoun = true;
                 s.objectPronoun   = parsePronounRef();
+                // 代词后面还能接成员段：`=> [obj, o1].transformer.position.x`。
+                // 代词那一截由编译期展开，后面这几段是普通路径段——解析器只照读、不查值域，
+                // 两截拼起来仍是一个宾语（docs/GRAMMAR.md §3「代词后面接成员段」）
+                if (is(Tok::dot)) s.objectPath = parsePath();
             } else {
                 s.objectPath = parsePath();
             }

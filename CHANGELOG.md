@@ -15,6 +15,20 @@
 
 ---
 
+## 2027-01-01 · 批九：代词后面接成员段（宾语位可以以代词开头）
+
+**破坏性**：无。以前这里报 `WM1040`（"`[..]` 之后多了个 `.`"），现在收下。
+
+| 变化 | 说法 |
+| --- | --- |
+| 宾语位可以以代词开头 | `=> [obj, o1].transformer.position.x`：方括号里是指代，方括号外是结构访问，两截拼起来仍是一个宾语。解析器两截都照读、不查值域（`parser/parse.cpp`），拼在编译段（`compile.cpp` 的展开之后，`random` 族的 `tail` 也接上） |
+| `target = object` 一族真的能用了 | 上一批它只能绑、不能用在宾语位（展开只有对象那一段，`WM2050`）。接上成员段之后它就是"那个对象的这条成员路径"，与手写路径等价 |
+| 预处理层让路 | `pre::checkObjectPath` 遇 `objectIsPronoun` 直接返回：第一段要等编译期展开才知道是谁，这一层查不出来 |
+
+**文件**：`parser/parse.cpp`（宾语位代词后接 `parsePath()`）、`parser/compile.cpp`（两截拼接 + `tail`）、
+`pre/pre.cpp`（`checkObjectPath` 让路）、`app/selftest.cpp`（`[3g]` 加三条）、`docs/GRAMMAR.md` §2 与 §3、
+`docs/COMPILER.md` §10。
+
 ## 2027-01-01 · 批八：代词的第二处挂点、值域判据落地，修饰词撤掉 `channel`
 
 **破坏性**：无。`channel` 一栏在代码里从来没有字段，谱面也写不出来——撤的是文档里那一行。

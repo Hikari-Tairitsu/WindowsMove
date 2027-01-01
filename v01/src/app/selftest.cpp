@@ -1618,6 +1618,48 @@ animate(0ms, 1s, from:0, to:9) => [act, a1]
 )A", "selftest:target-action", kernel);
         t.truth("an action pronoun cannot stand where an object is expected (WM2072)",
                 hasCode(asAction.diags, 2072) && errorCount(asAction.diags) == 1);
+
+        // 代词后面接成员段（`[族, 号].组件.成员…`）：两截拼成一个宾语，这一族这才真的能用
+        const Loaded withTail = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+} into [obj, o1]
+begin
+animate(0ms, 1s, from:0, to:9) => [obj, o1].transformer.position.x
+)A", "selftest:target-tail", kernel);
+        t.truth("a pronoun in the object slot can be followed by member segments",
+                errorCount(withTail.diags) == 0 && withTail.prog.tracks.size() == 1 &&
+                !hasCode(withTail.diags, 2050) && !hasCode(withTail.diags, 1040));
+
+        // 同一件事对 group 一族也成立：展开出来的那截之后接着写段
+        const Loaded groupTail = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:1) => hero.transformer.position.x into [group, a1]
+animate(0ms, 1s, from:0, to:9) => [group, a1]
+animate(0ms, 2s, from:0, to:3) => [group, a1].transformer.position.x
+)A", "selftest:group-tail", kernel);
+        t.truth("member segments after a group pronoun also fold into the object",
+                errorCount(groupTail.diags) == 0 && groupTail.prog.tracks.size() == 3);
+
+        // 值域判据不看后面接了什么：resource 一族接了段也还是站不进宾语位
+        const Loaded resTail = loadSource(R"A(
+#lang 1
+createPrefab(card){
+  attachComponent(transformer, position:(0, 0, 0))
+} into [res, r1]
+generateObject(hero){
+  usePrefab(card)
+}
+begin
+animate(0ms, 1s, from:0, to:9) => [res, r1].transformer.position.x
+)A", "selftest:target-resource-tail", kernel);
+        t.truth("the domain check still applies when segments follow the pronoun",
+                hasCode(resTail.diags, 2072));
     }
 
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----
