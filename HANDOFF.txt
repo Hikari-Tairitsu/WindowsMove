@@ -8271,6 +8271,8 @@ selfwin 2/3、slide 3/3、unbind 2/6、units 4/5）；`--emit` + `--dump` 走通
    改指 `WM2086`；`GRAMMAR.md` §3「可继承」改成三个方向的表 + 落地情况第 9 条 + "还没落地"里
    删掉 `inherits`；`LINKER.md` §5.7 落地区；`COMPILER.md` §3.1 开头重写（分层 + 方向表 +
    `VerbTarget::none` 不展开那条界线）；`CHANGELOG.md` 批四。
+   收尾又扫了一遍"还写着旧口径"的地方，另修两处：`COMPILER.md` §10.2 与 `GRAMMAR.md` §7 第 7 条
+   里"还欠 `inherits`"的说法（都改成"只剩 `target` 三族"）。
 
 **留给用户的一句话**：`group` 现在**不穿块**（表项没声明 `inherits`）。你要是希望
 "块外绑的组、块里也能用"，给 `group` 的表项加 `inherits = true` 即可（一行），其余代码不用动。
