@@ -6962,3 +6962,19 @@ ERRORS（PRE3013、PRE3003）、README（六表清单）、CHANGELOG 新条目�
 - §6.2「成员为什么能在这里给」：`:` 给的是这个动词的参数（attachComponent 的参数就是组件参数与初值）。
 - LINKER §5.5 的 `params : [ … ]` 注释补一句「这是文档的形状描述，谱面里给值用 `=`」，
   免得把伪代码里的 `:` 误读成谱面语法。
+== 2026-12-31 · `#define 类型 名字`，不写等号 ==
+
+用户原话：「#define type name即可，不需要多余的等号」。
+
+落成：`#define` 之后只有**类型**与**名字**两个位置，不写等号、不接内容。于是三样符号各归一处：
+`键:值` 只给动词参数（只在括号里）、`键=值` 只作赋值（`=()=` 简写）、`#define 类型 名字` 只作登记。
+
+改动：
+- GRAMMAR §1 分隔符表行（标题从「键值分隔符」改成「分隔符」，写明 `#define` 不用等号）。
+- GRAMMAR §1 指令表行：`#define 类型 名字`。
+- GRAMMAR §1 语序条目：`=` 只属于赋值；`#define` 之后只跟类型与名字。
+- GRAMMAR §4 末尾示例整体改写：原「`#define hero = object` + 谱面直接 generateObject(hero)」与新模型
+  冲突（预制件不是对象），改成模块里 `#define prefab hero`、谱面 `generateObject(hero){ usePrefab(library::hero) … }`。
+- LINKER §5.10 措辞：「右边写的不是内容」改成「之后先写类型、再写名字；不接内容，也不写等号」。
+- CHANGELOG 三条旧条目里的 `#define 名字 = 类型` 一并改成 `#define 类型 名字`（原地修正，避免自相矛盾）；
+  691 行那条 v18 时代的 `#define 名字=生成函数(…)` 属历史记录，不动。
