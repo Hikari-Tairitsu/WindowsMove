@@ -69,13 +69,21 @@ events   事件表   三种动作，按时刻排好，同刻按书写顺序
 | `bindWindow` / `unbindWindow` / `selfGenerate` 各写哪几条动作 | `feature/verbs.cpp` |
 | 「窗口该绑谁、露不露、摆成什么矩形」 | `feature/window.cpp`（渲染器调它） |
 
-解析器给功能方的接口只有三样：
+功能方拿到的手段分两处，按"要不要读语法"分：
 
-| 接口 | 在哪 | 用途 |
+| 谁提供 | 接口 | 干什么 |
 | --- | --- | --- |
-| `emitSet(prog, t, path, value, where)` | `parser/emit.h` | 写一条 `set` 动作 |
-| `emitSpawn(prog, t, object, where)` | `parser/emit.h` | 写一条 `spawn` 动作 |
-| `VerbCall` + `runVerbPlan` | `feature/verbs.h` + `compile.cpp` | 把一次动词调用摊平后交给方案 |
+| 解析器 | `peek` / `next` / `atStatementEnd` / `takeModifier` | 看 / 取一件成分，问是否到收口 |
+| 解析器 | `takeParams` / `takePath` / `takeInstant` / `takeValue` / `takeExpression` / `takeBlock` / `takeBody` | 吃下整件成分（§2.3） |
+| 解析器 | `lookupModifier` / `lookupVerb` / `lookupComponent` | 只读表，不改世界 |
+| 编排器 | `emitSet(prog, t, path, value, where)` | 交一条 `set` 动作（`parser/emit.h`） |
+| 编排器 | `emitSpawn(prog, t, object, where)` | 交一条 `spawn` 动作（`parser/emit.h`） |
+| 编排器 | `emitTrack(prog, …)` | 交一条 `track` 动作 |
+| 编排器 | `VerbCall` + `runVerbPlan` | 把一次动词调用摊平后交给方案（`feature/verbs.h`） |
+
+**编排器**（`parser/orch.*`）是"收动作、定次序、写缓冲区"的那一段：功能方只管交，次序不归它管——
+编排器按到达顺序排队，按时刻稳定排序，同刻保持书写序，然后落进缓冲区（§1.4 第 3 条、§2.9）。
+它现在长在解析器这一段里，但接口是分开的：**读的归解析器，产的归编排器。**
 
 加一个组件参数、加一个窗口动词、改一次时间单位，都只动 `feature/`，不动本文件描述的流程
 （`docs/FEATURES.md` 是这一层的说明书）。
@@ -84,7 +92,7 @@ events   事件表   三种动作，按时刻排好，同刻按书写顺序
 
 1. **只写，不回读。** 解析器不靠"读回自己刚写的表"来推进判断——要判断的东西在 IR-0 与名字检查里。
 2. **一个值只有一种写法。** 同一件事别既发轨道又发事件：轨道是"这段怎么变"，事件是"此刻就是这个值"。
-3. **事件排好序再交。** 按时刻稳定排序，同刻保持书写顺序（第 5 节）。
+3. **事件排好序再交。** 排序由编排器做：按时刻稳定排，同刻保持书写顺序（第 5 节）。功能方不排、不合并、不改次序。
 
 ---
 
@@ -146,29 +154,30 @@ v0.1 会遇到六种收口：
 **交出去的是位置，不是语句。** 解析器不预先切好一条语句递给代理，而是把游标交给它，让它自己用接口
 读到哪算到哪；默认它该一直吃到本语句的收口。
 
-**连写时一个一个来。** `<a><b> verb()` 从左到右，先 a 的代理，再 b 的代理。a 的代理若调
-`takeModifiers()`，就由它决定 b（交回解析器照常代理，还是自己处理掉）；不调就直接 `handBack()`，
-剩下的由解析器按常规走。**没有"把连写修饰词合成一组"这回事。**
+**连写时一个一个来。** `<a><b> verb()` 从左到右，先 a 的代理，再 b 的代理。a 的代理若用
+`takeModifier()` 把 b 也吃掉，就由它决定 b 怎么处理；不吃就返回 `p.takeBody()` / `false`，剩下的归解析器按常规走。
+**没有"把连写修饰词合成一组"这回事。**
 
-解析器给代理的接口（`parser/hand.h`），只有三类：
+代理拿到的接口横跨两处（`parser/hand.h`）：**读的归解析器，产的归编排器**。
 
-| 类 | 接口 | 干什么 |
+| 谁提供 | 接口 | 干什么 |
 | --- | --- | --- |
-| 读 | `peek` / `next` | 看 / 取下一件成分 |
-| 读 | `atStatementEnd` | 到收口了没有 |
-| 读 | `takeModifier` | 吃一个修饰词（键 + 值） |
-| 读 | `takeParams` | 吃参数表，摊成 `键 → 值` |
-| 读 | `takePath` | 吃路径 |
-| 读 | `takeInstant` | 吃时刻（保留原样与单位，换算归 `feature/timeunit`） |
-| 读 | `takeValue` / `takeExpression` | 吃一个字面值 / 一个 `$…$` |
-| 读 | `takeBlock` | 吃块，并按常规递归编译里面的语句 |
-| 读 | `takeBody` | 把"余下到收口"整段按常规路径处理掉（最常用） |
-| 产 | `emitSet` / `emitSpawn` / `emitTrack` | 写动作（§6） |
-| 产 | `runVerb` | 走动词方案，把一次动词调用摊成动作（§2.8） |
-| 查 | `lookupModifier` / `lookupVerb` / `lookupComponent` | 只读表 |
+| 解析器 | `peek` / `next` / `atStatementEnd` | 看 / 取下一件成分，问是否到收口 |
+| 解析器 | `takeModifier` | 吃一个修饰词（键 + 值） |
+| 解析器 | `takeParams` | 吃参数表，摊成 `键 → 值` |
+| 解析器 | `takePath` / `takeInstant` | 吃路径 / 吃时刻（保留原样与单位，换算归 `feature/timeunit`） |
+| 解析器 | `takeValue` / `takeExpression` | 吃一个字面值 / 一个 `$…$` |
+| 解析器 | `takeBlock` | 吃块，并按常规递归编译里面的语句 |
+| 解析器 | `takeBody` | 把"余下到收口"整段按常规路径处理掉（最常用） |
+| 解析器 | `lookupModifier` / `lookupVerb` / `lookupComponent` | 只读表 |
+| 编排器 | `emitSet` / `emitSpawn` / `emitTrack` | 交一条动作（§6） |
+| 编排器 | `runVerb` | 走动词方案，把一次动词调用摊成动作（§2.8） |
 
-不给代理的：缓冲区排序（§2.9 统一做）、时刻基准、事件表的结构改动。代理只按次序产出动作，
-次序由它自己保证——它交回之后解析器不会替它重排。
+**代理不排序。** 它把动作按"想要发生的次序"交给编排器，编排器按到达顺序排队、按时刻稳定排、
+同刻保持书写序（§2.9）。所以同一个代理里两条动作的先后是有意义的（到达顺序进稳定排序），
+但跨代理、跨语句的次序不归代理管。
+
+**代理不许碰的**：缓冲区本身（只经编排器）、时刻基准、事件表结构、已写入的动作。
 
 **交回的三种结局**：
 

@@ -169,6 +169,7 @@ src/ include/ lib/ plugins/ *.sln *.vcxproj     旧世界（v18），不参与 v
 | `.wmb` 字节布局 | `docs/WMB.md` | 现行（WMB1 v3） |
 | `.wma` 字节布局与打包体 | `docs/WMA.md` | 现行（WMA1 v1） |
 | 报错码 | `docs/ERRORS.md` | §0 政策 + §0.5 是 v0.1 真在用的码；§1–8 是 v18 旧表 |
+| 插件、修饰词代理怎么写（声明 / 函数 / 登记 / 拒收） | `docs/AUTHORING.md` | 现行（2026-12-31 起） |
 | 名字从哪来、交出哪六张表、谁判谁不判 | `docs/LINKER.md` | 现行：§1–§4 是约定的权威；§5 是字段设计稿，§7 标了未落地 |
 | 旧世界（插件 ABI、v18 事件表、旧语法） | `docs/PLUGINS.md`、`docs/WMB-EVENTS.md`、`docs/SYNTAX.md` | **旧世界**，随 `src/` 一起等着归档 |
 | 改过什么、什么时候改的 | `CHANGELOG.md` | 每批一条 |
