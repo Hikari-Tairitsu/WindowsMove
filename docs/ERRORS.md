@@ -747,12 +747,12 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 
 ### LNK2014 · `compare` 写了不认识的名字
 
-`compare` 的取值只有三种合法形态：`none`（无序）、`default`（按 `into` 先后）、以及本表项
-`compareModes` 里登记过的一个模式名。写第四种就是这条。
+`compare` 的取值只有三种合法形态：`none`（无序）、`default`（按 `into` 先后）、`random`（每次取用打乱），
+以及本表项 `compareModes` 里登记过的一个模式名。不是这些就是这条。
 
-- 说明：`代词 group 的 compare 写了 bySize：本代词没有这个比较模式（可用 none / default）`
+- 说明：`代词 group 的 compare 写了 bySize：本代词没有这个比较模式（可用 none / default / random）`
 - 修法：拼错的改成表里那个名字；想用新顺序，就在 `compareModes` 里把那个函数登记进去；
-  想无序写 `none`，想按 `into` 先后写 `default`
+  想无序写 `none`、想按 `into` 先后写 `default`、想每次打乱写 `random`
 - 检查时机：**链接期收表项那一刻**，属于表项自洽性，和"名字有没有"同一批判据
 - 与 `LNK2010`（没有这个名字）的界线：那条查的是**谱面引用**的名字，这条查的是**表项自己**填的取值
 - 为什么单开一条：改法不同——那边补声明或改引用，这边改表项取值或补一个模式
