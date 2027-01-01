@@ -106,7 +106,8 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 
 ### 3.4 加一个修饰词（含代理）
 
-1. 在 `feature/modifier.cpp` 的表里加一行 `ModifierDef`：名字必填，`inherits` 按需，代理三段按需；
+1. 在 `feature/modifier.cpp` 的表里加一行 `ModifierDef`：名字必填，`inherits` / `scope` / `exclusive` 按需，
+   代理三段按需；
 2. 写代理函数：
    - 读段 `Claim (*)(ReadSurface&, const Modifier&, DelegateCapture&)`——只读，交回 `declined` / `body` / `whole`；
    - 产段 `void (*)(EmitSurface&)`——只产，用 `emitSet` / `emitSpawn`；
@@ -119,7 +120,8 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 - **读段不产、产段不读**：产段拿不到游标，想留的东西必须塞进捕获袋（`DelegateCapture`）；
 - **不许"管一半"**：交 `whole` 就必须吃到收口，否则 `WM2069`；接管不了就交 `declined`；
 - **产段只追加**：已经交出去的动不许改，次序归编译器（前置按书写次序、收尾按逆序）；
-- **值怎么用不归代理**：块内继承、`exclusive` 互斥、时刻基准都是解析器/功能层读集合时的事。
+- **值怎么用不归代理**：块内继承、`exclusive` 互斥、时刻基准都是解析器/功能层读集合时的事
+  （批六起这两条都有码：`WM2087` / `LNK2008`，见 `COMPILER.md` §2.4）。
 
 样板见 `app/selftest.cpp` 的 `[3d]` 段（`aside` / `aside2` / `sink` / `refuse` / `half`），
 写法说明见 `AUTHORING.md` §3。
@@ -138,7 +140,7 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 
 ---
 
-## 5 · 现状（批次 12）
+## 5 · 现状（批次 16）
 
 已搬出去的东西：
 
@@ -151,6 +153,7 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 | `render/render.cpp` 的 `rectOf` / `readWant` | `feature/window.*` |
 | （新增）代词表与解绑 | `feature/pronouns.*`：`PronounDef` / `findPronoun` / `registerPronoun` / `compareLexical` / `orderByCompare` / `PronounAccounts` / `planUnbindPronoun` |
 | （批五）修饰词表与代理两段 | `feature/modifier.*`：`ModifierDef`（`read` / `before` / `after`）/ `findModifier` / `registerModifier` / `modifierTable`；两段的手段在 `parser/delegate.h` |
+| （批六）修饰词表的三栏判据 | `ModifierDef` 加 `exclusive`，四件内核修饰词的 `scope` 登记成 `both`；判据分两处：`scope` 在 `pre/pre.cpp` 的 `checkNames`（`LNK2008`），`inherits` 下沉与同层互斥在 `parser/compile.cpp`（`checkModifierLayer` / `clockOf`） |
 
 解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr` / `into` / `unbindPronoun`（只是挂代词的关键词，
 不认代词名），以及 `generateObject` / `attachComponent` / `removeObject` 的"这一版不排"占位。

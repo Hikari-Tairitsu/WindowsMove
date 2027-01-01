@@ -17,12 +17,13 @@ namespace wm {
 
 namespace {
 
-// 三层栈的"块层"（docs/COMPILER.md §2.4）：块头 `<clock:…>` 定下的时间基准，
-// 往下传给块内语句；语句自己写了一个就盖掉它（跨层覆盖，不拼接）。
+// 三层栈的"块层"（docs/COMPILER.md §2.4）：进块时把块头修饰词里 `inherits` 为真的那些
+// 压进来（按表，不写死名字），块内语句合成自己的集合时从这份栈里取，同键内层覆盖。
 // `outer` 是外层各块的宾语（从外到内，末尾是最内层），只管残缺宾语的补全（GRAMMAR §2）。
 struct Ctx {
-    bool      hasClock = false;
-    ClockSpec clock;
+    // 块层栈：外→内。存的是 AST 里那些 `<…>` 的地址（语句活过整个编译段，地址稳定）。
+    // 本句的修饰词集 = 这份栈 + 本句自己写的（覆盖栈上同键的），见 clockOf。
+    std::vector<const Modifier*> mods;
     std::vector<std::vector<std::string>> outer;
     // 代词绑定账（`into` 往里记、`unbindPronoun` 从里退）。**账按作用域分层**：
     // 这份指着当前作用域的那一层（谱面层一层，每个块再开一层子账）。
@@ -31,39 +32,52 @@ struct Ctx {
     std::shared_ptr<PronounAccounts> pronouns = std::make_shared<PronounAccounts>();
 };
 
-// 本句自己写的 `<clock:…>`：有就填 out 并返回 true。
-// 写坏了也算"有"——这一层就此定死，不再往下看成继承来的那个（错已经说过了）。
-bool ownClock(const Stmt& s, const World& world, ClockSpec& out, std::vector<Diag>& diags) {
-    for (const Modifier& m : s.mods) {
-        if (!isTimeBasisComponent(m.name)) continue;
-        if (!m.hasValue || m.value.kind != VKind::ident) {
+// 一条 `<clock:…>` 解成时间基准：写坏了也算"这一层就此定死"，不再往下看成继承来的那个
+// （错已经说过了）。`quiet` = 块层那条已经在进块那一刻报过，块内每句借它时不再重复报。
+bool timeBaseOfMod(const Modifier& m, const World& world, ClockSpec& out,
+                   std::vector<Diag>& diags, bool quiet) {
+    if (!m.hasValue || m.value.kind != VKind::ident) {
+        if (!quiet) {
             push(diags, Layer::wm, Level::error, 2061, m.line, m.col,
                  "'<" + m.name + ":…>' needs an object name");
-            return true;
         }
-        const ObjectDef* obj = world.find(m.value.text);
-        if (!obj) {
-            push(diags, Layer::pre, Level::error, 2011, m.line, m.col,
-                 "no such object '" + m.value.text + "'");
-            return true;
-        }
-        if (!hasComponent(*obj, m.name)) {
-            push(diags, Layer::pre, Level::error, 2013, m.line, m.col,
-                 "object '" + obj->name + "' has no '" + m.name + "' component");
-            return true;
-        }
-        timeBasisOf(m.name, *obj, out);
         return true;
     }
-    return false;
+    const ObjectDef* obj = world.find(m.value.text);
+    if (!obj) {
+        if (!quiet) {
+            push(diags, Layer::pre, Level::error, 2011, m.line, m.col,
+                 "no such object '" + m.value.text + "'");
+        }
+        return true;
+    }
+    if (!hasComponent(*obj, m.name)) {
+        if (!quiet) {
+            push(diags, Layer::pre, Level::error, 2013, m.line, m.col,
+                 "object '" + obj->name + "' has no '" + m.name + "' component");
+        }
+        return true;
+    }
+    timeBasisOf(m.name, *obj, out);
+    return true;
 }
 
-// 这一句该按哪个时间基准解释：本句写了就用自己的，否则用块层的，再否则用全局默认
+// 这一句该按哪个时间基准解释（docs/COMPILER.md §2.4 三层栈，外→内同键内层覆盖）：
+// 本句自己写的 > 块层栈里最内层的 > 全局默认。跨层覆盖不算错，同一层写两遍才是（WM2087）。
 ClockSpec clockOf(const Stmt& s, const World& world, const Ctx& inherited,
                   std::vector<Diag>& diags) {
-    ClockSpec own;
-    if (ownClock(s, world, own, diags)) return own;
-    if (inherited.hasClock) return inherited.clock;
+    for (const Modifier& m : s.mods) {
+        if (!isTimeBasisComponent(m.name)) continue;
+        ClockSpec own;
+        timeBaseOfMod(m, world, own, diags, false);
+        return own;
+    }
+    for (auto it = inherited.mods.rbegin(); it != inherited.mods.rend(); ++it) {
+        if (!isTimeBasisComponent((*it)->name)) continue;
+        ClockSpec base;
+        timeBaseOfMod(**it, world, base, diags, true);
+        return base;
+    }
     return ClockSpec{};
 }
 
@@ -93,6 +107,33 @@ void warnUnappliedModifiers(const Stmt& s, const SymTable& sym, std::vector<Diag
         if (modifierAffectsCompile(m.name)) continue;
         push(diags, Layer::wm, Level::warn, 3015, m.line, m.col,
              "'<" + m.name + ">' is registered but changes nothing in v0.1");
+    }
+}
+
+// 同一层里写两遍才是错（docs/COMPILER.md §2.4）；跨层一律取覆盖，不报错。
+// 两个判据、一条码（WM2087）：同一个键写了两遍；两个修饰词登记在同一个 `exclusive` 组里
+// （同时出现就是把同一件事管了两遍）。两者的改法一样——留一个——所以不拆码。
+void checkModifierLayer(const Stmt& s, std::vector<Diag>& diags) {
+    for (size_t j = 1; j < s.mods.size(); ++j) {
+        for (size_t i = 0; i < j; ++i) {
+            if (s.mods[i].name != s.mods[j].name) continue;
+            push(diags, Layer::wm, Level::error, 2087, s.mods[j].line, s.mods[j].col,
+                 "'<" + s.mods[j].name + ">' is written twice in one layer: keep one");
+            break;
+        }
+    }
+    for (size_t j = 1; j < s.mods.size(); ++j) {
+        const ModifierDef* b = findModifier(s.mods[j].name);
+        if (b == nullptr || b->exclusive.empty()) continue;
+        for (size_t i = 0; i < j; ++i) {
+            const ModifierDef* a = findModifier(s.mods[i].name);
+            if (a == nullptr || a->exclusive != b->exclusive) continue;
+            if (a->name == b->name) continue;   // 同键那条上面已经报过
+            push(diags, Layer::wm, Level::error, 2087, s.mods[j].line, s.mods[j].col,
+                 "'<" + a->name + ">' and '<" + b->name + ">' both set group '" +
+                     b->exclusive + "': keep one");
+            break;
+        }
     }
 }
 
@@ -616,6 +657,7 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
         }
 
         warnUnappliedModifiers(s, sym, diags);
+        checkModifierLayer(s, diags);
 
         // 整句归了代理（解析期的 `Claim::whole`）：没有主体可编，两段产段照跑
         if (s.delegateClaimed) {
@@ -676,10 +718,19 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
             // 进块就是换一层账：外层里 `inherits` 为真的绑定抄下来，其余留在块外
             //（docs/GRAMMAR.md §3「可继承」、§4「只有标了继承的才往下传」）
             inner.pronouns = childScope(*ctx.pronouns);
-            ClockSpec own;
-            if (ownClock(s, world, own, diags)) {
-                inner.hasClock = true;
-                inner.clock     = own;
+            // 块层同理，但下沉**只按表**（COMPILER §2.4）：`inherits` 为真的修饰词压进子层，
+            // 代码里不写死"clock 会传下去"——换个修饰词在表里打上 inherits，它就照样下沉。
+            for (const Modifier& m : s.mods) {
+                const ModifierDef* def = findModifier(m.name);
+                if (def == nullptr || !def->inherits) continue;
+                inner.mods.push_back(&m);
+            }
+            // 块头的时间基准在这里先解一次：写坏的那条当场报出来，块内每句不再重报
+            for (const Modifier& m : s.mods) {
+                if (!isTimeBasisComponent(m.name)) continue;
+                ClockSpec own;
+                timeBaseOfMod(m, world, own, diags, false);
+                break;
             }
             if (!path.empty()) inner.outer.push_back(path);
             compileBody(s.block->body, world, sym, prog, diags, true, inner);

@@ -17,21 +17,29 @@ std::vector<ModifierDef>& table() {
         // 内核四件（docs/COMPILER.md §10.1）。它们都还没有代理：
         // clock 是真的改结果（这一段按哪个对象上的 clock 解释时刻，编译期直接读值，见 compile.cpp），
         // 其余三件语义在 v0.1 没落地——登记了，编译期不动结果，编译器据此报 WM3015。
+        //
+        // scope 四件都是 `both`：写在一句上、写在一块上都接受（`<clock:…> { … }` 就是块头的例子）。
+        // 这份"哪儿都行"是内核自己的登记，不是 scope 这一栏没有判据——插件登记成 `statement` /
+        // `block` 就会按表被拦（LNK2008）。
         ModifierDef clock;
         clock.name     = "clock";
         clock.inherits = true;      // 块前的 <clock:…> 下沉进块（COMPILER.md §2.4）
+        clock.scope    = "both";
         t->push_back(clock);
 
         ModifierDef reference;
-        reference.name = "reference";
+        reference.name  = "reference";
+        reference.scope = "both";
         t->push_back(reference);
 
         ModifierDef transform;
-        transform.name = "transform";
+        transform.name  = "transform";
+        transform.scope = "both";
         t->push_back(transform);
 
         ModifierDef indeVar;
-        indeVar.name = "indeVar";
+        indeVar.name  = "indeVar";
+        indeVar.scope = "both";
         t->push_back(indeVar);
     }
     return *t;

@@ -1201,6 +1201,142 @@ begin
                 hasCode(halved.diags, 2069) && halved.prog.tracks.empty());
     }
 
+    // ---- 3e. 修饰词作用于块：下沉只按表、同层互斥、scope 按表判 ----
+    std::printf("[3e] modifier layers\n");
+    {
+        ModifierDef narrow;                    // 不下沉：登记了 inherits 为假
+        narrow.name  = "narrow";
+        narrow.scope = "both";
+
+        ModifierDef bpmFast;                   // 同一互斥组的两件
+        bpmFast.name      = "bpmFast";
+        bpmFast.scope     = "both";
+        bpmFast.exclusive = "tempo";
+
+        ModifierDef bpmSlow = bpmFast;
+        bpmSlow.name      = "bpmSlow";
+
+        ModifierDef stmtOnly;                  // 只管一句
+        stmtOnly.name  = "stmtOnly";
+        stmtOnly.scope = "statement";
+
+        ModifierDef blockOnly;                 // 只管一段
+        blockOnly.name  = "blockOnly";
+        blockOnly.scope = "block";
+
+        bool registered = registerModifier(narrow) && registerModifier(bpmFast) &&
+                          registerModifier(bpmSlow) && registerModifier(stmtOnly) &&
+                          registerModifier(blockOnly);
+        t.truth("modifiers with inherits / exclusive / scope can be registered", registered);
+
+        SymTable local = kernel;
+        {
+            std::vector<Diag> quiet;
+            for (const char* name : {"narrow", "bpmFast", "bpmSlow", "stmtOnly", "blockOnly"}) {
+                Sym s;
+                s.name  = name;
+                s.kind  = SymKind::modifier;
+                s.owner = "selftest";
+                local.add(s, quiet);
+            }
+        }
+
+        // 三层栈：块层压的 clock 是 metro（60bpm），内层再压 slow（30bpm）——内层覆盖，不是错
+        const Loaded layered = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(metro){
+  attachComponent(clock, bpm:60)
+}
+generateObject(slow){
+  attachComponent(clock, bpm:30)
+}
+begin
+<clock:metro> {
+  <clock:slow> {
+    animate(0b, 8b, from:0, to:1) => card.transformer.position.x
+  }
+}
+)A", "selftest:modifier-layer", local);
+        t.truth("an inner block header overrides the outer one",
+                errorCount(layered.diags) == 0 && layered.prog.tracks.size() == 1 &&
+                layered.prog.tracks[0].end - layered.prog.tracks[0].start > 15999.0);
+
+        // 下沉只按表：narrow 没登记 inherits，块头写在块外就留在块外——块内按全局默认
+        // （120bpm -> 4000ms）。它登记了却不改结果，编译器明说一句（WM3015）
+        const Loaded noSink = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<narrow:1> {
+  animate(0b, 8b, from:0, to:1) => card.transformer.position.x
+}
+)A", "selftest:modifier-nosink", local);
+        t.truth("a modifier without inherits does not sink into the block",
+                !noSink.prog.tracks.empty() && noSink.prog.tracks[0].end < 4001.0 &&
+                hasCode(noSink.diags, 3015));
+
+        // 同一个键在一层里写两遍：WM2087（跨层覆盖不算错，上面那条已经证明了）
+        const Loaded twice = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(metro){
+  attachComponent(clock, bpm:60)
+}
+generateObject(slow){
+  attachComponent(clock, bpm:30)
+}
+begin
+<clock:metro, clock:slow> animate(0b, 4b, from:0, to:1) => card.transformer.position.x
+)A", "selftest:modifier-twice", local);
+        t.truth("the same key twice in one layer is WM2087",
+                hasCode(twice.diags, 2087) && errorCount(twice.diags) == 1);
+
+        // 两个修饰词登记在同一个 exclusive 组：也是一层里管了两遍同一件事，同一个码
+        const Loaded exclusive = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<bpmFast:1><bpmSlow:2> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:modifier-exclusive", local);
+        t.truth("two modifiers in one exclusive group are WM2087",
+                hasCode(exclusive.diags, 2087) && errorCount(exclusive.diags) == 1);
+
+        // scope 按表判：只管一句的写在块上、只管一段的写在没块的语句上，都是链接错（LNK2008）
+        const Loaded wrongScope1 = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<stmtOnly> {
+  animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+}
+)A", "selftest:modifier-scope-block", local);
+        t.truth("a statement-only modifier on a block is LNK2008",
+                hasCode(wrongScope1.diags, 2008) &&
+                errorCount(wrongScope1.diags) == 1 && wrongScope1.prog.tracks.empty());
+
+        const Loaded wrongScope2 = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<blockOnly> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:modifier-scope-stmt", local);
+        t.truth("a block-only modifier on a statement is LNK2008",
+                hasCode(wrongScope2.diags, 2008) && errorCount(wrongScope2.diags) == 1);
+    }
+
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----
     std::printf("[4] wmb round trip\n");
     {

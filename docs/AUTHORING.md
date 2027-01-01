@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | `component` | `name` / `params`（名字 + 类型 + 默认值）/ `members` | 链接器查名字与重复；类型与值域归宿主语言 |
 | `verb` | `name` / 参数键 / 归约方案（这个动词落成哪几条动作） | 链接器查名字；方案由 `feature/` 摊平 |
-| `modifier` | `name` / `value` / `scope` / 是否 `inherits` / 代理三段（`read` / `before` / `after`，都可空） | 链接器查名字与值域；代理只查签名 |
+| `modifier` | `name` / `value` / `scope` / 是否 `inherits` / 互斥组 `exclusive` / 代理三段（`read` / `before` / `after`，都可空） | 链接器查名字与值域、按 `scope` 判位置（`LNK2008`）；代理只查签名；`inherits` / `exclusive` 的判据在编译段（`WM2087`） |
 | `function` | `name` / 参数个数 / 求值入口 | 链接器查名字与重名 |
 | 资源类型 | 类型名 + 表单（必须有哪几项）+ 哪些键可被覆盖 | 链接器登记；预处理器事后校对实际创建（`PREPROCESSOR.md` §3.0） |
 

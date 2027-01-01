@@ -8,7 +8,9 @@
 // 一行登记长这样：
 //   name      名字（一名一主，重名是 LNK2001）
 //   inherits  可选性质：能不能从块外下沉到块内（不写就是不能）
-//   scope     statement / block：管一句还是管一段（v0.1 只登记，不据此校验）
+//   scope     statement / block / both：管一句还是管一段（`both` 两处都接受）。
+//             写错位置的错在链接层报（LNK2008）：名字有了，但它管不到这个位置
+//   exclusive 可选性质：互斥组名。同一层里出现两个同组的修饰词就是管了两遍同一件事（WM2087）
 //   read      代理的读段（解析期，只读）；空 = 这个修饰词不是代理，只是个标签
 //   before    代理的产段（编译期）：本句自己的动作**之前**
 //   after     代理的产段（编译期）：本句自己的动作**之后**
@@ -29,7 +31,8 @@ namespace wm {
 struct ModifierDef {
     std::string name;
     bool        inherits = false;      // 可选性质：写了才有
-    std::string scope = "statement";   // statement / block
+    std::string scope = "statement";   // statement / block / both
+    std::string exclusive;             // 可选性质：互斥组名，空 = 不跟谁互斥
     ReadFn      read   = nullptr;      // 读段：解析期问这一句（空 = 不是代理）
     EmitFn      before = nullptr;      // 产段：本句动作之前
     EmitFn      after  = nullptr;      // 产段：本句动作之后

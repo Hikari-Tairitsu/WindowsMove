@@ -267,9 +267,11 @@ v0.1 会遇到六种收口：
 
 `exclusive` 同组不同值只在本层算错；**跨层一律取覆盖**，不报错——`<clock:hero> { <clock:villain> … }` 合法，
 内层用 villain。同一个键在一个作用域里写两遍才是错。这条已定，不再讨论。
+这两条判据在批六落成了码：同一层里同键两遍、或同组的两个修饰词同时出现，都是 `WM2087`（报在第二处，
+一条错只报一次）；跨层永远不报。
 
 **下沉只按表**：`inherits` 为真才往下传（`LINKER.md` §5.6 说它是"继承权的唯一来源"），代码里不许写死
-"clock 会传下去"。`scope` 同样按表判：`statement` 型写在块前是链接错，`block` 型不跟块写也是错。
+"clock 会传下去"。`scope` 同样按表判：`statement` 型写在块前是链接错（`LNK2008`），`block` 型不跟块写也是错。
 
 **与代理的次序**
 
@@ -293,6 +295,19 @@ v0.1 会遇到六种收口：
 嵌套块内层覆盖外层（`<clock:hero> { <clock:villain> { … } }` 内层用 villain）。
 "哪些会传下去"不写死在解析器里：判断走 `feature/modifier.cpp`，v0.1 里只有一个修饰词的语义落了地
 （时间基准）；其余三个（`reference` / `transform` / `indeVar`）登记了但不改变结果，编译器明说 `WM3015`。
+
+**批六之后，这一节的三条判据全在码里**（`app/selftest.cpp` 的 `[3e]` 段是活例子）：
+
+| 判据 | 谁判 | 码 | 判什么 |
+| --- | --- | --- | --- |
+| 下沉按表 | 编译段 `compileBody` 进块处 | —— | 只把 `inherits` 为真的压进子层；表里没写就不传 |
+| 同层写两遍 | 编译段 `checkModifierLayer` | `WM2087` | 同键两遍 / 同 `exclusive` 组两件；跨层不报 |
+| scope 对位置 | 预处理段 `checkNames` | `LNK2008` | `statement` 挂块、`block` 挂单句都是错；`both` 都行 |
+
+栈本身从 `Ctx` 里是一串 `<…>` 的地址（`std::vector<const Modifier*>`，外→内），
+`clockOf` 取"本句写的 > 栈最内层 > 全局默认"，同键内层覆盖就发生在这里。
+块头那条时间基准在**进块那一刻**解一次（写坏了当场报），块内每句借它时不再重报。
+
 **什么都不带的块**（无修饰词、无块头、无宾语）仍报 `PRE3010` 且不编；**带块头的语句**（`动词 … { … }`）**块体照编**：块体的语句先用块头那句的宾语当前缀（残缺宾语在这里补全），块头那一句最后归约——宾语写在 `}` 之后，所以外层那条动作提交得晚（`COMPILER.md` §2.5.1）。
 块内继承只在编译段落地，预处理段的块暂不继承（见 `PREPROCESSOR.md` §3 那张表）。
 
@@ -776,8 +791,11 @@ path="hero.transformer.position.x" start=0 end=900 kind=fromTo from=0 to=0.5   /
   还欠的是 `target = object / action / resource` 三族（它们才让 `WM2072` / `WM2075` 有东西可查）
 - **修饰词代理（两段式）**：已落地（2027-01-01 批五，本文 §2.3）——表是真表（`feature/modifier.cpp`），
   读段只借 `ReadSurface`、产段只拿 `EmitSurface`，中间一只捕获袋；三种结局各有自测样板（`selftest [3d]`）。
-  内核四个修饰词**都还没挂代理**（`clock` 的时间基准是编译期直接读值）；`scope` / `exclusive` / `channel`
-  这三个字段也还没建起来，表里只登记 `inherits` 与三个函数指针
+  内核四个修饰词**都还没挂代理**（`clock` 的时间基准是编译期直接读值）。`scope` / `exclusive` 两栏在批六
+  建起来并真的在判（`LNK2008` / `WM2087`，§2.4），`channel` 与 `value: enum / ref / pair` 的取值域判据还没建
+- **修饰词作用于块举例 & 下沉按表**：批六落地（2027-01-01，本文 §2.4 那张判据表）——块层栈改成一串
+  修饰词地址、下沉只按 `inherits`、`clockOf` 从栈最内层取，同层两遍报 `WM2087`、`scope` 错位报 `LNK2008`。
+  自测 `[3e]` 五条：嵌套覆盖 / 不下沉 / 同键两遍 / 互斥组两件 / 两个方向的 scope 错位
 - **`prefab.abstract` 与 `usePrefab`**：`#define` 只声明模板、`usePrefab` 复制内容，两者 v0.1 都不做
 - **`reference` / `transform` / `indeVar`**：名字收下，不生效（第 3 节）
 - **块编译与块内补全**：已落地（`COMPILER.md` §2.4 / §2.5.1，`GRAMMAR.md` §2 块内补全）
@@ -798,6 +816,7 @@ path="hero.transformer.position.x" start=0 end=900 kind=fromTo from=0 to=0.5   /
 | 13 | 明确"动词 ≠ 动作"（文档与注释，零行为变化） | 90 条；真窗口轨迹不变 |
 | 14 | 代词按作用域分层（表项 `inherits`）+ 第九份示例谱面 | 143 条；九份谱面 `--check` 全 0 警告 |
 | 15 | 修饰词代理两段式（`read` / `before` / `after`）+ `WM2069` 三结局 | 153 条；九份谱面轨道 / 事件数不变 |
+| 16 | 修饰词作用于块收口：下沉按表 / 同层互斥 `WM2087` / `scope` 错位 `LNK2008` | 160 条；九份谱面 `--check` 仍全 0 警告 |
 
 每批都留一个可构建、可自测的状态，不攒着一起验。
 

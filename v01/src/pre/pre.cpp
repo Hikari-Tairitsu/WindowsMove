@@ -6,6 +6,7 @@
 #include "buffer.h"
 #include "comp.h"
 #include "defaults.h"
+#include "modifier.h"
 
 namespace wm {
 
@@ -284,6 +285,18 @@ void checkNames(const std::vector<Stmt>& stmts, World& world, const SymTable& sy
             if (!sym.find(m.name, SymKind::modifier)) {
                 push(diags, Layer::link, Level::error, 2011, m.line, m.col,
                      "unknown modifier '<" + m.name + ">'");
+                continue;
+            }
+            // scope 按表判（docs/COMPILER.md §2.4）：名字有了，还得管得到这个位置。
+            // `both` 两处都接受；内核四件都是 `both`，这一栏是给插件登记的修饰词留的判据。
+            const ModifierDef* def = findModifier(m.name);
+            if (def == nullptr) continue;
+            if (def->scope == "block" && !s.block) {
+                push(diags, Layer::link, Level::error, 2008, m.line, m.col,
+                     "'<" + m.name + ">' applies to a whole block, not to one statement");
+            } else if (def->scope == "statement" && s.block) {
+                push(diags, Layer::link, Level::error, 2008, m.line, m.col,
+                     "'<" + m.name + ">' applies to one statement, not to a block");
             }
         }
 
