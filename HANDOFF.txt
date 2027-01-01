@@ -8579,3 +8579,62 @@ channel 与 value: enum / ref / pair 的取值域判据、代理侧的 runVerb�
 
 下一步按逻辑顺序：可见集 / using 现在没有实质内容可判，资源类型表再往前一步要等插件 ABI，所以先回到
 代词 target 三族与修饰词取值域这两块——它们是文档写了、码里还空着的。
+
+
+--- 续三十八 · 批八（代词第二处挂点 + 值域判据；撤 channel）---
+
+用户这轮只拍了两件事，两件都落完了：
+  1) 「撤掉 channel」——修饰词表项里那一栏删掉。代码里从来没有 `ModifierDef::channel`，
+     全仓 `channel` 只出现在采样表的 `SampleChannel` 与插件 `emit_motion` 的通道号，
+     谱面也写不出来，所以这次是**纯文档**改动。撤的理由记进 LINKER §5.6 一条：
+     一句话走哪条通道在 v0.1 由 VerbClass（spawn / action）定，修饰词改不了它；
+     真要"修饰词改通道"是新能力，到时另开一栏、另给码，不复用这个名字。
+  2) 「代词挂在语句的后方，对象和代词的生成词块后方」——即第二处挂点也认：
+     `generateObject(…) {…} into [obj, o1]`、`createPrefab(…) {…} into [res, r1]`。
+
+落码（两处，都在 parser/compile.cpp）：
+  · `bindProduct(s, ctx, diags)`：生成动词词块之后的 `into`。判据按表，不认动词名——
+    `VerbClass::spawn` 的动词挂 `into` 就绑；产物是"这次造出来的那件东西"，
+    有宾语取宾语（`attachComponent(…) => card`），没宾语取第一个位置参数（`generateObject(card)`、
+    `createPrefab(dance::card)`）。这类动词没有时刻，绑定时刻 0（起拍那一刻）。
+    调用点在 compileBody 的 `!afterBegin` 分支（原来那里是纯 `continue`），
+    与"生成动词不排时间轴"不冲突：它照样不进事件表，只是把账记上。
+  · 展开处的**值域判据**（`expandPronoun`，参数查完、查绑定之前）：
+    宾语位上要的是对象 → `target = object` / `group` 过，`action` / `resource` 报 `WM2072`
+    （新增 `targetText()` 只为消息文字）。判据只有表项 `target` 一条，报在用处。
+    因此 `WM2072` 从"暂不可达"变成真会报。
+
+自测：162 → 173（批七）→ **181**。新段 `[3g] pronoun targets` 八条：
+  三族登记（obj / res / act，都是自造，内核仍只有 group）+ 未绑 WM2076 + 词块后 into 绑上了
+  （判据是"不再是 2076、也不再是 2084，而是形状不够的 2050"）+ resource 当宾语 WM2072 +
+  同样的句子换 object 族不报 2072 + action 当宾语 WM2072。
+十份谱面 `--check` 全 0 警告，轨道/事件数与批七一致（bind 2/2、center 2/2、hello 3/3、hide 1/3、
+pronouns 6/10、prefabs 2/2、selfwin 2/3、slide 3/3、unbind 2/6、units 4/5）。
+
+**停下来问过、现在也没解决的那一处（真未定项）**：`target = object` 一族能绑、值域也过得去，
+但当宾语用不了——宾语要"对象.组件[.成员]"三段式，而 `[obj, o1]` 展开出来只有对象那一段，
+`animate(…) => [obj, o1]` 报 `WM2050`；想补成员段写成 `[obj, o1].transformer.position.x`
+解析器直接 `WM1040`（代词宾语后面不读 `.段`）。这是**宾语位置的写法**，属于结构改动，
+按"只说明确设计就只写文档"没动。三条出路已写进 GRAMMAR §3 的"还没落地的"：
+  a) 允许 `[族, 号].段.段`（代词当前缀、后面接着读路径段；parser 只当通用段，不认识组件名，不破分层）；
+  b) 让"只要对象"的动词存在（如 removeObject 一类），代词才有落点；
+  c) 对象一族的用处只留给将来"别处要对象"的地方，v0.1 不给。
+探针实测过一遍（现已改成断言）：probe0 未绑 WM2076；probe1 绑上但 WM2050；
+probe2 resource 当宾语 WM2072；probe3 `[obj,o1].x` WM1040。结论就是上面那三条。
+
+文档：LINKER §5.6（删 channel 那行 + 正文换成"没有 channel 这一栏"的说明 + `inherits` 那句改写）、
+COMPILER §2.3.3 判据表（"空 = 标签型"去掉 channel）、COMPILER §10 两条（代词整层：值域判据与第二处挂点
+落地、仍欠宾语接成员段；修饰词代理：channel 撤、`value: enum/ref/pair` 判据仍没建）、
+AUTHORING §3.8、GRAMMAR §3（落地情况第 2 条写两处挂点 + 末尾"值域不符"整段按新判据重写 +
+"还没落地的"第一条改成"对象一族接不了成员段"）、ERRORS（WM2072 逐条按"种类不符"重写、
+§0.5 表与"落地情况"一段、§9 反查一行）、FEATURES §5 加批八一行、CHANGELOG 批八节。
+
+坑：`Edit` 工具改 CRLF 文件不会带进 LF，改完九个文件体检全 0，不用返工——
+但**新写的段落仍然要体检**（本批没踩到）。
+
+下一批的自然候选（都要用户拍板）：
+  · 上面那个宾语接成员段的写法（a/b/c 三选一，或另有别的）；
+  · `ModifierDef::value` 加字段并把 `clock` 登记成 `value: ref`，把散在 `timeBaseOfMod` 的
+    `WM2061`/`PRE2011`/`PRE2013` 收成"按表判值域"，按 ERROR 判据（改法不同就分码）大概要新开一条
+    "值不是那个类型"的码；
+  · `WM2075`（一个东西交给要一组的地方）仍然不可达，等第一个收一组的用处。

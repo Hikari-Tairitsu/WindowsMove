@@ -15,6 +15,21 @@
 
 ---
 
+## 2027-01-01 · 批八：代词的第二处挂点、值域判据落地，修饰词撤掉 `channel`
+
+**破坏性**：无。`channel` 一栏在代码里从来没有字段，谱面也写不出来——撤的是文档里那一行。
+
+| 变化 | 说法 |
+| --- | --- |
+| 代词的第二处挂点落地 | 生成动词的**词块之后**可以写 `into [族, 号]`：`generateObject(…) {…} into [obj, o1]`、`createPrefab(…) {…} into [res, r1]`。按表认（`VerbClass::spawn` 的动词挂 `into` 就绑），不认动词名；产物是这次造出来的东西——有宾语取宾语（`attachComponent(…) => card`），没宾语取第一个位置参数。这类动词没有时刻，绑定时刻就是起拍那一刻 |
+| `WM2072` 从"暂不可达"变成会报 | 展开处加了**值域判据**：宾语位上要的是对象，所以 `target = object` / `group` 过得去，`target = action` / `resource` 站不进来。判据只有一条——表项的 `target`；报在用处、报在查绑定之前（值域是天性，与这一处绑没绑上无关） |
+| 修饰词表项撤掉 `channel` | 一句话走哪条通道由**动词类别**定（`VerbClass`：`spawn` / `action`），修饰词改不了它，这一栏从来没进过 `ModifierDef`、也没有消费方。留着就是"登记了没人读"。真要"修饰词改通道"是新能力，到时另开一栏、另给码，不复用这个名字 |
+| 仍欠一段语法 | `target = object` 一族能绑、值域也过得去，但当宾语时**后面接不了成员段**：宾语要"对象.组件[.成员]"，而 `[obj, o1]` 展开出来只有对象那一段（`WM2050`）；写 `[obj, o1].transformer.position.x` 现在解析器不收（`WM1040`） |
+
+**文件**：`parser/compile.cpp`（`bindProduct` + `targetText` + 展开处值域判据）、`app/selftest.cpp`（`[3g]` 八条）、
+`docs/LINKER.md` §5.6、`docs/COMPILER.md` §2.3.3 与 §10、`docs/AUTHORING.md` §3.8、`docs/GRAMMAR.md` §3、
+`docs/ERRORS.md`（`WM2072` 逐条改判据）。
+
 ## 2027-01-01 · 批七：资源表与预制件（`#define` 真登记、`createPrefab` 造内容、`usePrefab` 贴上去）
 
 **破坏性**：无旧写法被废。但有两件事变了性质：`#define` 从"收下名字 + 一条 `LNK3003` 警告"变成

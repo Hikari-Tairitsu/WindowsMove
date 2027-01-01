@@ -260,6 +260,17 @@ bool paramKnown(const PronounDef& def, const std::string& key) {
     return false;
 }
 
+// 值域的名字（只给 WM2072 的消息用）：这一族装的是什么，写给人看
+const char* targetText(PronounTarget t) {
+    switch (t) {
+    case PronounTarget::object:   return "an object";
+    case PronounTarget::action:   return "an action";
+    case PronounTarget::group:    return "a group of objects";
+    case PronounTarget::resource: return "a resource";
+    }
+    return "something";
+}
+
 // 展开一个代词引用。`atKnown` 是这句自己的时刻（知道的时候才查"引用早于绑定"）
 Expansion expandPronoun(const PronounRef& r, const Ctx& ctx, Program& prog, std::vector<Diag>& diags,
                         double at, bool atKnown) {
@@ -276,6 +287,18 @@ Expansion expandPronoun(const PronounRef& r, const Ctx& ctx, Program& prog, std:
                  "the pronoun '" + r.name + "' has no property '" + a.key + "'");
             return e;
         }
+    }
+
+    // 值域判据（docs/GRAMMAR.md §3「值域不符与基数不符各报一条码」）：展开出来的东西是拿去当
+    // **宾语**用的，宾语位上要的是"对象"。所以能不能站这儿只看表项的 `target`：
+    // object（对一件东西）与 group（对一批东西）可以；action（动作不是对象）、
+    // resource（资源不是对象）不行 → WM2072。这一条在查绑定之前判——值域是这一族的天性，
+    // 与这一处绑没绑上无关。
+    if (def->target != PronounTarget::object && def->target != PronounTarget::group) {
+        push(diags, Layer::wm, Level::error, 2072, r.line, r.col,
+             "'[" + r.name + "]' holds " + targetText(def->target) +
+                 ": it cannot stand where an object is expected");
+        return e;
     }
 
     // 账按作用域分：这里只看**当前**这一层。外层的绑定能不能看见，由表项 `inherits` 定
@@ -467,6 +490,27 @@ void bindInto(const Stmt& s, const std::vector<std::string>& path, const Ctx& ct
     }
 }
 
+// 生成动词的词块后方挂 `into`（docs/GRAMMAR.md §3「两处挂点」第二处）。
+// 产物是"这一次造出来的那件东西"，它一定在语句里写得出来，取法按表定、不看动词名：
+//   · 没有宾语 —— 生成动词把自己的名字写在第一个位置参数里（`generateObject(card)`、
+//     `createPrefab(dance::card)`），那就是产物
+//   · 有宾语   —— 这句是在给宾语挂东西（`attachComponent(…) => card`），产物就是宾语
+// 这类动词没有时刻：绑定时刻取起拍那一刻，也就是起拍之后第一刻就能用。
+void bindProduct(const Stmt& s, const Ctx& ctx, std::vector<Diag>& diags) {
+    std::vector<std::string> product;
+    if (s.hasObject) {
+        for (const std::string& f : s.objectPath) product.push_back(f);
+    } else if (!s.args.empty() && s.args[0].value.kind == VKind::ident) {
+        product.push_back(s.args[0].value.text);
+    }
+    if (product.empty()) {
+        push(diags, Layer::wm, Level::error, 2084, s.line, s.col,
+             "'into' has nothing to bind: this statement names no object");
+        return;
+    }
+    bindInto(s, product, ctx, diags, 0.0);
+}
+
 void compileAssign(const Stmt& s, const std::vector<std::string>& path, const World& world,
                    Program& prog, std::vector<Diag>& diags, const Ctx& ctx,
                    int pick, int pickIndex, const std::string& tail) {
@@ -642,7 +686,8 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
 
         if (!afterBegin) {
             // 谱面段从界标之后开始：之前出现"要时间的东西"，说出来（WM2003）。
-            // 生成动词归预处理造对象，这里不管。
+            // 生成动词归预处理造对象，这里不排进时间轴——**但它的词块后方能挂代词**
+            //（docs/GRAMMAR.md §3「两处挂点」第二处）：绑的是这一次造出来的东西。
             if (s.isAssign) {
                 push(diags, Layer::wm, Level::error, 2003, s.line, s.col,
                      "'=()=' before 'begin': the timeline starts at 'begin'");
@@ -651,6 +696,8 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
                 if (v && v->vclass == VerbClass::action) {
                     push(diags, Layer::wm, Level::error, 2003, s.line, s.col,
                          "'" + s.head + "' before 'begin': the timeline starts at 'begin'");
+                } else if (v && v->vclass == VerbClass::spawn && s.hasInto) {
+                    bindProduct(s, ctx, diags);
                 }
             }
             continue;

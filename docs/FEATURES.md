@@ -155,6 +155,7 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 | （批五）修饰词表与代理两段 | `feature/modifier.*`：`ModifierDef`（`read` / `before` / `after`）/ `findModifier` / `registerModifier` / `modifierTable`；两段的手段在 `parser/delegate.h` |
 | （批六）修饰词表的三栏判据 | `ModifierDef` 加 `exclusive`，四件内核修饰词的 `scope` 登记成 `both`；判据分两处：`scope` 在 `pre/pre.cpp` 的 `checkNames`（`LNK2008`），`inherits` 下沉与同层互斥在 `parser/compile.cpp`（`checkModifierLayer` / `clockOf`） |
 | （批七）资源类型表 + 预制件 | 类型表在 `link/link.*`（`ResourceKindDef{name, generator}`、`findResourceKind`、`resourceKindTable`，v0.1 只有 `prefab` → `createPrefab`）；登记 `#define` 在 `link::scanDirectives`，内容与复制在 `pre/pre.cpp`（`buildPrefab` / `applyPrefab`），两向校正在 `pre::auditResources` |
+| （批八）代词的第二处挂点与值域判据 | 生成动词词块之后的 `into` 在 `parser/compile.cpp`（`bindProduct`：按 `VerbClass::spawn` 认、有宾语取宾语、没宾语取第一个位置参数），展开处的值域判据也在那里（按表项 `target`，`WM2072`）。修饰词表项**没有** `channel` 一栏——那句话走哪条通道在 v0.1 由动词类别定 |
 
 解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr` / `into` / `unbindPronoun`（只是挂代词的关键词，
 不认代词名），以及 `generateObject` / `attachComponent` / `removeObject` 的"这一版不排"占位。

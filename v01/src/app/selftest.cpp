@@ -1531,6 +1531,95 @@ begin
                 card->components.size() == 1);
     }
 
+    // ---- 3g. 代词的第二处挂点（生成词块后方）与值域判据 ----
+    std::printf("[3g] pronoun targets\n");
+    {
+        // 表可补：object / resource / action 三族各登记一个（内核仍只有 group）
+        PronounDef objp;
+        objp.name   = "obj";
+        objp.target = PronounTarget::object;
+        objp.card   = Card::one;
+        t.truth("an object pronoun can be registered", registerPronoun(objp));
+
+        PronounDef resp;
+        resp.name   = "res";
+        resp.target = PronounTarget::resource;
+        resp.card   = Card::one;
+        t.truth("a resource pronoun can be registered", registerPronoun(resp));
+
+        PronounDef actp;
+        actp.name   = "act";
+        actp.target = PronounTarget::action;
+        actp.card   = Card::one;
+        t.truth("an action pronoun can be registered", registerPronoun(actp));
+
+        // 第一处挂点是动作之后，第二处是**生成动词的词块之后**：这里 `} into [obj, o1]` 绑的是
+        // 这一次造出来的对象。绑上了看得见——同一句换成没绑的就报 WM2076，绑了的报别的事。
+        const Loaded unbound = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:9) => [obj, o1]
+)A", "selftest:target-unbound", kernel);
+        t.truth("an object pronoun with no 'into' anywhere is WM2076",
+                hasCode(unbound.diags, 2076) && !hasCode(unbound.diags, 2050));
+
+        const Loaded boundAfterBlock = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+} into [obj, o1]
+begin
+animate(0ms, 1s, from:0, to:9) => [obj, o1]
+)A", "selftest:target-bound", kernel);
+        // 绑上了就不再是"没有绑定"；宾语只要一段对象不够，是形状的事（WM2050）
+        t.truth("'into' after a generation block binds what this block made",
+                !hasCode(boundAfterBlock.diags, 2076) && !hasCode(boundAfterBlock.diags, 2084) &&
+                hasCode(boundAfterBlock.diags, 2050));
+
+        // 值域判据：宾语位上要的是"对象"，resource 一族装了资源，站不进来（WM2072）
+        const Loaded asResource = loadSource(R"A(
+#lang 1
+createPrefab(card){
+  attachComponent(transformer, position:(0, 0, 0))
+} into [res, r1]
+generateObject(hero){
+  usePrefab(card)
+}
+begin
+animate(0ms, 1s, from:0, to:9) => [res, r1]
+)A", "selftest:target-resource", kernel);
+        t.truth("a resource pronoun cannot stand where an object is expected (WM2072)",
+                hasCode(asResource.diags, 2072) && !hasCode(asResource.diags, 2076));
+
+        // 同一句用 object 一族就不报值域：`into` 在造对象的那一句块后方写着
+        const Loaded sameButObject = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+} into [obj, o1]
+begin
+animate(0ms, 1s, from:0, to:9) => [obj, o1]
+)A", "selftest:target-object", kernel);
+        t.truth("the same use in the object family passes the domain check",
+                !hasCode(sameButObject.diags, 2072));
+
+        // action 一族同样站不进宾语位：动作不是对象
+        const Loaded asAction = loadSource(R"A(
+#lang 1
+generateObject(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:1) => hero.transformer.position.x into [act, a1]
+animate(0ms, 1s, from:0, to:9) => [act, a1]
+)A", "selftest:target-action", kernel);
+        t.truth("an action pronoun cannot stand where an object is expected (WM2072)",
+                hasCode(asAction.diags, 2072) && errorCount(asAction.diags) == 1);
+    }
+
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----
     std::printf("[4] wmb round trip\n");
     {

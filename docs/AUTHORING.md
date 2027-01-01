@@ -206,7 +206,7 @@ void emitWrapAfter (EmitSurface& e) { emitSet(e.prog, e.cap.value.num + 200.0, "
 
 ### 3.8 什么时候不该写代理
 
-修饰词如果只是"给别的成分看的标签"，就别挂代理：`inherits`（要不要往下传）、`channel`（归哪条通道）、
+修饰词如果只是"给别的成分看的标签"，就别挂代理：`inherits`（要不要往下传）、
 `exclusive`（同组互斥）。这些字段本身已经够用，挂一个 `return Claim::body;` 的空读段只会让人以为它有语义。
 
 判据两条，满足任意一条才挂：**它要不要改变"接下来怎么读"（挂 `read`）**、
