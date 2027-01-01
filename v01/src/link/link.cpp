@@ -6,6 +6,12 @@
 namespace wm {
 namespace {
 
+// 这一版认的资源类型。只有提供了生成函数的类型才写得进 `#define`
+// （v0.1：预制件，由 `createPrefab(名) { … }` 造内容）。
+const std::vector<ResourceKindDef> kResourceKinds = {
+    {"prefab", "createPrefab"},
+};
+
 const std::string* asName(const Value& v) {
     return v.kind == VKind::ident ? &v.text : nullptr;
 }
@@ -19,6 +25,15 @@ void error(std::vector<Diag>& diags, int code, int line, int col, std::string ms
 }
 
 } // namespace
+
+const std::vector<ResourceKindDef>& resourceKindTable() { return kResourceKinds; }
+
+const ResourceKindDef* findResourceKind(std::string_view name) {
+    for (const ResourceKindDef& k : kResourceKinds) {
+        if (name == k.name) return &k;
+    }
+    return nullptr;
+}
 
 void scanDirectives(const std::vector<Stmt>& stmts, World& world, std::vector<Diag>& diags) {
     // 指令区：指令必须都写在任何语句之前。第一条非指令语句就是它的右边界，
@@ -73,9 +88,44 @@ void scanDirectives(const std::vector<Stmt>& stmts, World& world, std::vector<Di
                 continue;
             }
             if (s.head == "#define") {
-                warn(diags, 3003, s.line, s.col,
-                     "#define prefabs are declared but not derived yet in v0.1");
-                world.prefabsDeclared = true;
+                // `#define 类型 名`：在资源表里登记一条"这里声称有什么"（docs/LINKER.md §5.10）。
+                // 只说类型与名字，不写内容——内容由该类型的生成函数另写一句造。
+                if (s.args.size() != 2 || !asName(s.args[0].value) || !asName(s.args[1].value)) {
+                    error(diags, 2009, s.line, s.col,
+                          "'#define' takes a resource type and one name: '#define prefab hero'");
+                    continue;
+                }
+                const std::string kind = *asName(s.args[0].value);
+                const ResourceKindDef* rk = findResourceKind(kind);
+                if (!rk) {
+                    error(diags, 2010, s.args[0].value.line, s.args[0].value.col,
+                          "no such resource type '" + kind + "'");
+                    continue;
+                }
+                if (!rk->generator || !*rk->generator) {
+                    // 没有生成函数的类型登记了也没人造得出内容，等于说了一句话没人接
+                    error(diags, 2010, s.args[0].value.line, s.args[0].value.col,
+                          "'" + kind + "' has no generator in this build: "
+                          "it cannot be declared with '#define'");
+                    continue;
+                }
+                const std::string fullName = *asName(s.args[1].value);
+                std::string scope, shortName;
+                splitQualified(fullName, scope, shortName);
+                if (scope.empty()) scope = world.unit;
+                const std::string full = scope.empty() ? shortName : scope + "::" + shortName;
+                if (world.findDecl(kind, full)) {
+                    error(diags, 2001, s.line, s.col,
+                          "'" + full + "' is already declared as a '" + kind + "'");
+                    continue;
+                }
+                ResourceDecl d;
+                d.name  = shortName;
+                d.kind  = kind;
+                d.scope = scope;
+                d.line  = s.line;
+                d.col   = s.col;
+                world.declared.push_back(std::move(d));
                 continue;
             }
             // 认不出的指令：说"没有这个指令"，不吞掉

@@ -271,6 +271,18 @@ private:
                 if (i) v.text.push_back('.');
                 v.text += parts[i];
             }
+            // 限定名 `模::名`（docs/LINKER.md §4）：两段拼成一个全名，仍是"一个名字"。
+            // 能不能用（在不在可见集里）是链接层的事，这里只负责把字拼对。
+            if (accept(Tok::coloncolon)) {
+                if (!is(Tok::ident)) {
+                    err(1034, cur(), "expected a short name after '::'");
+                    return v;
+                }
+                v.text += "::";
+                v.text += cur().text;
+                v.kind = VKind::ident;
+                advance();
+            }
             return v;
         }
         case Tok::lparen:

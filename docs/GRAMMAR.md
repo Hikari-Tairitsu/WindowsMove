@@ -55,7 +55,7 @@
 | `#plugin 名字[(版本要求)], …` | 链接器 | active 集合 + 版本要求 |
 | `#include "文件"` / `#include <库>` | 链接器 | 引入单元；include-once；成环即错 |
 | `#lang 版本` | 链接器 | 语句区的语法版本 |
-| `#define 类型 名字` | 链接器 + 预处理器 | **登记**：先类型（`prefab` / `color` / `model`…）后名字，只登记这两个，不写内容。内容在模块正文里由该类型的生成函数创建（v0.1 不实现）；预处理器读完全部内容后与资源表校对，登记了却没创建即错。不产生时间与事件 |
+| `#define 类型 名字` | 链接器 + 预处理器 | **登记**：先类型（`prefab` / `color` / `model`…）后名字，只登记这两个，不写内容。内容在模块正文里由该类型的生成函数创建（v0.1 只有 `prefab` 的 `createPrefab`）；预处理器读完全部内容后与资源表校对，登记了却没创建即错（`PRE3013`），创建了却没登记只报警告（`LNK3004`）。不产生时间与事件 |
 
 版本要求写作 `名字` | `名字(主.次)` | `名字(主.次+)`。同一插件重复声明，取最严的那个要求。
 
@@ -73,7 +73,7 @@
 | 段 | 放什么 | 谁处理 |
 | --- | --- | --- |
 | 指令区 | `#module` / `#plugin` / `#include` / `#lang` / `#define` / `#randseed` | **链接** |
-| 初始化段 | 生成动词 `generateObject` / `attachComponent` / `usePrefab`，初值 | **预处理** |
+| 初始化段 | 生成动词 `generateObject` / `attachComponent` / `createPrefab` / `usePrefab`，初值 | **预处理** |
 | **起拍** | 一行 `begin` | 时间轴原点（预处理器交出） |
 | 谱面段 | 生成动词、动作动词、附着动词、块 | **编译**（核心是解析器） |
 
@@ -95,7 +95,8 @@
 预处理器读完全部内容之后才校对（`docs/LINKER.md` §5.10）。
 
 预制件就是资源里的一类：一组组件与参数的模板，不是对象，没有编号、也不进对象表。谱面要它，
-就在 `generateObject` 的块里写 `usePrefab(模::名)`，预处理段把那组内容复制给那个对象。模块文件里
+就在 `generateObject` 的块里写 `usePrefab(模::名)`，预处理段把那组内容复制给那个对象；内容本身
+由 `createPrefab(名) { attachComponent(…) … }` 造。模块文件里
 不需要（也不能有）`begin`。见 `docs/PREPROCESSOR.md` §3.0。
 
 预处理器出口交出的就是**最初始的对象表**：对象、组件、每项参数的值（没写的取默认）都齐了，
@@ -774,7 +775,11 @@ createColor(deepPurple){ rgb=#1f1e33 } into [color, c1]        // 生成动词�
 #module library
 #define prefab hero                       // 登记：名字 hero，类型 prefab
 
-// 正文：hero 的内容由 prefab 的生成函数给出（v0.1 不实现）
+// 正文：内容由该类型的生成函数造（v0.1 只有 prefab 一种，动词叫 createPrefab）
+createPrefab(hero) {
+    attachComponent(transformer, position:(0.5, 0.5, 0))
+    attachComponent(window, size:(600, 800))
+}
 ```
 
 ```
@@ -931,6 +936,36 @@ attachComponent(transformer, position:(x:12, y:30, z:7))
 
 两种写法的区别只是"靠顺序"还是"靠名字"。名字写法在分量多、只想改一两个时更省事；顺序写法在本来就
 从上到下照着写时更快。都允许，但一条语句里不要两种混着写同一个参数。
+
+### 6.4 `createPrefab`：造一份预制件的内容
+
+```
+#define prefab card                      // 链接层：登记"我有这么一个资源"
+createPrefab(card) {                     // 预处理层：造它的内容
+    attachComponent(transformer, position:(0.5, 0.5, 0))
+    attachComponent(window, size:(600, 800))
+}
+```
+
+- 块里**只许 `attachComponent`**，放别的东西是 `WM2009`（和 `generateObject` 一个规矩）
+- 挂在一张临时对象上收，最后按组件拆成模板——**它不是对象**：不发编号、不进对象表、不占时刻
+- 名字写短名就是本单元；写全名 `模::名` 也行。同名两份 → `PRE2001`
+- 一个组件都没有 → `LNK2012`（缺表单项）；写了内容却没 `#define` → `LNK3004` 警告，内容照收
+
+### 6.5 `usePrefab`：把预制件贴到对象上
+
+```
+generateObject(left) {
+    usePrefab(card)                                  // 组件与参数照抄过来
+    attachComponent(transformer, position:(0.25, 0.5, 0))   // 再改一项
+}
+```
+
+- **这是用预制件唯一的地方**：`generateObject` 的块里。块外、`createPrefab` 的块里都不行（`WM2009`）
+- 复制是照抄，不是共享：两个对象各贴同一份，得到两份彼此独立的内容
+- 贴几份都行，组件取并集、同键后写的赢
+- 名字查不到 → `LNK2010`（`模::名` 写错单元也在这一条）
+- **v0.1 不带参数**：没有哪份预制件声明过参数白名单，带键一律 `WM2066`
 
 ## 7 · 赋值：`=()=`
 

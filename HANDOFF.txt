@@ -8482,3 +8482,100 @@ pronouns.wmc 仍是 6 轨道 / 10 事件——它本来就没有跨块用组的�
 channel 与 value: enum / ref / pair 的取值域判据、代理侧的 runVerb、代词 target 三族
 （WM2072 / WM2075 仍不可达）、资源表与预制件（#define / usePrefab）。下一步按逻辑顺序
 最自然的是资源表 + 预制件那一块——它是"编译器完工"里最后一段还在文档里的语法。
+
+================================================================================
+续三十七 · 批七：资源表与预制件（#define / createPrefab / usePrefab）
+================================================================================
+
+用户口径（本轮开工前问定，不再翻案）
+
+- 预制件的内容由**生成函数**造：createPrefab(名) { attachComponent(…) … }。
+  #define 只登记，不写内容；这样 LINKER.md §5.10 那两向校对才有两边的实物可对。
+- 造了内容却没有对应 #define 时**报警告**（等级=警告，内容照收）。落成新码 LNK3004。
+
+一、码
+
+- LNK2009（新）  #define 写不出"类型 + 一个名字"（缺一个、多写一个都算一条：改法是同一件事）
+- LNK2010（扩用）没有这个资源类型 / 这个类型这一版没有生成函数；预制件名查不到（模::名 写错单元也是它）
+- LNK2001（扩用）同一个 #define 名字在同一作用域登记两遍
+- PRE3013（落地） 资源表里有、内容里没造（错误；buildObjects 之后、checkNames 之前，pre::auditResources）
+- LNK2012（落地） 一份预制件一个组件都没有
+- LNK3004（新）  造了内容、表里没写（警告，内容照收）
+- WM2066（扩用）usePrefab 带键：v0.1 没有哪份预制件声明过参数白名单
+- LNK3003（撤）  墓碑：原来那句"登记了但不创建"随本批不成立
+- PRE2002（撤）  墓碑：同组件挂两次变成合并（取并集、同键后覆盖前）
+
+两向校对为什么不同级：表里有、内容没有 = 说得出拿不到（错误）；内容有、表里没有 = 东西齐、
+只是没说清（警告）。PRE3013 与 LNK3004 就是这一对，一起在 pre::auditResources 里做完。
+
+二、改动落在哪（按分层，别越界）
+
+- link/link.h/.cpp：资源类型表 ResourceKindDef{name, generator}（v0.1 一条 prefab → createPrefab）、
+  findResourceKind / resourceKindTable；scanDirectives 的 #define 分支从"warn(3003)"改成真登记
+  （World::declared）。generator 存动词名而不是一个 bool——PRE3013 的消息要说出"缺的那句叫什么"，
+  这一句只有类型表知道，预处理不该替别人的类型猜动词名。
+- pre/pre.h：ResourceDecl / PrefabComp / PrefabDef / splitQualified；World 去掉 prefabsDeclared，
+  加 declared + prefabs 两条，加 findDecl / findPrefab（短名按 world.unit 补作用域）。
+- pre/pre.cpp：
+  · attachOne：hasComponent 时不再报 PRE2002，改成"组件名单只留一份"；给值处同键**就地覆盖**
+    （init() 取第一条，所以不能往后 append）。
+  · applyPrefab：复制组件与值，缺的补、已有的覆盖；带键报 WM2066；名字查不到报 LNK2010。
+  · buildPrefab：临时 ObjectDef 收组件与初值 → 按组件前缀拆成 PrefabComp；空块留给 audit 报 LNK2012；
+    造完就把对应声明标 created。
+  · auditResources：两向 + 空表单项。
+- parser/lex：新记号 Tok::coloncolon（'::' 只在限定名里出现，单 ':' 仍是键值分隔）。
+- parser/parse.cpp：给值处的 ident 分支接受 `::`，把两段拼成一个名字，仍是 VKind::ident——
+  **不改 AST 形状**；能不能用（可见集）归链接层，解析器只把字拼对。
+- common/sym.cpp：createPrefab / usePrefab 都登记 VerbClass::spawn。
+  spawn 类在 begin 之前是被编译段静默跳过的，所以这两个动词不用给编译段开任何口子。
+- app/pipeline.cpp：scanDirectives → scanLandmarks → buildObjects → **auditResources** → checkNames。
+
+三、踩到/想清楚的几件事（写给以后）
+
+- 预制件块里不能再写 usePrefab：块内白名单只认 attachComponent，别的都 WM2009。
+  "用它的唯一方式在 generateObject 里"这条是有码兜着的，不是靠自觉。
+- init() 取第一条这一点决定了"覆盖"必须就地改值：先 push 再靠顺序赢是错的（会读到旧值）。
+- #define 的类型名与名字都走 asName()，所以 #define "prefab" hero 这种字符串写法会被 LNK2009 拦住，
+  与别处"名字写裸标识符"一致。
+- 词法层没有 :: 之前，#module 之后的模::名写法是根本打不出来的；加了 token 之后 parseValue 只需要一处改动。
+- 自测里 [3f] 的"复制而非共享"靠 bob 贴完再点一个值、看 alice 的还是原值来证——只比组件名比不出深浅。
+
+四、文档
+
+- PREPROCESSOR.md：§2 词头表 #define 那行重写；§3.0 补"内容从哪来：生成函数"+ v0.1 现状改写；
+  §3.1 块内成员加 usePrefab；§3.2 去掉 PRE2002 那行（改成合并）；§3.3 World 加 declared / prefabs；
+  §6 未做清单里划掉 usePrefab、加上"参数白名单"；§7 前缀表一眼引例换 PRE3013。
+- LINKER.md：§2 资源表段落改 PRE3012 → PRE3013（顺手校正旧笔误）并加 LNK3004 与 #define 形状三条码；
+  §2 v0.1 落地情况重写（资源类型表已在这层）；§5.5 补生成函数与两向校对、v0.1 的 params 为空；
+  §5.10 资源表那段整体重写（createColor 的例子换成 createPrefab）。
+- GRAMMAR.md：§1 指令表 #define 那行、§1 段表（初始化段加 createPrefab）、§3 预制件那段；
+  §4 示例的 library 模块改成真写 createPrefab；§6 新增 6.4 createPrefab / 6.5 usePrefab 两小节。
+- ERRORS.md：§0.5 表加 LNK2009 / LNK3004，LNK2012 与 PRE3013 改写口径，LNK3003 / PRE2002 改墓碑，
+  WM2066 补一句；新增逐条一节「资源表与预制件」（LNK2009 / LNK2010 / PRE3013 / LNK2012 / LNK3004 / WM2066）；
+  §9 按症状反查加六行。
+- COMPONENTS.md §5：加一条 v0.1 只有 prefab 落地、其余四类写进 #define 一律 LNK2010 的注。
+- FEATURES.md §5：标题改批次 17，加批七一行。
+- CHANGELOG.md：新增「批七」一节（破坏性：无旧写法被废，但 #define 由警告变登记、同组件挂两次由错变合并）。
+
+五、自测与谱面
+
+--selftest 162 → 173 条（[3f] 十一条：基本复制与改写只落自己 / 声明了没造 PRE3013 / 造了没声明仅警告 /
+空块 LNK2012 / 查不到的预制件 LNK2010 / 没有生成函数的类型 LNK2010 / #define 缺名字 LNK2009 /
+全名跨单元可用 / 写错单元 LNK2010 / usePrefab 带键 WM2066 / 同组件挂两次合并且后赢）。
+新增第十份谱面 charts/prefabs.wmc（一份 card 预制件、左右两个对象各点一次值）：
+2 对象 / 2 轨道 / 2 事件 / 0 警告。其余九份照旧全 0 警告，轨道与事件数不变。
+
+六、还没做（更新过的清单）
+
+- 预制件的参数白名单（#define 不写内容 → 没有地方声明 params）；usePrefab 带键现在一律 WM2066。
+- 修饰词侧 channel 字段、value: enum / ref / pair 的取值域判据。
+- 代理侧不给 runVerb（一遍式通道没开）。
+- 代词 target = object / action / resource 三族（WM2072 / WM2075 仍不可达）。
+- only: 只收下不筛（WM3017）；mode: 一类选取参数不在选取范围。
+- using 语句：v0.1 单文件、#include 不展开，没有跨模块可见集可言，仍未实现。
+  （全名 模::名 现在已经写得出来了，只是"可见集"这一层没有实质内容可判——
+  当前实现是"作用域名对得上就查得到"，不做 using 引入。）
+- prefab.abstract 与派生：仍是空字段。
+
+下一步按逻辑顺序：可见集 / using 现在没有实质内容可判，资源类型表再往前一步要等插件 ABI，所以先回到
+代词 target 三族与修饰词取值域这两块——它们是文档写了、码里还空着的。

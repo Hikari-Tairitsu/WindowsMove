@@ -67,7 +67,7 @@ PRE3006
 
 **码 = 层前缀 + 四位数字。** 层只有五个：`LNK` 链接、`PRE` 预处理、`WM` 语法与编译、`BIN` 文件、
 `RUN` 运行期。数字只管"这一类里的第几号"，**同一个数字在不同层可以是两件事**——
-`PRE2002` 是"组件挂两次"（v0.1 起不触发，见 `PREPROCESSOR.md` §3.0），`WM2002` 是"begin 多于一个"；`LNK2003` 是"没有这个组件"，
+`PRE2002` 是"组件挂两次"（已撤成墓碑，见 `PREPROCESSOR.md` §3.0），`WM2002` 是"begin 多于一个"；`LNK2003` 是"没有这个组件"，
 `PRE2003` 是"组件上没有这个参数"。看码的时候先看前缀，别只看数字。
 
 ### 字段说明
@@ -97,14 +97,16 @@ chart.wmc(12,3): 错误 WM2055: animate does not take 'duration': it takes from 
 | LNK2006 | 错误 | `#lang` 的版本不认识（v0.1 只认 `1`） |
 | LNK2007 | 错误 | `#randseed` 后面没有选取方式名 |
 | LNK2008 | 错误 | 这个修饰词管不到这个位置（`statement` 挂块 / `block` 挂单句） |
-| LNK2010 | 错误 | 没有这个名字（谱面引用查不到：动词、`#randseed` 的选取方式名等） |
+| LNK2009 | 错误 | `#define` 写不出"一个资源类型 + 一个名字" |
+| LNK2010 | 错误 | 没有这个名字（谱面引用查不到：动词、`#randseed` 的选取方式名、资源类型名、预制件名等） |
 | LNK2011 | 错误 | 没有这个修饰词 |
-| LNK2012 | 错误 | 资源缺表单项 |
+| LNK2012 | 错误 | 资源缺表单项（预制件一个组件都没有） |
 | LNK2013 | 错误 | ~~表项自相矛盾（`order: set` 又登记 `compare`）~~ 已撤（墓碑，不复用） |
 | LNK2014 | 错误 | `compare` 写了不认识的名字（不是 `none` / `default`，也不在本表项 `compareModes` 里） |
 | LNK3001 | 警告 | `#include` 收下但不展开（v0.1） |
 | LNK3002 | 警告 | `#plugin` 登记但不加载（v0.1） |
-| LNK3003 | 警告 | `#define` 登记了，但不创建（v0.1 没有生成函数） |
+| LNK3003 | 警告 | ~~`#define` 登记了但不创建~~ 已撤（墓碑：批七起 `#define` 真登记，内容由 `createPrefab` 造） |
+| LNK3004 | 警告 | 预制件造出来了，但文件里没有对应的 `#define`（内容照收，只是没说清） |
 
 > 约定区（`#lang` / `#module` / `#randseed` / `#include` / `#plugin` / `#define`）的码从 `PRE` 换到 `LNK`：
 > 这几行管的是"有什么可以用、这个单元是谁"，是链接器的判断，代码也已经住在 `v01/src/link/`。
@@ -115,8 +117,8 @@ chart.wmc(12,3): 错误 WM2055: animate does not take 'duration': it takes from 
 
 | 编号 | 级别 | 名称 |
 | --- | --- | --- |
-| PRE2001 | 错误 | 对象重名 |
-| PRE2002 | 错误 | 同一个组件挂了两次（v0.1 起不再触发：块里取并集、同键后覆盖前） |
+| PRE2001 | 错误 | 对象重名（也管两份预制件同名） |
+| PRE2002 | 错误 | ~~同一个组件挂了两次~~ 已撤（墓碑：块里取并集、同键后覆盖前，`PREPROCESSOR.md` §3.0） |
 | PRE2003 | 错误 | 组件上没有这个参数 |
 | PRE2010 | 错误 | `basicInfo` 不能再挂（每个对象已经有了） |
 | PRE2011 | 错误 | 没有这个对象（`<clock:…>` 指的） |
@@ -124,7 +126,7 @@ chart.wmc(12,3): 错误 WM2055: animate does not take 'duration': it takes from 
 | PRE3010 | 警告 | 什么都不带的块（无修饰词、无块头、无宾语）不编译；附了东西的块照编块体 |
 | PRE3011 | 警告 | `begin` 之后的生成动词不排期（v0.1） |
 | PRE3012 | 警告 | ~~`removeObject` 未实现（v0.1）~~ 已撤（墓碑，并入 `PRE3011`：它也是生成类动词，同样一句"之后不排期"说完） |
-| PRE3013 | 错误 | 资源表里有、模块内容里没有创建 |
+| PRE3013 | 错误 | 资源表里有、模块内容里没有创建（声明了却没造，`LINKER.md` §5.10） |
 
 ### WM · 词法、语法、编译
 
@@ -207,7 +209,7 @@ chart.wmc(12,3): 错误 WM2055: animate does not take 'duration': it takes from 
 | WM2063 | 错误 | 动作动词的宾语不是「对象.组件」，或指错了组件（要哪个组件由动词方案登记） |
 | WM2064 | 错误 | ~~`ifBind:true` 但没给 `targetTitle`~~ 已撤（墓碑，不复用） |
 | WM2065 | 错误 | ~~给了 `targetTitle` 又说 `ifBind:false`~~ 已撤（墓碑，不复用） |
-| WM2066 | 错误 | 动作动词缺时刻（第一个位置参数）、缺它要的参数，或带了它不认识的键 |
+| WM2066 | 错误 | 动作动词缺时刻（第一个位置参数）、缺它要的参数，或带了它不认识的键（没有参数白名单的 `usePrefab` 带键也算这一条） |
 | WM2067 | 错误 | 这个对象没挂动词要的那个组件（`window` 动词就是 `window`） |
 | WM2068 | 错误 | `fuzzy` 不是真/假 |
 | WM2069 | 错误 | 修饰词代理没把语句接住（不认领，或吃一半就走） |
@@ -834,6 +836,53 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 
 - 说明：`Units 是 beat 时必须同时给出 BPM:xxx`
 - 修法：在头部补 `BPM: 120`
+
+### 资源表与预制件：登记、造内容、两向校对（`LNK2009`、`LNK2010`、`LNK2012`、`LNK3004`、`PRE3013`）
+
+资源分两步写（`LINKER.md` §5.10、`PREPROCESSOR.md` §3.0）：`#define 类型 名` 只**登记**，
+内容由该类型的生成函数造——v0.1 只有 `prefab`，生成动词是 `createPrefab(名) { attachComponent(…) … }`。
+造对象时用 `usePrefab(名)` 把它贴上去。这几条码都长在这一小段上。
+
+`LNK2009` **`#define` 这一行写不出"类型 + 一个名字"**。
+
+- 说明：`'#define' takes a resource type and one name: '#define prefab hero'`
+- 修法：把这一行改成"先类型、后一个名字"。缺一个、多写一个都是这条——改法是同一件事
+- 报在**链接期**（`link::scanDirectives`）：这一行是约定区的登记，登记的形状对不对是链接器的判断
+
+`LNK2010` **没有这个资源类型 / 这个类型没有生成函数**（`LNK2010` 本来就是"没有这个名字"，这是它新长出来的两个用法）。
+
+- 说明：`no such resource type 'color'`、`'color' has no generator in this build: it cannot be declared with '#define'`
+- 修法：v0.1 只有 `prefab` 一种；别的类型要等它们的生成函数真的落地，登记之前先别写
+- 为什么与"没有这个名字"共用一码：**改法一样**——写一个这个版本真认识的名字。与 `LNK2014`（表项自填取值）的界线不变
+
+`PRE3013` **表里写了、内容里没造**。
+
+- 说明：`'hero' is declared but nothing creates it: a 'prefab' needs a 'createPrefab'`
+- 修法：补一句 `createPrefab(hero) { … }`，或者把 `#define` 删掉
+- 报在**预处理期**（`pre::auditResources`，`buildObjects` 之后、查名字之前）：那时全部内容都读完了，
+  所以 `#define` 写在创建语句前、后都成立
+- 这是**错误**：说得出、拿不到，谱面这一轮不出程序。级差的道理见下面 `LNK3004`
+
+`LNK2012` **内容缺表单项**。`prefab` 的表单项就是"组件 + 参数"，一个组件都没有等于没有内容。
+
+- 说明：`prefab 'hollow' has no components: a prefab is components and the values they are given`
+- 修法：块里至少挂一个组件，或者把这份空内容删掉
+- 与 `PRE3013` 一样报在 `pre::auditResources`，一样是错误
+
+`LNK3004` **内容造了、表里没写**——只是没说清，不是拿不到。
+
+- 说明：`prefab 'lonely' is created but not declared: add '#define prefab lonely'`
+- 修法：补一句 `#define prefab lonely`（也可以不补，内容照收）
+- **为什么是警告不是错误**：东西是齐的、能用的，缺的只是"这个单元声称自己有它"这句话；
+  与 `PRE3013` 正好相反——那边是说了却没有，这边是有了却没说。缺表与多表不同级
+- 它与 `PRE3013` 一起构成**两向校对**，两向都在 `pre::auditResources` 里一次做完
+
+`WM2066` **`usePrefab` 带键**（这一条是它多出来的一个用法）。
+
+- 说明：`'usePrefab' takes a prefab name only: no prefab declares a parameter whitelist in v0.1`
+- 修法：把键去掉。预制件的参数白名单（`LINKER.md` §5.5 的 `params`）在 v0.1 是空的——
+  `#define` 不写内容，没有地方声明它，所以没有哪个键是"允许被改"的
+- 报在**预处理期**（`applyPrefab`）：`usePrefab` 是生成动词，归预处理
 
 ### LNK2013 · （已撤）表项自相矛盾：说好无序，又给了比较函数
 
@@ -1534,6 +1583,15 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 | 谱面 `#randseed` 写的选取方式名不在 `seedSources` 里 | `LNK2010` |
 | `#randseed` 的选取方式名在 `.wmb` 里，本机却没装提供它的插件 | 加载期，码待定 |
 | 写了 `#nosuchdirective`，说“没有这个指令” | `LNK2004` |
+| `#define` 写不出“类型 + 一个名字” | `LNK2009` |
+| `#define color theme`：这个版本没有这种资源类型，或这个类型没有生成函数 | `LNK2010` |
+| 同一个 `#define` 名字在同一个作用域登记了两遍 | `LNK2001` |
+| `#define prefab hero` 写了，却没有 `createPrefab(hero) { … }` | `PRE3013` |
+| `createPrefab(x) { }` 空块：一份预制件一个组件都没有 | `LNK2012` |
+| `createPrefab(xy) { … }` 造了内容，文件里却没写 `#define prefab xy`（只是提醒，内容照收） | `LNK3004` |
+| `usePrefab(nobody)`，或者 `模::名` 写错单元 | `LNK2010` |
+| `usePrefab(hero, 键:值)`：v0.1 没有哪份预制件声明过参数白名单 | `WM2066` |
+| `usePrefab` 写在 `generateObject` 块之外 | `WM2009` |
 | 指令写在 `begin` 后面，说“属于指令区” | `LNK2005` |
 | `#lang 2`，或者 `#lang` 后面没写版本 | `LNK2006` |
 | `#randseed` 后面空着，没写选取方式名 | `LNK2007` |

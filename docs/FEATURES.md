@@ -140,7 +140,7 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 
 ---
 
-## 5 · 现状（批次 16）
+## 5 · 现状（批次 17）
 
 已搬出去的东西：
 
@@ -154,6 +154,7 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 | （新增）代词表与解绑 | `feature/pronouns.*`：`PronounDef` / `findPronoun` / `registerPronoun` / `compareLexical` / `orderByCompare` / `PronounAccounts` / `planUnbindPronoun` |
 | （批五）修饰词表与代理两段 | `feature/modifier.*`：`ModifierDef`（`read` / `before` / `after`）/ `findModifier` / `registerModifier` / `modifierTable`；两段的手段在 `parser/delegate.h` |
 | （批六）修饰词表的三栏判据 | `ModifierDef` 加 `exclusive`，四件内核修饰词的 `scope` 登记成 `both`；判据分两处：`scope` 在 `pre/pre.cpp` 的 `checkNames`（`LNK2008`），`inherits` 下沉与同层互斥在 `parser/compile.cpp`（`checkModifierLayer` / `clockOf`） |
+| （批七）资源类型表 + 预制件 | 类型表在 `link/link.*`（`ResourceKindDef{name, generator}`、`findResourceKind`、`resourceKindTable`，v0.1 只有 `prefab` → `createPrefab`）；登记 `#define` 在 `link::scanDirectives`，内容与复制在 `pre/pre.cpp`（`buildPrefab` / `applyPrefab`），两向校正在 `pre::auditResources` |
 
 解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr` / `into` / `unbindPronoun`（只是挂代词的关键词，
 不认代词名），以及 `generateObject` / `attachComponent` / `removeObject` 的"这一版不排"占位。

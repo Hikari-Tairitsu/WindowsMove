@@ -1361,6 +1361,176 @@ begin
                 hasCode(wrongScope2.diags, 2008) && errorCount(wrongScope2.diags) == 1);
     }
 
+    // ---- 3f. 资源表与预制件：`#define` 登记，`createPrefab` 造内容，`usePrefab` 贴上去 ----
+    std::printf("[3f] prefabs\n");
+    {
+        // 一份预制件，两个对象各贴一次；其中一个贴完再点一个值——改写只落在它自己身上
+        const Loaded twice = loadSource(R"A(
+#lang 1
+#define prefab hero
+createPrefab(hero){
+  attachComponent(transformer, position:(0.1, 0.2, 0))
+  attachComponent(window, size:(320, 200))
+}
+generateObject(alice){
+  usePrefab(hero)
+}
+generateObject(bob){
+  usePrefab(hero)
+  attachComponent(transformer, position:(0.9, 0.2, 0))
+}
+begin
+)A", "selftest:prefab-basic", kernel);
+
+        const ObjectDef* alice = twice.world.find("alice");
+        const ObjectDef* bob   = twice.world.find("bob");
+        bool basicOk = errorCount(twice.diags) == 0 && twice.world.prefabs.size() == 1 &&
+                       twice.world.prefabs[0].comps.size() == 2 &&
+                       alice && bob && hasComponent(*alice, "transformer") &&
+                       hasComponent(*alice, "window") && hasComponent(*bob, "transformer") &&
+                       hasComponent(*bob, "window");
+        if (basicOk) {
+            const Value* a = alice->init("transformer", "position");
+            const Value* b = bob->init("transformer", "position");
+            // 复制，不是共享：bob 后来点的那个值只改自己的档案
+            basicOk = a && b && a->kind == VKind::tuple && b->kind == VKind::tuple &&
+                      a->items.size() == 3 && b->items.size() == 3 &&
+                      a->items[0].num == 0.1 && b->items[0].num == 0.9;
+        }
+        t.truth("usePrefab copies components and later values win on the copy", basicOk);
+
+        // 表里写了、内容里没造：说得出却拿不到
+        const Loaded missing = loadSource(R"A(
+#lang 1
+#define prefab ghost
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+)A", "selftest:prefab-missing", kernel);
+        t.truth("a declared prefab that nothing creates is PRE3013",
+                hasCode(missing.diags, 3013) && errorCount(missing.diags) == 1 &&
+                missing.prog.objects.empty());
+
+        // 内容造了、表里没写：收下，但要说出来（等级是警告，不是错）
+        const Loaded undeclared = loadSource(R"A(
+#lang 1
+createPrefab(lonely){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(card){
+  usePrefab(lonely)
+}
+begin
+)A", "selftest:prefab-undeclared", kernel);
+        t.truth("a prefab created without '#define' is a warning and still usable",
+                errorCount(undeclared.diags) == 0 && hasCode(undeclared.diags, 3004) &&
+                undeclared.world.find("card") != nullptr);
+
+        // 内容一个组件都没有：缺表单项
+        const Loaded empty = loadSource(R"A(
+#lang 1
+#define prefab hollow
+createPrefab(hollow){
+}
+begin
+)A", "selftest:prefab-empty", kernel);
+        t.truth("a prefab with no components is LNK2012",
+                hasCode(empty.diags, 2012) && errorCount(empty.diags) == 1);
+
+        // 用了一个不存在的预制件
+        const Loaded noSuch = loadSource(R"A(
+#lang 1
+generateObject(card){
+  usePrefab(nobody)
+}
+begin
+)A", "selftest:prefab-nosuch", kernel);
+        t.truth("usePrefab with an unknown name is LNK2010",
+                hasCode(noSuch.diags, 2010) && errorCount(noSuch.diags) == 1);
+
+        // `#define` 的类型不在资源类型表里 / 缺名字
+        const Loaded badKind = loadSource(R"A(
+#lang 1
+#define color theme
+begin
+)A", "selftest:prefab-badkind", kernel);
+        t.truth("#define with a kind this build has no generator for is LNK2010",
+                hasCode(badKind.diags, 2010) && errorCount(badKind.diags) == 1);
+
+        const Loaded badForm = loadSource(R"A(
+#lang 1
+#define prefab
+begin
+)A", "selftest:prefab-badform", kernel);
+        t.truth("#define without a name is LNK2009",
+                hasCode(badForm.diags, 2009) && errorCount(badForm.diags) == 1);
+
+        // 全名 `模::名`：短名归本单元，写了别的单元就查不到
+        const Loaded scoped = loadSource(R"A(
+#lang 1
+#module dance
+#define prefab dancer
+createPrefab(dancer){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(card){
+  usePrefab(dance::dancer)
+}
+begin
+)A", "selftest:prefab-scoped", kernel);
+        t.truth("a prefab is reachable by its qualified name",
+                errorCount(scoped.diags) == 0 &&
+                scoped.world.find("card") != nullptr &&
+                hasComponent(*scoped.world.find("card"), "transformer"));
+
+        const Loaded wrongScope = loadSource(R"A(
+#lang 1
+#module dance
+#define prefab dancer
+createPrefab(dancer){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(card){
+  usePrefab(other::dancer)
+}
+begin
+)A", "selftest:prefab-wrongscope", kernel);
+        t.truth("a qualified name in another scope is LNK2010",
+                hasCode(wrongScope.diags, 2010) && errorCount(wrongScope.diags) == 1);
+
+        // v0.1 没有预制件声明参数白名单：带键就是错
+        const Loaded withArgs = loadSource(R"A(
+#lang 1
+#define prefab hero
+createPrefab(hero){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(card){
+  usePrefab(hero, position:(1, 1, 0))
+}
+begin
+)A", "selftest:prefab-args", kernel);
+        t.truth("usePrefab takes no keys while no prefab declares a whitelist",
+                hasCode(withArgs.diags, 2066) && errorCount(withArgs.diags) == 1);
+
+        // 同一个组件挂第二次不再是错：块里取并集，同键后覆盖前
+        const Loaded reattach = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0.3, 0.4, 0))
+  attachComponent(transformer, position:(0.7, 0.8, 0))
+}
+begin
+)A", "selftest:prefab-reattach", kernel);
+        const ObjectDef* card = reattach.world.find("card");
+        const Value* pos = card ? card->init("transformer", "position") : nullptr;
+        t.truth("attaching the same component twice merges instead of failing",
+                errorCount(reattach.diags) == 0 && pos && pos->kind == VKind::tuple &&
+                pos->items.size() == 3 && pos->items[0].num == 0.7 &&
+                card->components.size() == 1);
+    }
+
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----
     std::printf("[4] wmb round trip\n");
     {

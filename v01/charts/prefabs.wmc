@@ -1,0 +1,28 @@
+// 第十份样板：预制件。
+// 两个对象的外壳一模一样（transformer + window + clock），差别只有一个值。
+// 写两遍是把同一段话抄两次；写一份预制件，再各自点一下那个值，才是这段语言要的样子。
+
+#lang 1
+
+#define prefab card
+
+createPrefab(card) {
+    attachComponent(transformer, position:(0.5, 0.5, 0))
+    attachComponent(window, size:(600, 800))
+    attachComponent(clock)
+}
+
+generateObject(left) {
+    usePrefab(card)
+    attachComponent(transformer, position:(0.25, 0.5, 0))
+}
+
+generateObject(right) {
+    usePrefab(card)
+    attachComponent(transformer, position:(0.75, 0.5, 0))
+}
+
+begin
+
+animate(0ms, 900ms, from:0, to:0.5) => left.window.size.height
+animate(0ms, 900ms, from:1, to:0.5) => right.window.size.height

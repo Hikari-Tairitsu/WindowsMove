@@ -40,6 +40,7 @@ Loaded loadSource(const std::string& src, const std::string& name, const SymTabl
     scanDirectives(out.stmts, out.world, out.diags);     // 链接层：约定区登记
     scanLandmarks(out.stmts, out.world, out.diags);      // 预处理层：数 begin
     buildObjects(out.stmts, out.world, kernel, out.diags);
+    auditResources(out.world, out.diags);               // 资源表与内容两向校对
     checkNames(out.stmts, out.world, kernel, out.diags);
     if (out.world.beginCount == 0) {
         push(out.diags, Layer::wm, Level::error, 2001, 1, 1,

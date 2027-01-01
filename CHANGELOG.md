@@ -15,6 +15,33 @@
 
 ---
 
+## 2027-01-01 · 批七：资源表与预制件（`#define` 真登记、`createPrefab` 造内容、`usePrefab` 贴上去）
+
+**破坏性**：无旧写法被废。但有两件事变了性质：`#define` 从"收下名字 + 一条 `LNK3003` 警告"变成
+**真登记**，因此 `#define` 写不对/类型不认识现在会报错；同一个组件挂两次从"错"变成"合并"。
+
+| 变化 | 说法 |
+| --- | --- |
+| `#define 类型 名` 真登记 | 进 `World::declared`（资源表）。写不出"类型 + 一个名字" → `LNK2009`（新）；类型不在资源类型表里、或该类型这一版没有生成函数 → `LNK2010`；同名同作用域登记两次 → `LNK2001` |
+| 资源类型表 | `link::resourceKindTable` / `findResourceKind`：`ResourceKindDef{name, generator}`。v0.1 一条：`prefab` → `createPrefab`。`#define color theme` 就是"没有这种类型" |
+| `createPrefab(名) { … }`（新动词） | 预制件的内容从此有地方写：块里只许 `attachComponent`（`WM2009`），挂在一张临时对象上收、最后按组件拆成模板。它不是对象：不发编号、不进对象表、不占时刻 |
+| `usePrefab(名)`（新动词） | 用预制件的唯一位置：`generateObject` 的块里。复制（照抄），不共享；贴几份都行，组件取并集、同键后写的赢。名字查不到 → `LNK2010` |
+| 两向校对 | `pre::auditResources`（`buildObjects` 之后、查名字之前）：表里有、内容没有 → `PRE3013` 错误；内容有、表里没有 → `LNK3004` **警告**（新，内容照收）；一份预制件一个组件都没有 → `LNK2012` 错误 |
+| 同组件挂两次 = 合并 | 块里取并集、同键后覆盖前。`PRE2002` 撤成墓碑；`attachOne` 给值时同键就地覆盖（`init()` 取第一条，所以不能往后追加） |
+| 全名 `模::名` 进词法 | 新记号 `::`（`Tok::coloncolon`）；解析值处 `ident :: ident` 拼成一个名字，仍是 `VKind::ident`（不改 AST 形状）。能否用（可见集）归链接层判 |
+| `LNK3003` 撤 | 墓碑。它原来那句"登记了但不创建"随批七不成立 |
+| `WM2066` 多一个用法 | `usePrefab` 带键：v0.1 没有哪份预制件声明过参数白名单，带键一律报它 |
+
+**文件**：`link/link.{h,cpp}`（资源类型表 + `#define` 登记）、`pre/pre.{h,cpp}`（`ResourceDecl` / `PrefabDef` /
+`splitQualified` / `buildPrefab` / `applyPrefab` / `auditResources` / `attachOne` 合并）、
+`parser/lex.{h,cpp}`（`::`）、`parser/parse.cpp`（限定名）、`common/sym.cpp`（两个动词名）、
+`app/pipeline.cpp`（`auditResources` 挂进 `loadSource`）、`app/selftest.cpp`（`[3f]` 十一条）、
+`charts/prefabs.wmc`（第十份样板）。
+
+**自测**：`162 → 173` 条；十份谱面 `--check` 全 0 警告（新增 `prefabs.wmc`：2 对象 / 2 轨道 / 2 事件）。
+
+---
+
 ## 2027-01-01 · `group` 穿块（内核代词声明 `inherits`）
 
 **破坏性**：无。以前会报 `WM2086` 的写法现在能干（块外绑的组、块里用），旧谱面照样编。

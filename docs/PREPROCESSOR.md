@@ -89,7 +89,7 @@ Loaded loadSource(src, name, kernel) {
 | `#module` | 记下单元名（`World::unit`），只用于 `--objects` 显示 |
 | `#include` | **收下但不展开**：`LNK3001` 警告 |
 | `#plugin` | **登记但不加载**：`LNK3002` 警告 |
-| `#define` | **收下名字，不创建**：`LNK3003` 警告（**每一条都报**，不再只报第一条） |
+| `#define` | **真登记**：`#define 类型 名` 往资源表里记一条（`World::declared`）。类型不在资源类型表里、或这个类型没有生成函数 → `LNK2010`；缺类型或缺名字 → `LNK2009`；同名同作用域登记两次 → `LNK2001`（`LINKER.md` §5.10） |
 | `#randseed` | 读**选取方式名**（`ident` 或字符串）记进 `World::seedSource`；没写名字报 `LNK2007`；名字不在 `seedSources` 表里报 `LNK2010`。写两行就是后一行覆盖前一行；**谱面没有写数值种子的口子**（`LINKER.md` §5.11） |
 | `begin` | 数一数。多于一个 → `WM2002`；一个都没有 → `WM2001`（在 `pipeline.cpp` 补报） |
 
@@ -119,6 +119,21 @@ generateObject(hero) {
 `usePrefab` 做的就是**复制**：把预制件声明的组件逐个挂到这个对象上，参数照抄。带参数写作
 `usePrefab(模::名, 键:值…)`，只认预制件 `params` 白名单里的键，白名单外写了是错（`LINKER.md` §5.5）。
 
+**内容从哪来：生成函数。** `#define` 只登记"有什么"，一份内容都写；内容另写一句造出来：
+
+```
+#define prefab hero                       // 链接层：登记一条资源声明
+createPrefab(hero) {                      // 预处理层：造一份内容
+    attachComponent(transformer, position:(0.5, 0.5, 0))
+    attachComponent(window, size:(600, 800))
+}
+```
+
+`createPrefab` 的块与 `generateObject` 的块**长得一样**，只是挂在一张临时对象上，最后按组件拆成模板
+（`PrefabDef{name, scope, comps[]}`，每个 `PrefabComp` 带着它那几个 `组件.成员` 值）。
+块里同样只许 `attachComponent`，别的 → `WM2009`；一个组件都没有 → `LNK2012`。
+`createPrefab` 的名字写短名就是本单元，也可以写全名 `模::名`。
+
 **块里的构造是累加的**，不需要新规则：
 
 - **顺序即语义**：贴和挂都按书写顺序落到对象上，同一个键后写的覆盖先写的。
@@ -129,12 +144,19 @@ generateObject(hero) {
 **初始化一个模块时做两件事**（`#define` 在链接器那边只是登记，见 `LINKER.md` §5.10）：
 
 1. **收集**——把模块正文里由生成函数造出来的资源全收下：资源表只说"声称要有什么"，实际有什么看这里
-2. **校对**——拿收下的清单与资源表对：表里有、这里没有，错（`PRE3013`）；资源内容缺表单项，也错（`LNK2012`）
+2. **校对**——拿收下的清单与资源表对：表里有、这里没有，错（`PRE3013`）；内容有、表里没有，**警告**
+   （`LNK3004`，内容照收）；资源内容缺表单项（一个组件都没有），也错（`LNK2012`）
 
-校对在**读完全部内容之后**才做，所以 `#define` 与创建语句谁先谁后都成立，不强制顺序。
+校对在**读完全部内容之后**才做（`pre::auditResources`，紧接在 `buildObjects` 之后、查名字之前），
+所以 `#define` 与创建语句谁先谁后都成立，不强制顺序。
 这是唯一一处"缺了要报错"的地方——少了就不是这种资源了，没法替它猜；表单项之外的不补、也不猜。
 
-> v0.1 现状：`usePrefab` 还没有，符号表里也没有这个动词；`#define` 每一条都发一条 `LNK3003` 警告。
+缺表与多表**不同级**：表里写了却没造，是"说得出、拿不到"，`PRE3013` 错误；造了却没在表里写，
+东西是齐的，只是没说清，`LNK3004` 警告——收下，但要说出来。
+
+> v0.1 现状（2027-01-01 批七）：`#define` / `createPrefab` / `usePrefab` 都已落地；
+> 预制件的参数白名单还是空的（`#define` 不写内容，没有地方声明 `params`），所以 `usePrefab` 带键
+> 一律报 `WM2066`（"它不认识的键"那一条）。
 
 对象表建完就**冻结移交**：交给编译段之后，正式谱面段不能再造对象——`begin` 之后的生成动词只报 `PRE3011`。
 
@@ -150,7 +172,7 @@ generateObject(名字) {
 - 名字必须是裸标识符（`WM2008`）；重名 → `PRE2001`（两个同时存在的对象不许同名）。
 - 建骨架：`ObjectDef{name, id, line, col}`，**编号按创建顺序发放、不复用**（`World::nextId++`）。
   `basicInfo` 是对象自带的，不占 `components` 表的位置（它摘不掉，也不许挂，`PRE2010`）。
-- 块里**只许 `attachComponent`**，放别的东西 → `WM2009`。v0.1 里生成动词的块没有别的成员。
+- 块里**只许 `attachComponent` 与 `usePrefab`**，放别的东西 → `WM2009`。v0.1 里生成动词的块没有别的成员。
 
 ### 3.2 `attachComponent`
 
@@ -168,7 +190,7 @@ generateObject(名字) {
 | 第一个参数是组件名（不是数/串） | `WM2005` | |
 | 组件在组件表里 | `LNK2003` | 内核只认 `basicInfo` / `transformer` / `window` / `clock` |
 | 这个组件能挂 | `PRE2010` | `basicInfo` 挂不上，因为每个对象已经有了 |
-| 这个对象上还没挂过它 | `PRE2002` | 同组件挂两次是错 |
+| — | — | 同组件挂两次**不再是错**：块里取并集，同键后覆盖前（§3.0）。`PRE2002` 是墓碑码 |
 | 参数写成 `键:值` | `WM2006` | 组件名之后的每个参数都要带键 |
 | 键在这张组件的 `params` 或 `members` 里 | `PRE2003` | **只看名字**，类型与值域归宿主（C++） |
 | 元组给的个数不超过声明的字段数 | `WM2007` | `size:(600, 800)` 两个；多给是错 |
@@ -186,6 +208,8 @@ generateObject(名字) {
 ```
 World {
     objects   : ObjectDef{ name, id, line, col, components[], inits[{path, Value}] }
+    declared  : ResourceDecl{ name, kind, scope, line, col, created }[]   // 资源表（#define 登记的）
+    prefabs   : PrefabDef{ name, scope, comps[{component, inits[]}] }[]   // 内容（createPrefab 造的）
     nextId    : int          // 编号顺序发放、不复用
     unit      : string       // #module 的单元名
     beginCount: int
@@ -283,8 +307,8 @@ World {
 
 | 没做 | 现在的样子 | 设计在 |
 | --- | --- | --- |
-| 模块展开（`#include` / `#define` / `#plugin`） | 声明本该由链接器登记，v0.1 里由 `link::scanDirectives` 收下；只警告（`LNK3001`–`LNK3003`），不读第二个文件 | `LINKER.md` §2、§4 |
-| `usePrefab` 把预制件内容复制给对象 | 没有这个动词；`#define` 只发警告，也没有资源表 | `LINKER.md` §5.5、本节 §3.0 |
+| 模块展开（`#include` / `#plugin`） | 声明本该由链接器登记，v0.1 里由 `link::scanDirectives` 收下；只警告（`LNK3001`–`LNK3002`），不读第二个文件 | `LINKER.md` §2、§4 |
+| 预制件的参数白名单 | `#define` 不写内容，没有地方声明 `params`；`usePrefab` 带键一律 `WM2066` | `LINKER.md` §5.5、本节 §3.0 |
 | 块与块内补全（残缺宾语沿层级回溯） | 块能解析；**带修饰词的块**（`<…> { … }`）编译段照常编（作用域块，`COMPILER.md` §2.4），**什么都不带的块**报 `PRE3010` 不编译。块内继承与残缺宾语补全都归编译段（`COMPILER.md` §2.4） | `GRAMMAR.md` §4 |
 | 父子关系（`basicInfo.parent` / `children`） | 有名字、没语义，谁也不读 | `COMPONENTS.md` §1 |
 | `begin` 之后造对象 / 销毁对象 | `PRE3011` / `PRE3012` 警告，不落地 | `COMPONENTS.md`、`GRAMMAR.md` §6 |
@@ -304,7 +328,7 @@ World {
 
 | 前缀 / 段 | 主题 | 例 |
 | --- | --- | --- |
-| `PRE2001`–`PRE2013` | 对象构造与结构：重名、组件挂两次、组件没这个参数、`basicInfo` 再挂、对象不存在、组件没挂 | `PRE2002` |
+| `PRE2001`–`PRE2013` | 对象构造与结构：重名、组件没这个参数、`basicInfo` 再挂、对象不存在、组件没挂、声明了却没造 | `PRE3013` |
 | `PRE3010`–`PRE3013`（警告） | v0.1 未实现但语法收下的东西 | `PRE3010` |
 | `WM2001`–`WM2012` | 语句形状与位置：没有 `begin`、`begin` 多于一个、参数写法、宾语段数、成员名、`const` | `WM2009` |
 | `LNK2001`–`LNK2011` | 名字根本不存在 | `LNK2010` |

@@ -6,6 +6,7 @@
 #include "buffer.h"
 #include "comp.h"
 #include "defaults.h"
+#include "link.h"      // 资源类型表：缺的那一句生成函数叫什么
 #include "modifier.h"
 
 namespace wm {
@@ -20,6 +21,41 @@ const ObjectDef* World::find(std::string_view name) const {
 ObjectDef* World::find(std::string_view name) {
     for (ObjectDef& o : objects) {
         if (o.name == name) return &o;
+    }
+    return nullptr;
+}
+
+void splitQualified(std::string_view full, std::string& scope, std::string& shortName) {
+    scope.clear();
+    const size_t at = full.find("::");
+    if (at == std::string_view::npos) {
+        shortName.assign(full);
+        return;
+    }
+    scope.assign(full.substr(0, at));
+    shortName.assign(full.substr(at + 2));
+}
+
+ResourceDecl* World::findDecl(std::string_view kind, std::string_view fullName) {
+    for (ResourceDecl& d : declared) {
+        std::string scope, shortName;
+        splitQualified(fullName, scope, shortName);
+        if (scope.empty()) scope = unit;    // 短名按本单元算（LINKER.md §4）
+        if (d.kind == kind && d.name == shortName && d.scope == scope) return &d;
+    }
+    return nullptr;
+}
+
+const ResourceDecl* World::findDecl(std::string_view kind, std::string_view fullName) const {
+    return const_cast<World*>(this)->findDecl(kind, fullName);
+}
+
+const PrefabDef* World::findPrefab(std::string_view fullName) const {
+    std::string scope, shortName;
+    splitQualified(fullName, scope, shortName);
+    if (scope.empty()) scope = unit;
+    for (const PrefabDef& p : prefabs) {
+        if (p.name == shortName && p.scope == scope) return &p;
     }
     return nullptr;
 }
@@ -95,12 +131,9 @@ void attachOne(const Stmt& s, ObjectDef& obj, const SymTable& sym, std::vector<D
              "'" + *compName + "' cannot be attached: every object has it already");
         return;
     }
-    if (hasComponent(obj, *compName)) {
-        push(diags, Layer::pre, Level::error, 2002, s.line, s.col,
-             "component '" + *compName + "' is attached twice on object '" + obj.name + "'");
-        return;
-    }
-    obj.components.push_back(*compName);
+    // 同一个组件挂第二次不是错：块里取并集，同键后覆盖前（docs/PREPROCESSOR.md §3.0）。
+    // 组件名单只留一份，值按键覆盖——这样预制件贴过来之后再点一两个值才是"改写"。
+    if (!hasComponent(obj, *compName)) obj.components.push_back(*compName);
 
     for (size_t i = 1; i < s.args.size(); ++i) {
         const Arg& a = s.args[i];
@@ -124,9 +157,104 @@ void attachOne(const Stmt& s, ObjectDef& obj, const SymTable& sym, std::vector<D
                          " value(s), got " + std::to_string(a.value.items.size()));
             }
         }
-        // 记下来当"初值"：键按 组件.名字 存全，编译期查 clock.unit 这类才找得到
-        obj.inits.push_back(InitVal{*compName + "." + a.key, a.value});
+        // 记下来当"初值"：键按 组件.名字 存全，编译期查 clock.unit 这类才找得到。
+        // 同键后写的赢（`init()` 取第一条，所以就地改，不往后追加）。
+        const std::string full = *compName + "." + a.key;
+        bool covered = false;
+        for (InitVal& old : obj.inits) {
+            if (old.key == full) { old.value = a.value; covered = true; break; }
+        }
+        if (!covered) obj.inits.push_back(InitVal{full, a.value});
     }
+}
+
+// 把一个预制件的内容抄到对象上（docs/PREPROCESSOR.md §3.0：复制，不是实例）。
+// 组件缺哪个补哪个，值按键覆盖——目标对象自己写过的值不会丢。
+void applyPrefab(const Stmt& s, ObjectDef& obj, const World& world, std::vector<Diag>& diags) {
+    if (s.args.empty() || s.args[0].value.kind != VKind::ident) {
+        push(diags, Layer::wm, Level::error, 2008, s.line, s.col,
+             "usePrefab needs a prefab name");
+        return;
+    }
+    const std::string full = s.args[0].value.text;
+    const PrefabDef* p = world.findPrefab(full);
+    if (!p) {
+        push(diags, Layer::link, Level::error, 2010, s.args[0].value.line, s.args[0].value.col,
+             "no such prefab '" + full + "'");
+        return;
+    }
+    // v0.1 没有任何预制件声明参数白名单（`#define` 不写内容），所以带键就是错
+    if (s.args.size() > 1) {
+        push(diags, Layer::wm, Level::error, 2066, s.args[1].value.line, s.args[1].value.col,
+             "'usePrefab' takes a prefab name only: no prefab declares a parameter whitelist in v0.1");
+    }
+    for (const PrefabComp& c : p->comps) {
+        if (!hasComponent(obj, c.component)) obj.components.push_back(c.component);
+        for (const InitVal& iv : c.inits) {
+            bool covered = false;
+            for (InitVal& old : obj.inits) {
+                if (old.key == iv.key) { old.value = iv.value; covered = true; break; }
+            }
+            if (!covered) obj.inits.push_back(iv);
+        }
+    }
+}
+
+// createPrefab(名) { attachComponent(…) … } —— 造一份预制件的内容。
+// 块里的写法与 generateObject 一样，只是挂在一张"临时对象"上，最后按组件拆成模板。
+void buildPrefab(const Stmt& s, World& world, const SymTable& sym, std::vector<Diag>& diags) {
+    if (s.args.empty() || s.args[0].value.kind != VKind::ident) {
+        push(diags, Layer::wm, Level::error, 2008, s.line, s.col,
+             "createPrefab needs a prefab name");
+        return;
+    }
+    std::string scope, shortName;
+    splitQualified(s.args[0].value.text, scope, shortName);
+    if (scope.empty()) scope = world.unit;
+    const std::string full = scope.empty() ? shortName : scope + "::" + shortName;
+    if (world.findPrefab(full)) {
+        push(diags, Layer::pre, Level::error, 2001, s.line, s.col,
+             "prefab '" + full + "' already exists; two prefabs may not share a name");
+        return;
+    }
+
+    // 临时对象只为收集组件与初值，不进对象表、不发编号
+    ObjectDef tmp;
+    tmp.name = full;
+    if (s.block) {
+        for (const Stmt& child : s.block->body) {
+            if (!child.hasHead) {
+                push(diags, Layer::wm, Level::error, 2009, child.line, child.col,
+                     "only verbs may appear directly inside createPrefab");
+                continue;
+            }
+            if (child.head == "attachComponent") {
+                attachOne(child, tmp, sym, diags);
+            } else {
+                push(diags, Layer::wm, Level::error, 2009, child.line, child.col,
+                     "'" + child.head + "' cannot appear directly inside createPrefab");
+            }
+        }
+    }
+
+    PrefabDef p;
+    p.name  = shortName;
+    p.scope = scope;
+    p.line  = s.line;
+    p.col   = s.col;
+    for (const std::string& comp : tmp.components) {
+        PrefabComp c;
+        c.component = comp;
+        const std::string prefix = comp + ".";
+        for (const InitVal& iv : tmp.inits) {
+            if (iv.key.rfind(prefix, 0) == 0) c.inits.push_back(iv);
+        }
+        p.comps.push_back(std::move(c));
+    }
+    world.prefabs.push_back(std::move(p));
+
+    // 表里要是有这一条，就记成"已造"——两向校对（auditResources）靠它
+    if (ResourceDecl* d = world.findDecl("prefab", full)) d->created = true;
 }
 
 } // namespace
@@ -177,12 +305,20 @@ void buildObjects(const std::vector<Stmt>& stmts, World& world, const SymTable& 
                     }
                     if (child.head == "attachComponent") {
                         attachOne(child, *live, sym, diags);
+                    } else if (child.head == "usePrefab") {
+                        // 用预制件的唯一方式就在这儿：造对象的时候贴上去
+                        applyPrefab(child, *live, world, diags);
                     } else {
                         push(diags, Layer::wm, Level::error, 2009, child.line, child.col,
                              "'" + child.head + "' cannot appear directly inside generateObject");
                     }
                 }
             }
+            continue;
+        }
+
+        if (s.hasHead && s.head == "createPrefab") {
+            buildPrefab(s, world, sym, diags);
             continue;
         }
 
@@ -204,6 +340,35 @@ void buildObjects(const std::vector<Stmt>& stmts, World& world, const SymTable& 
         }
 
         if (s.hasHead && s.head == "removeObject") continue; // 第二批不落地销毁
+    }
+}
+
+void auditResources(World& world, std::vector<Diag>& diags) {
+    // 反向：表里写了、内容里没造 —— 说得出却拿不到，是错（docs/LINKER.md §5.10）
+    for (const ResourceDecl& d : world.declared) {
+        if (d.created) continue;
+        const std::string full = d.scope.empty() ? d.name : d.scope + "::" + d.name;
+        // 生成动词的名字从资源类型表里取：类型是自己声明的，别人的类型别人知道动词叫什么
+        const ResourceKindDef* rk = findResourceKind(d.kind);
+        const std::string what = (rk && rk->generator && *rk->generator)
+                                     ? std::string("a '") + d.kind + "' needs a '" + rk->generator + "'"
+                                     : std::string("a '") + d.kind + "' needs its generator";
+        push(diags, Layer::pre, Level::error, 3013, d.line, d.col,
+             "'" + full + "' is declared but nothing creates it: " + what);
+    }
+    // 正向：内容造了、表里没写 —— 收下，但说出来（等级是警告，内容照收）
+    for (const PrefabDef& p : world.prefabs) {
+        const std::string full = p.scope.empty() ? p.name : p.scope + "::" + p.name;
+        if (!world.findDecl("prefab", full)) {
+            push(diags, Layer::link, Level::warn, 3004, p.line, p.col,
+                 "prefab '" + full + "' is created but not declared: "
+                 "add '#define prefab " + p.name + "'");
+        }
+        // 一份内容总得有组件：空的内容等于没内容（LINKER.md §5.5 表项 = 组件 + 参数）
+        if (p.comps.empty()) {
+            push(diags, Layer::link, Level::error, 2012, p.line, p.col,
+                 "prefab '" + full + "' has no components: a prefab is components and the values they are given");
+        }
     }
 }
 

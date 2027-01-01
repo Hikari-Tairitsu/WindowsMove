@@ -27,6 +27,7 @@ enum class Tok {
     lbrack, rbrack,
     langle, rangle,
     colon, comma, dot,
+    coloncolon,   // `::` 限定名里隔开作用域与短名（docs/LINKER.md §4）
     assign,   // =
     arrow,    // =>
     op        // + - * / ^  （目前只在怪地方出现，先认下来）

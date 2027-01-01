@@ -422,6 +422,10 @@ animate(0ms, 900ms, expr:$cubicout(u)$0.2) => card.paint.color.a
 这种资源"——提供者能创建、能编辑这类资源，才算"提供得了"，谱面才能在 `#define` 里约定这种类型
 （`LINKER.md` §5.10）。
 
+> **v0.1 只有一个资源类型真的落地：`prefab`**（表在 `link/link.cpp` 的 `resourceKindTable`），
+> 它的生成动词是 `createPrefab`。§5.2 那四类（颜色、轮廓、字体、贴图）还是"定义先行"——
+> 写进 `#define` 一律 `LNK2010`，因为这一版没有它们的生成函数。
+
 ### 5.1 判据
 
 三条全中才是资源：

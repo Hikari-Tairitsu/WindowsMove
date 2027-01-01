@@ -86,6 +86,12 @@ SymTable kernelSymbols(std::vector<Diag>& diags) {
     // 编译期动词：不产动作，只动代词账（docs/GRAMMAR.md §3.4）
     put(t, diags, SymKind::verb, "unbindPronoun",   VerbClass::action);
 
+    // 资源（docs/PREPROCESSOR.md §3.0）：一条登记 `#define` 归链接层，
+    // 内容由生成函数造（`createPrefab`），造对象时用 `usePrefab` 贴上去。
+    // 两个都是"造东西"的动词，归生成那一类。
+    put(t, diags, SymKind::verb, "createPrefab",    VerbClass::spawn);
+    put(t, diags, SymKind::verb, "usePrefab",       VerbClass::spawn);
+
     // 窗口的三件活：绑定 / 解绑 / 自建（COMPONENTS.md §2）。
     // 绑定与解绑到点就生效、不插值，但它们是**改变窗口状态**的动作，不是生成对象；
     // 自建窗口则是真的造出一个窗口，归生成。

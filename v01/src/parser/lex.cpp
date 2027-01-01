@@ -181,7 +181,10 @@ private:
         case ']': return make(Tok::rbrack, sl, sc);
         case '<': return make(Tok::langle, sl, sc);
         case '>': return make(Tok::rangle, sl, sc);
-        case ':': return make(Tok::colon, sl, sc);
+        case ':':
+            // `::` 只在限定名里出现（`模::名`）。单独一个 `:` 仍是键值分隔。
+            if (cur() == ':') { bump(); return make(Tok::coloncolon, sl, sc); }
+            return make(Tok::colon, sl, sc);
         case ',': return make(Tok::comma, sl, sc);
         case '.': return make(Tok::dot, sl, sc);
         case '=':
@@ -227,6 +230,7 @@ const char* tokText(Tok k) {
     case Tok::langle: return "<";
     case Tok::rangle: return ">";
     case Tok::colon:  return ":";
+    case Tok::coloncolon: return "::";
     case Tok::comma:  return ",";
     case Tok::dot:    return ".";
     case Tok::assign: return "=";
