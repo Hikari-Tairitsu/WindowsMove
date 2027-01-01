@@ -108,10 +108,11 @@ chart.wmc(12,3): 错误 WM2055: animate does not take 'duration': it takes from 
 | PRE2013 | 错误 | 这个对象没挂提到的那个组件（`<clock:…>` 就说的是 `clock`） |
 | PRE3001 | 警告 | `#include` 收下但不展开（v0.1） |
 | PRE3002 | 警告 | `#plugin` 登记但不加载（v0.1） |
-| PRE3003 | 警告 | `#define` 声明但不派生（v0.1） |
+| PRE3003 | 警告 | `#define` 登记了，但不创建（v0.1 没有生成函数） |
 | PRE3010 | 警告 | 块不编译（v0.1） |
 | PRE3011 | 警告 | `begin` 之后的生成不排期（v0.1） |
 | PRE3012 | 警告 | `removeObject` 未实现（v0.1） |
+| PRE3013 | 错误 | 资源表里有、模块内容里没有创建 |
 
 ### WM · 词法、语法、编译
 
