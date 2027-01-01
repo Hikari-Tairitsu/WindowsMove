@@ -24,8 +24,10 @@ struct Ctx {
     bool      hasClock = false;
     ClockSpec clock;
     std::vector<std::vector<std::string>> outer;
-    // 代词绑定账（`into` 往里记、`unbindPronoun` 从里退）。块会复制这一层 Ctx，
-    // 所以账用 shared_ptr 指针共享：绑定是整张谱面一个账，不随块进出（docs/GRAMMAR.md §3.2）
+    // 代词绑定账（`into` 往里记、`unbindPronoun` 从里退）。**账按作用域分层**：
+    // 这份指着当前作用域的那一层（谱面层一层，每个块再开一层子账）。
+    // 进块时换成 `childScope(*ctx.pronouns)`——只抄表项 `inherits` 为真的绑定，
+    // 抄一份、不共享，所以块里解绑不动块外（docs/GRAMMAR.md §3「可继承」）
     std::shared_ptr<PronounAccounts> pronouns = std::make_shared<PronounAccounts>();
 };
 
@@ -215,29 +217,45 @@ Expansion expandPronoun(const PronounRef& r, const Ctx& ctx, Program& prog, std:
         }
     }
 
-    PronounAccount& account = ctx.pronouns->open(r.name);
+    // 账按作用域分：这里只看**当前**这一层。外层的绑定能不能看见，由表项 `inherits` 定
+    //（进块时已经抄过一遍了），所以这里不往上找（docs/GRAMMAR.md §3「可继承」）
+    const PronounAccount* account = ctx.pronouns->find(r.name);
 
     // 取哪些访问号：写了的先都查一遍（缺了就报），再**按账上原样**挑出来——
     // 位次是绑定先后，不是第二项里写的顺序（docs/GRAMMAR.md §3.3）
     std::vector<const PronounBind*> sel;
     if (r.accesses.empty()) {
-        for (const PronounBind& b : account.items) sel.push_back(&b);
+        if (account) {
+            for (const PronounBind& b : account->items) sel.push_back(&b);
+        }
     } else {
         for (const std::string& a : r.accesses) {
             bool found = false;
-            for (const PronounBind& b : account.items) {
-                if (b.access == a) { found = true; break; }
+            if (account) {
+                for (const PronounBind& b : account->items) {
+                    if (b.access == a) { found = true; break; }
+                }
             }
             if (!found) {
-                push(diags, Layer::wm, Level::error, 2076, r.line, r.col,
-                     "nothing is bound to '[" + r.name + ", " + a +
-                         "]' here: the 'into' is missing or written elsewhere");
+                if (!def->inherits && ctx.pronouns->boundOutside(r.name, a)) {
+                    // 外层绑了、这一族却没声明 inherits：改法是改表项，不是补 `into`
+                    push(diags, Layer::wm, Level::error, 2086, r.line, r.col,
+                         "'[" + r.name + ", " + a +
+                             "]' is bound outside this scope, and '" + r.name +
+                             "' does not declare 'inherits': the binding does not come into the block");
+                } else {
+                    push(diags, Layer::wm, Level::error, 2076, r.line, r.col,
+                         "nothing is bound to '[" + r.name + ", " + a +
+                             "]' here: the 'into' is missing or written elsewhere");
+                }
                 return e;
             }
         }
-        for (const PronounBind& b : account.items) {
-            for (const std::string& a : r.accesses) {
-                if (a == b.access) { sel.push_back(&b); break; }
+        if (account) {
+            for (const PronounBind& b : account->items) {
+                for (const std::string& a : r.accesses) {
+                    if (a == b.access) { sel.push_back(&b); break; }
+                }
             }
         }
     }
@@ -587,7 +605,13 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
         int pickIndex = 0;
         std::string tail;
         const VerbPlanDef* plan = s.hasHead ? findVerbPlan(s.head) : nullptr;
-        if (s.objectIsPronoun) {
+        // 方案不要宾语的那些动词（`VerbTarget::none`，编译器自己的机件，如 `unbindPronoun`）：
+        // 方括号是**它的宾语**，不是"这个位置上放一个产物"，所以不在这一层展开——
+        // 由方案自己去账上按编号退（`feature/pronouns.cpp` 的 `planUnbindPronoun`）
+        const bool pronounIsOwnArgument = plan != nullptr && plan->target == VerbTarget::none;
+        if (s.objectIsPronoun && pronounIsOwnArgument) {
+            // 什么都不做：path 留空，交给方案
+        } else if (s.objectIsPronoun) {
             double at = 0.0;
             const bool atKnown = startTimeOf(s, plan ? plan->timeCount : 0, world, ctx, at);
             const Expansion exp = expandPronoun(s.objectPronoun, ctx, prog, diags, at, atKnown);
@@ -619,6 +643,9 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
                 continue;
             }
             Ctx inner = ctx;
+            // 进块就是换一层账：外层里 `inherits` 为真的绑定抄下来，其余留在块外
+            //（docs/GRAMMAR.md §3「可继承」、§4「只有标了继承的才往下传」）
+            inner.pronouns = childScope(*ctx.pronouns);
             ClockSpec own;
             if (ownClock(s, world, own, diags)) {
                 inner.hasClock = true;

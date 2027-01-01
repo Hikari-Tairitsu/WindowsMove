@@ -12,6 +12,7 @@
 // 挑是用处的事。`random` 也不在这里洗——它只留一个标记，装载期才洗（docs/PLAYER.md §4.2）。
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,12 @@ bool orderByCompare(const PronounDef& def, std::vector<std::string>& items);
 
 // 绑定账：`into` 往这里记，`unbindPronoun` 从这里退（docs/GRAMMAR.md §3.2）。
 // 账是编译期的东西，不进 `.wmb`：产物已经落在动作里，账只是"这个名字还能用多久"。
+//
+// **账按作用域分层**（docs/GRAMMAR.md §3「可继承」）：整张谱面一层，每个块再开一层子账。
+// 进块时把外层账里、表项 `inherits` 为真的那些绑定**抄一份**给子账——这就是"下沉"。
+// 抄是抄，不是引用：子账里解绑只退它自己那份，块外那份还在；块内新绑的也留在子账里，
+// 出了块就看不见（往上不流）。所以 `inherits` 只回答"能不能往块内传"，
+// 没声明它的代词，块里看不见块外的绑定，块里绑的块外也看不见。
 struct PronounBind {
     std::string access;    // 访问号
     std::string product;   // 产物（本句宾语拼成的路径）
@@ -68,13 +75,20 @@ struct PronounAccount {
 };
 
 struct PronounAccounts {
-    std::vector<PronounAccount> list;
+    std::vector<PronounAccount>     list;
+    std::shared_ptr<PronounAccounts> parent;   // 外一层（块外）；谱面层为空
 
     PronounAccount& open(const std::string& name);          // 取这个代词的账，没有就开一个
     PronounAccount* find(const std::string& name);
     const PronounAccount* find(const std::string& name) const;
     // 按对象路径退：所有代词里、产物以这一段开头的绑定全退掉（unbindPronoun 第四档）
     size_t unbindByPrefix(const std::string& prefix);
+    // 外一层里有没有这个号（只查不抄）：给"绑在块外、而这一族没声明 inherits"报错用
+    bool boundOutside(const std::string& name, const std::string& access) const;
 };
+
+// 进块：开一层子账。外层的绑定只有表项 `inherits` 为真的才抄下来，
+// 抄下来的次序仍是账上原样（docs/COMPILER.md §2.4「下沉只按表」）
+std::shared_ptr<PronounAccounts> childScope(const PronounAccounts& parent);
 
 } // namespace wm

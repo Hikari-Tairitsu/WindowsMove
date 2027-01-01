@@ -92,8 +92,35 @@ const PronounAccount* PronounAccounts::find(const std::string& name) const {
     return nullptr;
 }
 
-size_t PronounAccounts::unbindByPrefix(const std::string& prefix) {
-    size_t removed = 0;
+bool PronounAccounts::boundOutside(const std::string& name, const std::string& access) const {
+    for (const PronounAccounts* p = parent.get(); p != nullptr; p = p->parent.get()) {
+        if (const PronounAccount* a = p->find(name)) {
+            for (const PronounBind& b : a->items) {
+                if (b.access == access) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// 进块：开一层子账。只抄表项 `inherits` 为真的那些绑定，次序仍是账上原样。
+// 抄一份而不是指着外层的账，是为了"子账里解绑不动块外那份"（docs/GRAMMAR.md §3「可继承」）。
+std::shared_ptr<PronounAccounts> childScope(const PronounAccounts& parent) {
+    auto child = std::make_shared<PronounAccounts>();
+    child->parent = std::make_shared<PronounAccounts>(parent);
+    child->parent->parent = parent.parent;      // 链往上接，不在这里复制整条链
+    for (const PronounAccount& a : parent.list) {
+        const PronounDef* def = findPronoun(a.name);
+        if (!def || !def->inherits) continue;   // 没声明就不下沉：性质是声明出来的
+        PronounAccount copy;
+        copy.name  = a.name;
+        copy.items = a.items;
+        child->list.push_back(std::move(copy));
+    }
+    return child;
+}
+
+size_t PronounAccounts::unbindByPrefix(const std::string& prefix) {    size_t removed = 0;
     for (PronounAccount& a : list) {
         auto keep = std::remove_if(a.items.begin(), a.items.end(), [&](const PronounBind& b) {
             const bool hit = b.product == prefix ||
@@ -120,7 +147,8 @@ void planUnbindPronoun(VerbCall& c) {
     if (c.stmt.objectIsPronoun) {
         const PronounRef& r = c.stmt.objectPronoun;
         if (r.name.empty()) return;             // 解析器已经报过
-        if (const PronounDef* def = findPronoun(r.name)) {
+        const PronounDef* def = findPronoun(r.name);
+        if (def) {
             for (const Arg& a : r.params) {
                 bool known = false;
                 for (const std::string& p : def->params) {
@@ -135,8 +163,25 @@ void planUnbindPronoun(VerbCall& c) {
         }
         PronounAccount* acc = c.pronouns->find(r.name);
         if (!acc || acc->items.empty()) {
-            push(c.diags, Layer::wm, Level::error, 2076, r.line, r.col,
-                 "nothing is bound to '[" + r.name + "]' here");
+            // 外层有、这一族却没声明 inherits：改法在表项，不在补 `into`（与展开那边同一条规矩）
+            bool outside = false;
+            for (const std::string& a : r.accesses) {
+                if (c.pronouns->boundOutside(r.name, a)) { outside = true; break; }
+            }
+            if (r.accesses.empty()) {
+                for (const PronounAccounts* p = c.pronouns->parent.get(); p && !outside; p = p->parent.get()) {
+                    if (p->find(r.name)) outside = true;
+                }
+            }
+            if (outside && !(def && def->inherits)) {
+                push(c.diags, Layer::wm, Level::error, 2086, r.line, r.col,
+                     "'[" + r.name +
+                         "]' is bound outside this scope, and '" + r.name +
+                         "' does not declare 'inherits': the binding does not come into the block");
+            } else {
+                push(c.diags, Layer::wm, Level::error, 2076, r.line, r.col,
+                     "nothing is bound to '[" + r.name + "]' here");
+            }
             return;
         }
         if (r.accesses.empty()) {
@@ -153,8 +198,15 @@ void planUnbindPronoun(VerbCall& c) {
                                        });
             acc->items.erase(keep, acc->items.end());
             if (!found) {
-                push(c.diags, Layer::wm, Level::error, 2076, r.line, r.col,
-                     "nothing is bound to '[" + r.name + ", " + a + "]' here");
+                if (c.pronouns->boundOutside(r.name, a) && !(def && def->inherits)) {
+                    push(c.diags, Layer::wm, Level::error, 2086, r.line, r.col,
+                         "'[" + r.name + ", " + a +
+                             "]' is bound outside this scope, and '" + r.name +
+                             "' does not declare 'inherits': the binding does not come into the block");
+                } else {
+                    push(c.diags, Layer::wm, Level::error, 2076, r.line, r.col,
+                         "nothing is bound to '[" + r.name + ", " + a + "]' here");
+                }
             }
         }
         return;

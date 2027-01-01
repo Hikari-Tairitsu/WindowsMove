@@ -8246,3 +8246,34 @@ selfwin 2/3、slide 3/3、unbind 2/6、units 4/5）；`--emit` + `--dump` 走通
 
 仍停在三岔口（上一条续三十一记的三条），等用户拍板：代词 `inherits` 的方向、
 修饰词代理要不要把解析/编译并成一遍、资源表要不要先做生成层。
+
+## 续三十三 · 批四：代词 inherits 落地（2027-01-01）
+
+口径（我按"没声明就不下沉、往上不流"落的，用户若有异议只需改一句）：
+**账按作用域分层，`inherits` 是往块内传的唯一开关。**
+
+1. `feature/pronouns.h`：`PronounAccounts` 加 `std::shared_ptr<PronounAccounts> parent;`、
+   `bool boundOutside(name, access)`（只查不抄，给 `WM2086` 用）、自由函数
+   `std::shared_ptr<PronounAccounts> childScope(const PronounAccounts&)`。
+   `PronounBind` / `PronounAccount` 形状没动；`<memory>` 是新加的 include。
+2. `feature/pronouns.cpp`：`childScope` 只抄 `findPronoun(name)->inherits` 为真的那些账，
+   次序照搬（账上原样）；`parent` 接上真实外层链。`planUnbindPronoun` 的"没绑"三处
+   改成先看一眼外层：**外层有 + 族里没声明 inherits → `WM2086`**，否则仍 `WM2076`。
+   `def` 提到函数级（原来在 `if` 里声明，`WM2086` 分支用不到）。
+3. `parser/compile.cpp`：
+   - `Ctx` 注释改成"账按作用域分层"，进块处 `inner.pronouns = childScope(*ctx.pronouns)`
+   - `expandPronoun` 改用 `find`（不再 `open`），只看当前这一层；缺号时先 `boundOutside`
+     且 `!def->inherits` 才报 `WM2086`，否则 `WM2076`
+   - **修正**：`plan->target == VerbTarget::none` 的语句（`unbindPronoun`）宾语位上的方括号
+     是**它的宾语**，不在这一层展开（以前文件层"碰巧解开"，一进块就先撞展开的 `WM2076`/`2086`）
+4. 自测 `[3c]` 加 6 条（`chain` 族 `inherits = true`）：`137 → 143`，全过。
+5. 文档：`ERRORS.md` 加 `WM2086`（§0.5 表、逐条说明、反查表、落地情况那行）、`WM2076` 那条
+   改指 `WM2086`；`GRAMMAR.md` §3「可继承」改成三个方向的表 + 落地情况第 9 条 + "还没落地"里
+   删掉 `inherits`；`LINKER.md` §5.7 落地区；`COMPILER.md` §3.1 开头重写（分层 + 方向表 +
+   `VerbTarget::none` 不展开那条界线）；`CHANGELOG.md` 批四。
+
+**留给用户的一句话**：`group` 现在**不穿块**（表项没声明 `inherits`）。你要是希望
+"块外绑的组、块里也能用"，给 `group` 的表项加 `inherits = true` 即可（一行），其余代码不用动。
+
+下一步按逻辑顺序该是修饰词代理解析（`WM2069`）——它要把解析与编译并成一遍，是架构级改动，
+我会先写一份"一遍式"的接入方案再动手。资源表/预制件卡在生成函数，排在它之后。

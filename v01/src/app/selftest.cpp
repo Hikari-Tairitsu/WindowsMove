@@ -906,6 +906,95 @@ animate(0ms, 1s, from:0, to:1) => hero.transformer.position.y into [pool, q2]
 animate(0ms, 1s, from:0, to:9) => [pool, (q1, q2)][0]
 )A", "selftest:pronoun-shape", kernel);
         t.truth("candidates that disagree in shape are WM2083", hasCode(mixedShape.diags, 2083));
+
+        // 作用域：账按块分层，外层绑定能不能进块由表项 `inherits` 定（docs/GRAMMAR.md §3「可继承」）
+        PronounDef chain;
+        chain.name     = "chain";
+        chain.target   = PronounTarget::group;
+        chain.card     = Card::many;
+        chain.compare  = "default";
+        chain.inherits = true;                    // 声明了才往下传
+        t.truth("a pronoun that inherits can be registered", registerPronoun(chain));
+
+        // 声明了 inherits：块外绑的，块里看得见
+        const Loaded intoBlock = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [chain, c1]
+{
+  animate(2s, 3s, from:0, to:9) => [chain, c1]
+} => card.transformer
+)A", "selftest:pronoun-inherit", kernel);
+        t.truth("an inheriting binding is visible inside a block",
+                errorCount(intoBlock.diags) == 0 && intoBlock.prog.tracks.size() == 2 &&
+                intoBlock.prog.tracks[1].pathText == "card.transformer.position.x");
+
+        // 没声明 inherits（`group` 就是）：块外绑的，块里看不见——WM2086，改法在表项不在 `into`
+        const Loaded notInheriting = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [group, a1]
+{
+  animate(2s, 3s, from:0, to:9) => [group, a1]
+} => card.transformer
+)A", "selftest:pronoun-no-inherit", kernel);
+        t.truth("a binding of a non-inheriting pronoun stops at the block (WM2086)",
+                hasCode(notInheriting.diags, 2086) && notInheriting.prog.tracks.size() == 1);
+
+        // 反向：块里绑的出了块就看不见（往上不流），仍报"没绑"（WM2076）
+        const Loaded outOfBlock = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+{
+  animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [chain, d1]
+} => card.transformer
+animate(3s, 4s, from:0, to:9) => [chain, d1]
+)A", "selftest:pronoun-out-of-block", kernel);
+        t.truth("a binding made inside a block does not leak out (WM2076)",
+                hasCode(outOfBlock.diags, 2076));
+
+        // 块里解绑只退子账那一份：块外那份还在，出了块照样能用
+        const Loaded unbindScope = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [chain, e1]
+{
+  unbindPronoun => [chain, e1]
+  animate(2s, 3s, from:0, to:9) => card.transformer.position.y
+} => card.transformer
+animate(4s, 5s, from:0, to:1) => [chain, e1]
+)A", "selftest:pronoun-scope-unbind", kernel);
+        t.truth("unbinding inside a block leaves the outer binding alone",
+                errorCount(unbindScope.diags) == 0 && unbindScope.prog.tracks.size() == 3 &&
+                unbindScope.prog.tracks[2].pathText == "card.transformer.position.x");
+
+        // 块里解绑之后，同一层里再解一次就是"没绑"（子账已经退了）
+        const Loaded unbindTwice = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [chain, f1]
+{
+  unbindPronoun => [chain, f1]
+  unbindPronoun => [chain, f1]
+} => card.transformer
+)A", "selftest:pronoun-scope-unbind-twice", kernel);
+        t.truth("the second unbind in the same scope is WM2076",
+                hasCode(unbindTwice.diags, 2076));
     }
 
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----

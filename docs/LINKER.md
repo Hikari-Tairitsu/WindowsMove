@@ -459,7 +459,7 @@ pronoun {
 `target = resource` 的那些还要指明表在哪：像插件把几套物理参数配成一张表，代词里写的是"用表里哪一条"。
 这时候名字查两次的规矩与 `handler.entry` 一样：代词名查符号表，表项名查提供者的表。
 
-> **v0.1 落地情况（2027-01-01）**：这张表已经是一张真表——`feature/pronouns.h` 的 `PronounDef`
+> **v0.1 落地情况（2027-01-01，批三 + 批四）**：这张表已经是一张真表——`feature/pronouns.h` 的 `PronounDef`
 > 与 `findPronoun` / `registerPronoun`；内核只装 `group` 一族，别的由 `registerPronoun` 添，
 > 一名一主（重名登记失败）。符号表那侧（`common/sym.cpp` 的 `kernelSymbols`）遍历这张表把名字登记成
 > `SymKind::pronoun`，所以"这个名字能不能用"仍在链接层。
@@ -468,8 +468,10 @@ pronoun {
 > 零动作、只退账（`feature/pronouns.cpp` 的 `planUnbindPronoun`）。
 > `compare` 的四档与 `compareModes` 同理：`none` / `default` / `random` 是保留名，模式名走表项 `modes`
 > 里登记的 C++ 函数；`random` 只标记，次序由装载期定（`PLAYER.md` §4.3）。
-> 没落地的是 `inherits`（作用域继承，账现在是整张谱面一个）与 `target = object / action / resource` 三族
-> （它们才让 `WM2072` / `WM2075` 有东西可查）。
+> **`inherits` 也落了**：账按作用域分层（谱面一层、每块一层），进块只抄 `inherits` 为真的绑定，
+> 块内解绑只退子账，块内新绑的不出块；"绑在块外、族里没声明 `inherits`"报 `WM2086`
+> （`GRAMMAR.md` §3「可继承」、`COMPILER.md` §3.1）。`repeat` 同规矩，两者都是可选性质，不写就没有。
+> 还没落的只剩 `target = object / action / resource` 三族（它们才让 `WM2072` / `WM2075` 有东西可查）。
 
 ### 5.8 判据靠哪些字段
 
