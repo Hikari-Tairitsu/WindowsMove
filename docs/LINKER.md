@@ -298,7 +298,7 @@ component {
 prefab {
   name, owner(单元), version, kind=prefab,
   components : [ { name, params? } ]           // 复制时贴过去的组件与参数
-  params     : [ { key, type, default } ]      // 白名单：复制时允许被改写哪些键
+  params     : [ { key, type, default } ]      // 白名单：复制时允许被改写哪些键（这是文档的形状描述，谱面里给值用 `=`）
   abstract   : bool                            // 只能被 usePrefab 引用，不能当对象用
 }
 ```
