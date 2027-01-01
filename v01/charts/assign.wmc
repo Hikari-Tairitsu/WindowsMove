@@ -1,0 +1,34 @@
+// assign.wmc：到点就改（`=()=`）——分量、布尔、字符串几写法；时刻照语句的时间口径
+// 换算（不带后缀是 ms，`bt` 跟 clock 拍走）；同一刻写两次，后写的赢。
+// 记法：`路径 =()= 时刻 值`——括号里永远是空的，时刻跟在 `=()=` 后面。
+// 注意：整体（`position` 这种结构）不能一次全写，只认单个成员（`WM2057` / `WM2058`，
+// `COMPILER.md` §2.8）——三个分量各写一条。
+
+#lang 1
+
+generateObject(card){
+  attachComponent(transformer, position:(0.1, 0.1, 0))
+  attachComponent(window, size:(300, 400), ifShow:false)
+}
+
+begin
+
+// 三个分量各一条
+card.transformer.position.x =()= 1s 0.3
+card.transformer.position.y =()= 1s 0.5
+card.transformer.position.z =()= 1s 0
+
+// 单个分量（覆盖上一条）
+card.transformer.position.x =()= 1500 0.9
+
+// 布尔量只能这么改（animate 插不进去）
+card.window.ifShow =()= 2s true
+card.window.ifShow =()= 2500 false
+
+// 字符串同样只能改
+card.window.targetTitle =()= 3s "wm01test"
+card.window.ifBind =()= 3s true
+
+// 省略后缀就是 ms；同一刻写两次，后写的赢
+card.transformer.position.y =()= 3200 0.7
+card.transformer.position.y =()= 3200 0.2

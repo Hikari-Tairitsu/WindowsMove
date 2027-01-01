@@ -1,0 +1,15 @@
+// seed.wmc：约定区声明种子的**选取方式**（不是值）。
+// `entropy` 取系统熵源；一次播放只取一次，同一个种子喂给所有 `compare: random` 的组。
+
+#lang 1
+#randseed entropy
+
+generateObject(card){
+  attachComponent(transformer, position:(0.2, 0.5, 0))
+  attachComponent(window, size:(300, 400))
+}
+
+begin
+
+animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+animate(1s, 2s, from:0, to:1) => card.window.size.width

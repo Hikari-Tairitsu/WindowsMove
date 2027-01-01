@@ -27,7 +27,7 @@
 
 namespace {
 
-const char* kVersion = "0.1.0-batch9";
+const char* kVersion = "0.1.0-batch10";
 
 using wm::Loaded;
 using wm::loadChart;
@@ -287,7 +287,7 @@ int countWarnings(const std::vector<wm::Diag>& diags) {
 }
 
 void usage() {
-    std::printf("wm01 %s - WindowsMove v0.1, batch 9 (sampled tables)\n\n", kVersion);
+    std::printf("wm01 %s - WindowsMove v0.1, batch 10 (sampled tables)\n\n", kVersion);
     std::printf("  wm01 --check <file.wmc>              lex, parse, objects, names, compile\n");
     std::printf("  wm01 --compile <file.wmc>            dump objects / init / tracks / events\n");
     std::printf("  wm01 --at <ms[,ms…]> <file.wmc>      sample every parameter at those times\n");

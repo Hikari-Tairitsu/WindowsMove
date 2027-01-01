@@ -1,0 +1,39 @@
+// blocks.wmc：块内补全与块级修饰词。
+// 块里的宾语可以残缺，沿层级往外拼；块头写的时间基准管住整块的语句。
+
+#lang 1
+
+generateObject(card){
+  attachComponent(transformer, position:(0.2, 0.2, 0))
+  attachComponent(window, size:(300, 400))
+}
+
+generateObject(metro){
+  attachComponent(clock, bpm:150)
+}
+
+begin
+
+// 两层块：最里层只写 `position.x`，先拼 transformer 再拼 card
+{
+  {
+    animate(0, 1s, from:0, to:1) => position.x
+  } => transformer
+} => card
+
+// 块头写时间基准：整块用 metro 的拍（150bpm，一拍 400ms），4b = 1600ms
+<clock:metro> {
+  animate(0b, 4b, from:0, to:0.8) => card.transformer.position.y
+} => card
+
+// 块里的完整宾语不受影响：它就是它自己，不加前缀
+{
+  animate(2s, 3s, from:0.8, to:0.4) => card.transformer.position.y
+} => card
+
+// 块里再写一个自己的时间基准：内层盖外层
+<clock:metro> {
+  {
+    animate(0b, 2b, from:0, to:1) => card.window.size.height
+  } => card
+} => card

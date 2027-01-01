@@ -317,6 +317,71 @@ unbindWindow(3s) => card.window
         t.near("spawn stretches the play length", programDuration(L.prog), 3000.0);
     }
 
+    // ---- 1c. 赋值的两个边界：只能写成员、成员只装一个值 ----
+    std::printf("[1c] assignment targets\n");
+    {
+        // 整体（`position` 这种结构）不能一次全写：一个成员只装一个值，元组不是"一个值"
+        const Loaded whole = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0.2, 0.8, 0))
+}
+begin
+card.transformer.position =()= 1s (0.3, 0.5, 0)
+)A", "selftest:assign-whole", kernel);
+        t.truth("assigning a whole structure is WM2058",
+                hasCode(whole.diags, 2058) && errorCount(whole.diags) == 1);
+
+        // 整个组件更不行：它不是成员
+        const Loaded comp = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0.2, 0.8, 0))
+}
+begin
+card.transformer =()= 1s 0.3
+)A", "selftest:assign-component", kernel);
+        t.truth("assigning a whole component is WM2057",
+                hasCode(comp.diags, 2057) && errorCount(comp.diags) == 1);
+
+        // 一个成员只装一个值
+        const Loaded many = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0.2, 0.8, 0))
+}
+begin
+card.transformer.position.x =()= 1s 0.3 0.5
+)A", "selftest:assign-many", kernel);
+        t.truth("two values for one member is WM2058",
+                hasCode(many.diags, 2058) && errorCount(many.diags) == 1);
+
+        // 三个分量各写一条就是"整体"的正解；同一刻写两次，后写的赢
+        const Loaded parts = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0.2, 0.8, 0))
+  attachComponent(window, size:(300, 400), ifShow:false)
+}
+begin
+card.transformer.position.x =()= 1s 0.3
+card.transformer.position.y =()= 1s 0.5
+card.transformer.position.z =()= 1s 0
+card.transformer.position.x =()= 1s 0.9
+card.window.ifShow =()= 2s true
+card.window.targetTitle =()= 3s "wm01test"
+)A", "selftest:assign-parts", kernel);
+        t.truth("three parts compile clean", errorCount(parts.diags) == 0);
+        t.near("later assignment wins at the same instant",
+                valOf(parts.prog, 1000.0, "card.transformer.position.x").num, 0.9);
+        t.truth("a boolean switches at its instant",
+                valOf(parts.prog, 2000.0, "card.window.ifShow").kind == ValKind::boo &&
+                    valOf(parts.prog, 2000.0, "card.window.ifShow").boo);
+        t.truth("a string switches at its instant",
+                valOf(parts.prog, 3000.0, "card.window.targetTitle").kind == ValKind::text &&
+                    valOf(parts.prog, 3000.0, "card.window.targetTitle").text == "wm01test");
+    }
+
     // ---- 2. 表达式：t / u、平移、夹取、到点就改 ----
     std::printf("[2] expressions\n");
     {
