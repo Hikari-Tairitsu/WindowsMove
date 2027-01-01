@@ -362,7 +362,7 @@ pronoun {
   name, owner, version, kind = pronoun,
   target : object | component | member | path | resource | group | mark   // 能指代什么
   card   : one | many                                                    // 单个还是多个
-  order  : set | seq                                                     // 仅 card = many 时必要
+  order  : set | seq                                                     // 可选性质：写了才有，不写就没有
   inherits : bool                                                        // 能否下沉到块内 —— 待定
   consume  : 通道名                                                       // 谁来解引用
 }
@@ -372,12 +372,16 @@ pronoun {
 | --- | --- | --- |
 | `target` | 是 | 值的域。它同时决定**去哪张表查**和**哪个阶段才查得到**：`object` 要等对象表（运行期），`resource` 编译期就在。这两件事不能混 |
 | `card` | 是 | `one` 只许写一项；`many` 允许 `[k:v1, v2]` |
-| `order` | `card = many` 时必填 | `set` = 无序集合（`group` 就是），`seq` = 有序表。不填就等于把"多个"的含义留给消费者各自解释 |
+| `order` | 否 | **可选性质**：`set` = 无序集合（`group` 就是），`seq` = 有序表。**不写就是没有这个性质**——多个项之间不保证任何顺序，消费方不得依赖。想要顺序，就得在这里声明出来 |
 | `inherits` | 否 | 能不能像修饰词那样下沉到块内。**未定**，先留着 |
 | `consume` | 是 | 解引用归谁。解析器只读成"键 + 原文"，不查表、不解引用（`COMPILER.md` §1.3） |
 
-**两个问题管两类错，不是一个**：值域不符（`target` 对不上）与基数不符（`card` / `order` 对不上）
-是两种不同的改法，将来各报一条码，不合并。
+**两个问题管两类错，不是一个**：值域不符（`target` 对不上）与基数不符（`card` 对不上）
+是两种不同的改法，将来各报一条码，不合并。`order` 不是"基数"的一部分——它是可选性质，
+写了是加分，不写不是错。
+
+**可选字段都是性质声明**：`inherits`、`order` 这一类，**没写就是没有这个性质**，
+不靠默认值、不靠推断。表里说是真才传、才有序——`inherits` 已经是这么办的（§5.6），`order` 与它同规矩。
 
 内核自带的只有 `group`：`target = group, card = many, order = set`，语义是"一批语句共享一条时间轴"。
 插件也可以声明自己的代词，比如物理插件要 `[body:ground]`——它就按上表登记，语义归它自己的通道解释。
