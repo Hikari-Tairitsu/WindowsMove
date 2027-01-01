@@ -26,7 +26,8 @@ std::string joinPath(const std::vector<std::string>& parts, size_t from) {
 } // namespace
 
 void planAnimate(VerbCall& c) {
-    const std::vector<std::string>& path = c.stmt.objectPath;
+    // 宾语已经补全过（块里的残缺宾语到这里是完整的）：只认这一条，不看 stmt.objectPath
+    const std::vector<std::string>& path = c.objectPath;
 
     if (path.size() < 2) {
         push(c.diags, Layer::wm, Level::error, 2050, c.stmt.line, c.stmt.col,

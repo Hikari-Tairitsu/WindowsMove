@@ -540,6 +540,56 @@ begin
         t.truth("a bare block is PRE3010 and produces nothing",
                 hasCode(bareBlock.diags, 3010) && bareBlock.prog.tracks.empty());
 
+        // 块内补全：块里的残缺宾语由外层块宾语补成完整宾语（GRAMMAR §2）
+        const Loaded complete1 = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+{
+  animate(0ms, 1s, from:0, to:1) => .position.x
+} => card.transformer
+)A", "selftest:completion", kernel);
+        t.truth("a partial object is completed by the enclosing block",
+                errorCount(complete1.diags) == 0 && complete1.prog.tracks.size() == 1 &&
+                !complete1.prog.tracks.empty() &&
+                complete1.prog.tracks[0].pathText == "card.transformer.position.x");
+
+        // 完整宾语在块里不受影响，绝不加前缀（先判完整，再谈补全）
+        const Loaded complete2 = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+  attachComponent(window, size:(100, 100))
+}
+begin
+{
+  animate(0ms, 1s, from:0, to:1) => card.window.size.height
+} => card.transformer
+)A", "selftest:completion-complete", kernel);
+        t.truth("a complete object inside a block stays as written",
+                errorCount(complete2.diags) == 0 && complete2.prog.tracks.size() == 1 &&
+                !complete2.prog.tracks.empty() &&
+                complete2.prog.tracks[0].pathText == "card.window.size.height");
+
+        // 一路回溯也拼不出来：WM2070（块自己没给宾语，外层也没有）
+        const Loaded noPrefix = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(metro){
+  attachComponent(clock, bpm:60)
+}
+begin
+<clock:metro> {
+  animate(0ms, 1s, from:0, to:1) => .position.x
+}
+)A", "selftest:completion-fail", kernel);
+        t.truth("an uncompletable partial object is WM2070",
+                hasCode(noPrefix.diags, 2070) && noPrefix.prog.tracks.empty());
+
         // 登记了却不生效的修饰词：明说它不改变结果（WM3015）
         const Loaded inertMod = loadSource(R"A(
 #lang 1

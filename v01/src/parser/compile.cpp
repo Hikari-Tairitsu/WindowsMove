@@ -17,9 +17,11 @@ namespace {
 
 // 三层栈的"块层"（docs/COMPILER.md §2.4）：块头 `<clock:…>` 定下的时间基准，
 // 往下传给块内语句；语句自己写了一个就盖掉它（跨层覆盖，不拼接）。
+// `outer` 是外层各块的宾语（从外到内，末尾是最内层），只管残缺宾语的补全（GRAMMAR §2）。
 struct Ctx {
     bool      hasClock = false;
     ClockSpec clock;
+    std::vector<std::vector<std::string>> outer;
 };
 
 // 本句自己写的 `<clock:…>`：有就填 out 并返回 true。
@@ -120,11 +122,37 @@ std::string joinPath(const std::vector<std::string>& parts, size_t from) {
     return out;
 }
 
-void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector<Diag>& diags,
-                   const Ctx& ctx) {
-    if (s.objectPath.size() < 3) {
+// 「完整」只有一个判据：第一段落地在一件东西上（对象名），后面每段在上一段的成员表里查
+// （GRAMMAR §2）。段数不参与判断——`arm.hand.fill` 完整，`transformer.angle` 残缺。
+bool isCompleteObject(const std::vector<std::string>& path, const World& world) {
+    return !path.empty() && world.find(path[0]) != nullptr;
+}
+
+// 块内补全：从最内层往外试，把所在块的宾语拼在残缺宾语**内侧**，拼出完整宾语就收，
+// 不再往外看（近者优先，遮蔽而非歧义）。一直试到最外层都拼不出来才是错（WM2070）。
+// 拼出来完整但那里没这个成员，是后面查成员的事——这里不继续往外试（不替作者猜）。
+bool resolveObjectPath(const std::vector<std::string>& path, const Ctx& ctx, const World& world,
+                       std::vector<std::string>& out, std::vector<Diag>& diags, const Stmt& s) {
+    out.clear();
+    if (path.empty()) return true;                       // 没写宾语
+    if (isCompleteObject(path, world)) { out = path; return true; }
+    for (auto it = ctx.outer.rbegin(); it != ctx.outer.rend(); ++it) {
+        if (it->empty()) continue;
+        std::vector<std::string> cand = *it;
+        cand.insert(cand.end(), path.begin(), path.end());
+        if (isCompleteObject(cand, world)) { out = std::move(cand); return true; }
+    }
+    push(diags, Layer::wm, Level::error, 2070, s.line, s.col,
+         "the object '" + joinPath(path, 0) + "' in this block cannot be completed: no enclosing "
+         "block names an object");
+    return false;
+}
+
+void compileAssign(const Stmt& s, const std::vector<std::string>& path, const World& world,
+                   Program& prog, std::vector<Diag>& diags, const Ctx& ctx) {
+    if (path.size() < 3) {
         push(diags, Layer::wm, Level::error, 2057, s.line, s.col,
-             "'=()=' targets one member: '" + joinPath(s.objectPath, 0) + "'");
+             "'=()=' targets one member: '" + joinPath(path, 0) + "'");
         return;
     }
     if (!s.hasAssignTime) {
@@ -155,25 +183,26 @@ void compileAssign(const Stmt& s, const World& world, Program& prog, std::vector
         return;
     }
 
-    emitSet(prog, at, joinPath(s.objectPath, 0), std::move(v), s);
+    emitSet(prog, at, joinPath(path, 0), std::move(v), s);
 }
 
 // 动作动词的通用前置：解析器只做与具体功能无关的四件事——宾语分段（第一段对象、
 // 第二段组件、后面是成员）、对象存在、组件挂着、（按方案声明的个数）把位置参数
 // 换算成绝对时刻，外加把值是 `$…$` 的参数解析成表达式。剩下的全交给 feature 的方案。
-void runVerbPlan(const Stmt& s, const World& world, const SymTable& sym, Program& prog,
-                 std::vector<Diag>& diags, const VerbPlanDef& plan, const Ctx& ctx) {
-    VerbCall call{s, world, {}, {}, {}, 0.0, {}, {}, {}, {}, prog, diags};
+void runVerbPlan(const Stmt& s, const std::vector<std::string>& path, const World& world,
+                 const SymTable& sym, Program& prog, std::vector<Diag>& diags,
+                 const VerbPlanDef& plan, const Ctx& ctx) {
+    VerbCall call{s, world, path, {}, {}, {}, 0.0, {}, {}, {}, {}, prog, diags};
 
-    if (s.objectPath.size() >= 2) {
-        call.object    = s.objectPath[0];
-        call.component = s.objectPath[1];
-        call.rest.assign(s.objectPath.begin() + 2, s.objectPath.end());
+    if (path.size() >= 2) {
+        call.object    = path[0];
+        call.component = path[1];
+        call.rest.assign(path.begin() + 2, path.end());
     }
 
     if (plan.target == VerbTarget::component) {
         // 宾语必须正好「对象.组件」，且组件就是方案登记的那个（解析器不认识组件名）
-        if (s.objectPath.size() != 2 || call.component != plan.component) {
+        if (path.size() != 2 || call.component != plan.component) {
             push(diags, Layer::wm, Level::error, 2063, s.line, s.col,
                  "'" + s.head + "' targets the '" + plan.component + "' component: '=> obj." +
                      plan.component + "'");
@@ -192,7 +221,7 @@ void runVerbPlan(const Stmt& s, const World& world, const SymTable& sym, Program
         }
     } else {
         // member：宾语够长时先把前两段查掉；不够长的由方案自己报它的码（WM2050 / WM2053）
-        if (s.objectPath.size() >= 2) {
+        if (path.size() >= 2) {
             const ObjectDef* obj = world.find(call.object);
             if (!obj) {
                 push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
@@ -273,44 +302,45 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
 
         warnUnappliedModifiers(s, sym, diags);
 
+        // 宾语先解一遍：完整的原样用；残缺的由外层各块的宾语补全（GRAMMAR §2 块内补全）。
+        // 补不出来就是 WM2070，这一句不再往下走。
+        std::vector<std::string> path;
+        if (!resolveObjectPath(s.objectPath, ctx, world, path, diags, s)) continue;
+
         if (s.block) {
+            // 块分三种：
+            //   什么都没有的块（无修饰词、无块头、无宾语）——没东西可做，PRE3010
+            //   带修饰词 / 带宾语的块——只是个作用域：块头的默认值下沉，宾语给块内当补全的前缀
+            //   带块头语句的块——块体先编（用它的宾语当前缀），块头那一句最后归约
+            //      （宾语写在 `}` 之后，所以外层动作提交得晚；顺序按时刻、同刻按书写序，不重排）
+            const bool bare = s.mods.empty() && !s.hasHead && !s.isAssign && path.empty();
             if (s.block->body.empty()) {
                 push(diags, Layer::wm, Level::warn, 3010, s.line, s.col,
                      "an empty block does nothing in v0.1");
-                if (s.hasHead) continue;
-            }
-            if (!s.hasHead && !s.isAssign) {
-                // 块语句本身：裸块不编（v0.1）；带修饰词的块把块头当块内默认值，块体照编
-                if (s.mods.empty()) {
-                    push(diags, Layer::wm, Level::warn, 3010, s.line, s.col,
-                         "bare blocks are not compiled in v0.1");
-                    continue;
-                }
-                Ctx inner = ctx;
-                ClockSpec own;
-                if (ownClock(s, world, own, diags)) {
-                    inner.hasClock = true;
-                    inner.clock     = own;
-                }
-                compileBody(s.block->body, world, sym, prog, diags, true, inner);
+            } else if (bare) {
+                push(diags, Layer::wm, Level::warn, 3010, s.line, s.col,
+                     "bare blocks are not compiled in v0.1");
                 continue;
             }
-            // 带块头的语句：块体是"残缺宾语"那一套，v0.1 不编（WM3016），块头照常归约
-            const Stmt& at = s.block->body.empty() ? s : s.block->body.front();
-            push(diags, Layer::wm, Level::warn, 3016, at.line, at.col,
-                 "the block body of '" + (s.hasHead ? s.head : std::string("=()=")) +
-                     "' is not compiled in v0.1");
+            Ctx inner = ctx;
+            ClockSpec own;
+            if (ownClock(s, world, own, diags)) {
+                inner.hasClock = true;
+                inner.clock     = own;
+            }
+            if (!path.empty()) inner.outer.push_back(path);
+            compileBody(s.block->body, world, sym, prog, diags, true, inner);
         }
 
         if (s.isAssign) {
-            compileAssign(s, world, prog, diags, ctx);
+            compileAssign(s, path, world, prog, diags, ctx);
             continue;
         }
         if (s.hasHead) {
             // 自带方案的动词一律交出去：解析器只做前置检查与时刻换算，
             // 一个动词归约成几条动作由方案自己定（docs/FEATURES.md、WMB.md §0.1）
             if (const VerbPlanDef* plan = findVerbPlan(s.head)) {
-                runVerbPlan(s, world, sym, prog, diags, *plan, ctx);
+                runVerbPlan(s, path, world, sym, prog, diags, *plan, ctx);
                 continue;
             }
             const Sym* v = sym.find(s.head, SymKind::verb);

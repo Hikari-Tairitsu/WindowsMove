@@ -123,6 +123,9 @@ private:
 
     std::vector<std::string> parsePath() {
         std::vector<std::string> parts;
+        // 开头的 `.` 是"这条宾语是残缺的、从这一段的上一层接"（GRAMMAR §2 块内补全）。
+        // 补全由读语句的那一层做，解析器只把点吃掉——它不查值域、也不拼前缀
+        accept(Tok::dot);
         if (!is(Tok::ident)) {
             err(1032, cur(), "expected a name");
             return parts;

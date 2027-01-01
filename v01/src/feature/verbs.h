@@ -33,6 +33,9 @@ enum class VerbTarget { component, member };
 struct VerbCall {
     const Stmt&              stmt;
     const World&             world;
+    // 宾语（**已经补全的**）：块里写残缺宾语时，缺的那一截由外层块的宾语补上，方案这边只看完整宾语。
+    // 与 stmt.objectPath 的差别只有这一处，方案用这条就够，谁也不用知道补全这回事
+    std::vector<std::string> objectPath;
     std::string              object;       // 宾语第一段：对象名
     std::string              component;    // 宾语第二段：组件名
     std::vector<std::string> rest;         // target == member 时，成员那几段

@@ -230,11 +230,16 @@ const Field* resolveMemberPath(const ComponentSchema& schema, const std::vector<
     return f;
 }
 
-void checkObjectPath(const Stmt& s, World& world, std::vector<Diag>& diags, bool isAssignTarget) {
+void checkObjectPath(const Stmt& s, World& world, std::vector<Diag>& diags, bool isAssignTarget,
+                     bool nested) {
     if (!s.hasObject || s.objectPath.empty()) return;
 
     const ObjectDef* obj = world.find(s.objectPath[0]);
     if (!obj) {
+        // 第一段没落在对象上 = 残缺宾语（`transformer.angle`、`.position`）。
+        // 块里允许，缺的那一截等块读完由编译段补（补不成报 WM2070，GRAMMAR §2）；
+        // 块外就是错——不完整，不是"找不到"。
+        if (nested) return;
         push(diags, Layer::pre, Level::error, 2011, s.line, s.col,
              "no such object '" + s.objectPath[0] + "'");
         return;
@@ -261,7 +266,10 @@ void checkObjectPath(const Stmt& s, World& world, std::vector<Diag>& diags, bool
 
 void checkNames(const std::vector<Stmt>& stmts, World& world, const SymTable& sym,
                 std::vector<Diag>& diags) {
-    walkAll(stmts, [&](const Stmt& s) {
+    // nested = 这条语句在某个块里（块里的残缺宾语可以补，块外不行）
+    std::function<void(const std::vector<Stmt>&, bool)> walk = [&](const std::vector<Stmt>& list,
+                                                                  bool nested) {
+      for (const Stmt& s : list) {
         // 赋值语句没有 head（它以路径开头），但宾语照样要查
         if (s.hasHead && s.head.rfind('#', 0) != 0 && s.head != "begin") {
             const Sym* v = sym.find(s.head, SymKind::verb);
@@ -280,8 +288,11 @@ void checkNames(const std::vector<Stmt>& stmts, World& world, const SymTable& sy
         }
 
         // 赋值的目标是 const 就不能写；宾语同理只读不写
-        checkObjectPath(s, world, diags, s.isAssign);
-    });
+        checkObjectPath(s, world, diags, s.isAssign, nested);
+        if (s.block) walk(s.block->body, true);
+      }
+    };
+    walk(stmts, false);
 }
 
 } // namespace wm
