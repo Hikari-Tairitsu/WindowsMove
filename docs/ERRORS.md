@@ -103,6 +103,7 @@ chart.wmc(12,3): 错误 WM2055: animate does not take 'duration': it takes from 
 | LNK2012 | 错误 | 资源缺表单项（预制件一个组件都没有） |
 | LNK2013 | 错误 | ~~表项自相矛盾（`order: set` 又登记 `compare`）~~ 已撤（墓碑，不复用） |
 | LNK2014 | 错误 | `compare` 写了不认识的名字（不是 `none` / `default`，也不在本表项 `compareModes` 里） |
+| LNK2015 | 错误 | 修饰词的值不合表项 `value` 一栏（该有值没给、不该有值写了、形状不对、`enum` 不在清单里） |
 | LNK3001 | 警告 | `#include` 收下但不展开（v0.1） |
 | LNK3002 | 警告 | `#plugin` 登记但不加载（v0.1） |
 | LNK3003 | 警告 | ~~`#define` 登记了但不创建~~ 已撤（墓碑：批七起 `#define` 真登记，内容由 `createPrefab` 造） |
@@ -204,7 +205,7 @@ chart.wmc(12,3): 错误 WM2055: animate does not take 'duration': it takes from 
 | WM2058 | 错误 | `=()=` 只能写一个值（数 / `true` / `false` / 字符串） |
 | WM2059 | 错误 | `animate` 不能同时给 `expr` 与 `from`/`to` |
 | WM2060 | 错误 | 时间单位不认识 |
-| WM2061 | 错误 | `<组件:…>` 后面没有对象名（当前只有 `<clock:…>` 一种时间基准） |
+| WM2061 | 错误 | ~~`<组件:…>` 后面没有对象名~~ 已撤（墓碑，不复用）：值域改由修饰词表项 `value` 一栏判，报 `LNK2015` |
 | WM2062 | 错误 | 时刻不是数字 |
 | WM2063 | 错误 | 动作动词的宾语不是「对象.组件」，或指错了组件（要哪个组件由动词方案登记） |
 | WM2064 | 错误 | ~~`ifBind:true` 但没给 `targetTitle`~~ 已撤（墓碑，不复用） |
@@ -911,6 +912,24 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 （谱面引用的名字查不到），不是 `LNK2014`——`LNK2014` 只管表项自己填的取值。
 修法也一样是"改引用或补登记"（`LINKER.md` §5.11）。
 
+### LNK2015 · 修饰词的值不合表项 `value` 一栏
+
+修饰词表项有一栏 `value`（`LINKER.md` §5.6）：`none` / `scalar` / `enum` / `text` / `ref` / `pair` / `raw`。
+谱面在 `<名:值>` 里写下的东西形状不对，或该写没写、不该写写了，就是这一条。
+
+- 说明：`'<clock>' cannot take this value: it takes one name`、
+  `'<speed>' cannot take this value: 'medium' is not one of the values this modifier knows`、
+  `'<tidy>' cannot take this value: it takes no value`、`'<clock>' needs a value: one name`
+- 修法：照这一栏写成对的样子——`ref` 写一个名字、`pair` 写 `(a, b)`、`enum` 写清单里的字、
+  `none` 干脆不写冒号。清单在哪：表项 `enumItems`（`feature/modifier.cpp`）
+- 检查时机：**链接期**（`pre::checkNames`，名字认得了、值的形状也读得出来）
+- **与 `PRE2011` / `PRE2013` 的界线**：这条只判**形状**；"那个名字有没有"是越界，归预处理——
+  `<clock:hero>` 里 `hero` 没建出来报 `PRE2011`，没挂 `clock` 报 `PRE2013`。改法不同（一个是换写法，
+  一个是补对象 / 补组件），所以不并成一条
+- **与 `WM2061` 的关系**：`WM2061`（"`<clock:…>` 后面不是对象名"）是这条的前身，批十之后撤成墓碑；
+  同一件事只报一处，再不复用那个号
+- 与 `LNK2008`（`scope` 写错位置）的界线：那条是"挂错了地方"，这条是"值写错了样子"
+
 ### WM3 段 · 数字、单位与各类范围
 
 `WM3001` **不是数字**。要求数字的字段拿到了非数字，常见于把颜色、名字、括号塞进了数值位。
@@ -1585,6 +1604,9 @@ idle.wmc(1,9): 建议 PRE3008: “easings(1.0)”: 声明了它，这份谱面�
 | 只能挂一句的修饰词写成了块头，或者只能挂块的写在单句上 | `LNK2008` |
 | 写了 `only:`（收下但不筛，只是提醒） | `WM3017` |
 | 代词 `compare` 写了个名字，表项却没登记这个比较模式 | `LNK2014` |
+| `<修饰词:…>` 的值不是这一栏要的样子（该给没给 / 不该给给了 / 形状或清单不对） | `LNK2015` |
+| `<clock:hero>` 的 `hero` 是这个版本的修饰词表项要的那个形状，但 `hero` 压根没建出来 | `PRE2011` |
+| `<clock:hero>` 的 `hero` 建出来了，却没挂 `clock` 组件 | `PRE2013` |
 | 谱面 `#randseed` 写的选取方式名不在 `seedSources` 里 | `LNK2010` |
 | `#randseed` 的选取方式名在 `.wmb` 里，本机却没装提供它的插件 | 加载期，码待定 |
 | 写了 `#nosuchdirective`，说“没有这个指令” | `LNK2004` |

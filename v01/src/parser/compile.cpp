@@ -34,15 +34,12 @@ struct Ctx {
 
 // 一条 `<clock:…>` 解成时间基准：写坏了也算"这一层就此定死"，不再往下看成继承来的那个
 // （错已经说过了）。`quiet` = 块层那条已经在进块那一刻报过，块内每句借它时不再重复报。
+//
+// 值是不是一个名字，链接层已按表判过（LNK2015，`feature/modifier.h` 的 `ModValue::ref`），
+// 所以这一层不再自己判形状，只认"不是名字就跳过"——不再重复报一遍同一件事。
 bool timeBaseOfMod(const Modifier& m, const World& world, ClockSpec& out,
                    std::vector<Diag>& diags, bool quiet) {
-    if (!m.hasValue || m.value.kind != VKind::ident) {
-        if (!quiet) {
-            push(diags, Layer::wm, Level::error, 2061, m.line, m.col,
-                 "'<" + m.name + ":…>' needs an object name");
-        }
-        return true;
-    }
+    if (!m.hasValue || m.value.kind != VKind::ident) return true;
     const ObjectDef* obj = world.find(m.value.text);
     if (!obj) {
         if (!quiet) {

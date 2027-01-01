@@ -25,21 +25,25 @@ std::vector<ModifierDef>& table() {
         clock.name     = "clock";
         clock.inherits = true;      // 块前的 <clock:…> 下沉进块（COMPILER.md §2.4）
         clock.scope    = "both";
+        clock.value    = ModValue::ref;   // 只收一个对象名：时间基准从那个对象身上取
         t->push_back(clock);
 
         ModifierDef reference;
         reference.name  = "reference";
         reference.scope = "both";
+        reference.value = ModValue::ref;  // 相对谁解
         t->push_back(reference);
 
         ModifierDef transform;
         transform.name  = "transform";
         transform.scope = "both";
+        transform.value = ModValue::pair; // (源, 目标) 两个对象；`world` 是保留名
         t->push_back(transform);
 
         ModifierDef indeVar;
         indeVar.name  = "indeVar";
         indeVar.scope = "both";
+        indeVar.value = ModValue::raw;    // 值是一张 `名字:宾语` 的表，这一版不判形状
         t->push_back(indeVar);
     }
     return *t;
@@ -71,6 +75,60 @@ bool modifierAffectsCompile(const std::string& name) {
         return true;
     }
     return isTimeBasisComponent(name);
+}
+
+bool modifierValueRequired(const ModifierDef& def) {
+    return def.value != ModValue::none && def.value != ModValue::raw;
+}
+
+const char* valueKindText(ModValue v) {
+    switch (v) {
+    case ModValue::none:     return "the name alone, with no value after ':'";
+    case ModValue::scalar:   return "one number, one word, or one string";
+    case ModValue::enumName: return "one of the words this modifier knows";
+    case ModValue::text:     return "one word or one string";
+    case ModValue::ref:      return "one name";
+    case ModValue::pair:     return "two names, written '(a, b)'";
+    case ModValue::raw:      return "anything";
+    }
+    return "anything";
+}
+
+bool modifierValueFits(const ModifierDef& def, const Value& v, std::string& why) {
+    switch (def.value) {
+    case ModValue::raw:
+        return true;
+    case ModValue::none:
+        why = "it takes no value";
+        return false;
+    case ModValue::scalar:
+        if (v.kind == VKind::number || v.kind == VKind::ident || v.kind == VKind::str) return true;
+        why = "it takes one number, one word, or one string";
+        return false;
+    case ModValue::text:
+        if (v.kind == VKind::ident || v.kind == VKind::str) return true;
+        why = "it takes one word or one string";
+        return false;
+    case ModValue::enumName:
+        if (v.kind == VKind::ident) {
+            for (const std::string& item : def.enumItems) {
+                if (item == v.text) return true;
+            }
+            why = "'" + v.text + "' is not one of the values this modifier knows";
+            return false;
+        }
+        why = "it takes one of the words this modifier knows";
+        return false;
+    case ModValue::ref:
+        if (v.kind == VKind::ident) return true;
+        why = "it takes one name";
+        return false;
+    case ModValue::pair:
+        if (v.kind == VKind::tuple && v.items.size() == 2) return true;
+        why = "it takes two names, written '(a, b)'";
+        return false;
+    }
+    return true;
 }
 
 } // namespace wm

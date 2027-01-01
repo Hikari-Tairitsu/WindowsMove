@@ -467,6 +467,18 @@ void checkNames(const std::vector<Stmt>& stmts, World& world, const SymTable& sy
                 push(diags, Layer::link, Level::error, 2008, m.line, m.col,
                      "'<" + m.name + ">' applies to one statement, not to a block");
             }
+            // 值域按表判（docs/LINKER.md §5.6 的 `value` 一栏）：只判形状。
+            // "这个名字存不存在"归预处理后面的步骤与编译期（PRE2011 / PRE2013），不在这里。
+            std::string why;
+            if (!m.hasValue) {
+                if (modifierValueRequired(*def)) {
+                    push(diags, Layer::link, Level::error, 2015, m.line, m.col,
+                         "'<" + m.name + ">' needs a value: " + valueKindText(def->value));
+                }
+            } else if (!modifierValueFits(*def, m.value, why)) {
+                push(diags, Layer::link, Level::error, 2015, m.line, m.col,
+                     "'<" + m.name + ">' cannot take this value: " + why);
+            }
         }
 
         // 赋值的目标是 const 就不能写；宾语同理只读不写

@@ -8672,3 +8672,100 @@ COMPILER §10 代词那条重写（批九补齐宾语位写法、`checkObjectPat
     `WM2061`/`PRE2011`/`PRE2013` 收成"按表判值域"；按"改法不同就分码"大概要新开一条"值不是那个类型"的码；
   · `WM2075`（一个东西交给要一组的地方）仍不可达，等第一个收一组的用处；
   · `only:` 只收下不筛（`WM3017`）；`using` 未实现；`prefab.abstract` 与派生仍是空字段。
+
+------------------------------------------------------------------
+
+## 续四十 · 批十：修饰词的值域（`value` 一栏真在判，`WM2061` 撤成墓碑）
+
+这一批把"值该怎么写"这件一直散落在各处的事收进表项：修饰词表加一栏 `value`，判据只有一处。
+
+### 表项
+
+`feature/modifier.h`：
+
+    enum class ModValue { none, scalar, enumName, text, ref, pair, raw };
+
+`ModifierDef` 加 `value`（默认 `raw`）与 `enumItems`（`std::vector<std::string>`）。
+导出三个函数：`modifierValueFits(def, v, why)`、`modifierValueRequired(def)`、`valueKindText(ModValue)`。
+
+七档的形状：
+
+  · `none`      —— 不许写值；写了就错（`<tidy:1>`）
+  · `scalar`    —— 一个数 / 一个字 / 一个字符串
+  · `enumName`  —— 一个字，且必须在这条表项的 `enumItems` 里
+  · `text`      —— 一个字或一个字符串，清单外也让过（与 `enumName` 的差别就在这一点）
+  · `ref`       —— 一个名字
+  · `pair`      —— 一对，写成 `(a, b)`
+  · `raw`       —— 原样收下、不判；**不写这一栏就是它**（插件的旧表项因此一个都不用改）
+
+`ModValue` 里那档叫 `enumName` 不叫 `enum`——`enum` 是 C++ 关键字，加个后缀最省事，注释里写了理由。
+
+内核四件各登记一档（`feature/modifier.cpp` 的 `table()`）：
+`clock = ref` / `reference = ref` / `transform = pair` / `indeVar = raw`。
+
+### 判据：一条码，报在链接期
+
+`pre/pre.cpp` 的 `checkNames`，在"名字认得吗（`LNK2011`）"与"`scope` 管得到这个位置吗（`LNK2008`）"之后
+加第三判：值域，报 `Layer::link` 的 **`LNK2015`**。
+
+  · 该有值没给 → `'<x>' needs a value: <valueKindText>`
+  · 给了但形状不对 → `'<x>' cannot take this value: <valueKindText>`（`enumName` 档把"清单外"也走这一句）
+
+两种情形共用一条码，因为改法一样——改这一处的值。这与"改法不同就分码"的口径一致：
+`LNK2008` 是"挂错了地方"、`LNK2015` 是"值写错了样子"、`PRE2011`/`PRE2013` 是"那个名字不存在 / 那个组件没挂"。
+
+### `WM2061` 撤成墓碑
+
+`timeBaseOfMod` 里原来那段"`<clock:…>` 后面不是对象名就报 `WM2061`"整个撤掉，改成：
+
+    if (!m.hasValue || m.value.kind != VKind::ident) return true;   // 值域已在链接层判，不再重复报
+
+于是 `WM2061` 在代码里不可达了。按规范撤成墓碑、号不复用（`ERRORS.md` §0.5 那行改成删除线、
+COMPILER §2.6 的错码表把 `LNK2015` / `PRE2011` / `PRE2013` 三行分列，并写明 `WM2061` 是前身）。
+
+**一处不能并的原因**：形状是"换一种写法"，越界是"补对象 / 补组件"，读者要做的事不同。
+
+### 自测
+
+新增 `[3h] modifier values`，十条（插在 `[3g]` 之后、第 4 段之前）。造了两个修饰词：
+`speed`（`enumName` + `enumItems{"fast","slow"}`）、`tidy`（`none`），用 `SymTable local = kernel` 手工 `add`
+（否则预处理层报 `LNK2011`）。断言：
+
+    <clock:800ms>            → 有 2015、没有 2061、1 条错
+    <clock:metro>            → 无 2015、0 错
+    <clock>                  → 2015（该有值没有）
+    <transform:card>         → 2015（要一对，只给一个）
+    <transform:(card, world)> → 无 2015，只有 WM3015
+    <speed:slow>             → 过（另有 WM3015）
+    <speed:medium>           → 2015（清单外）
+    <tidy:1>                 → 2015（不许给值）
+    <tidy>                   → 过
+
+总数 184 → **194 条，0 失败**。十份谱面 `--check` 全 0 警告，轨道/事件数一条没动
+（内核四件的 `value` 收紧了，但十份谱面里 `<clock:…>` 写的都是对象名、`<transform>` 没出现过）。
+
+### 文档
+
+  · `LINKER.md` §5.6：`value` 一栏七档逐条、判在链接期报 `LNK2015`、与 `PRE2011`/`PRE2013` 的界线
+    （形状 vs 越界）、内核四件的登记值；"`inherits`/`scope`/`exclusive` 三栏都真的在判"那段末尾补一句
+    `value` 在批十也真的在判，以及 `ModValue` 为什么不叫 `enum`
+  · `COMPILER.md` §2.6 错码表（`WM2061` 撤、`LNK2015`/`PRE2011`/`PRE2013` 分列 + 一段说明）、
+    §10 修饰词代理那条把"取值域判据仍没建"改成"批十建起来并真的在判"
+  · `GRAMMAR.md` §3「修饰词是什么」补一条：冒号后面写什么由表项 `value` 定；形状不对是 `LNK2015`，
+    名字有没有是 `PRE2011`/`PRE2013`
+  · `ERRORS.md`：§0.5 表加 `LNK2015` 一行、`WM2061` 改墓碑行；逐条节新增 `LNK2015`
+    （说明样例、修法、检查时机、与 `PRE` 两条的界线、与 `WM2061` 的继承关系、与 `LNK2008` 的界线）；
+    §9 反查加"`<修饰词:…>` 的值不是这一栏要的样子"→`LNK2015`，并补两条 `PRE2011`/`PRE2013` 的对照
+  · `CHANGELOG.md` 批十节（破坏性写清：`<clock:800ms>` 与 `<transform:card>` 的码变了）
+
+### 坑 / 备用
+
+  · 判据位置很关键：链接期报错时编译段整段不跑（`pipeline.cpp` 的顺序），所以 `LNK2015` 不会与旧的
+    `WM2061`、也不会与 `WM3015` 双报——测 `<transform:card>` 时只能看到 2015 这一条错，正是这个原因
+  · `modifierValueFits` 只读 `Value` 的**形状**（`VKind`），不看 `text` 里那个名字是否存在——
+    名字归预处理，两层的分工不混
+  · 自造的修饰词要在 `SymTable` 副本里 `add` 一遍才算"认得"，这条坑从批八起就没变
+
+下一批候选（仍要用户拍板）：`WM2075`（一个东西交给要一组的地方）仍不可达，等第一个收一组的用处；
+`only:` 只收下不筛（`WM3017`）；`using` 未实现；`prefab.abstract` 与派生仍是空字段；
+`reference`/`transform`/`indeVar` 三件语义未落地（只报 `WM3015`，但值域形状现在会先判 `LNK2015`）。

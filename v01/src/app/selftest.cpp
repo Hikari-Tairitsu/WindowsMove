@@ -1662,6 +1662,150 @@ animate(0ms, 1s, from:0, to:9) => [res, r1].transformer.position.x
                 hasCode(resTail.diags, 2072));
     }
 
+    // ---- 3h. 修饰词的值域：按表判形状（`value` 一栏），越界留给预处理 ----
+    std::printf("[3h] modifier values\n");
+    {
+        ModifierDef speed;                     // 认字，而且必须是清单里的一个字
+        speed.name  = "speed";
+        speed.scope = "both";
+        speed.value = ModValue::enumName;
+        speed.enumItems = {"fast", "slow"};
+
+        ModifierDef tidy;                      // 不许写值
+        tidy.name  = "tidy";
+        tidy.scope = "both";
+        tidy.value = ModValue::none;
+
+        bool registered = registerModifier(speed) && registerModifier(tidy);
+        t.truth("modifiers with a value kind can be registered", registered);
+
+        SymTable local = kernel;
+        {
+            std::vector<Diag> quiet;
+            for (const char* name : {"speed", "tidy"}) {
+                Sym s;
+                s.name  = name;
+                s.kind  = SymKind::modifier;
+                s.owner = "selftest";
+                local.add(s, quiet);
+            }
+        }
+
+        // `<clock:…>` 只收一个对象名：写个 800ms 就是形状不对（链接期 LNK2015，不再拖到编译期报 WM2061）
+        const Loaded clockNumber = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(metro){
+  attachComponent(clock, bpm:60)
+}
+begin
+<clock:800ms> animate(0b, 4b, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-clock-number", local);
+        t.truth("a number where a name is wanted is LNK2015",
+                hasCode(clockNumber.diags, 2015) && !hasCode(clockNumber.diags, 2061) &&
+                errorCount(clockNumber.diags) == 1);
+
+        // 同样的句子换成对象名就过：值域只判形状，"这个名字有没有"是预处理的事
+        const Loaded clockName = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+generateObject(metro){
+  attachComponent(clock, bpm:60)
+}
+begin
+<clock:metro> animate(0b, 4b, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-clock-name", local);
+        t.truth("a name where a name is wanted passes the value check",
+                !hasCode(clockName.diags, 2015) && errorCount(clockName.diags) == 0);
+
+        // 该有值却没有
+        const Loaded noValue = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<clock> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-missing", local);
+        t.truth("a modifier that wants a value and gets none is LNK2015",
+                hasCode(noValue.diags, 2015) && errorCount(noValue.diags) == 1);
+
+        // 一对的修饰词只给一个名字：形状不对
+        const Loaded halfPair = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<transform:card> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-halfpair", local);
+        t.truth("one name where a pair is wanted is LNK2015",
+                hasCode(halfPair.diags, 2015) && errorCount(halfPair.diags) == 1);
+
+        // 给对了就是"登记了但不生效"那一句（WM3015），值域本身不报
+        const Loaded pairOk = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<transform:(card, world)> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-pair", local);
+        t.truth("a pair passes the value check and only draws WM3015",
+                !hasCode(pairOk.diags, 2015) && hasCode(pairOk.diags, 3015) &&
+                errorCount(pairOk.diags) == 0);
+
+        // enum：清单里的字过，清单外的报
+        const Loaded enumOk = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<speed:slow> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-enum-ok", local);
+        t.truth("a word from the modifier's own list passes",
+                !hasCode(enumOk.diags, 2015) && hasCode(enumOk.diags, 3015));
+
+        const Loaded enumBad = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<speed:medium> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-enum-bad", local);
+        t.truth("a word outside the modifier's list is LNK2015",
+                hasCode(enumBad.diags, 2015) && errorCount(enumBad.diags) == 1);
+
+        // 不许写值的修饰词：写什么都报
+        const Loaded noneBad = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<tidy:1> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-none-bad", local);
+        t.truth("a modifier that takes no value rejects one",
+                hasCode(noneBad.diags, 2015) && errorCount(noneBad.diags) == 1);
+
+        const Loaded noneOk = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<tidy> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:value-none-ok", local);
+        t.truth("a modifier that takes no value passes when written bare",
+                !hasCode(noneOk.diags, 2015));
+    }
+
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----
     std::printf("[4] wmb round trip\n");
     {

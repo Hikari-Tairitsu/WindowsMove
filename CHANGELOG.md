@@ -15,6 +15,26 @@
 
 ---
 
+## 2027-01-01 · 批十：修饰词的值域（`value` 一栏真的在判，`WM2061` 撤成墓碑）
+
+**破坏性**：有，但只打到本来就写错的谱面。`<clock:800ms>` 这种"给时间基准塞了个数字"以前报 `WM2061`，
+现在报 `LNK2015`；`<transform:card>`（只给一个名字，而它要一对）以前静悄悄放过、只在编译期报"不生效"，现在先报 `LNK2015`。
+
+| 变化 | 说法 |
+| --- | --- |
+| 修饰词表项新增 `value` 一栏 | 七档，说这个修饰词冒号后面该写什么形状：`none` 不许给值 / `scalar` 一个数或一个字 / `enum` 清单里的一个字 / `text` 一个字或字符串 / `ref` 一个名字 / `pair` 一对 `(a, b)` / `raw` 原样收下不判（**不写就是它**，插件的旧表项不受影响） |
+| 判据落在链接期，报 `LNK2015` | `feature/modifier.cpp` 的 `modifierValueFits` 只判形状；`pre/pre.cpp` 的 `checkNames` 在名字与 `scope` 之后判它——"该有值没有"与"形状不对"共用一条码，因为改法都是改这一处的值 |
+| `enum` 档带一份清单 | 表项多了 `enumItems`：写了不在清单里的字也报 `LNK2015`（清单外与形状不对同理：都是"换成对的那个字"） |
+| 内核四件各自登记一档 | `clock = ref`（时间基准从那个对象身上取）、`reference = ref`、`transform = pair`、`indeVar = raw`（它的值是一张表，这一版不判形状） |
+| `WM2061` 撤成墓碑 | 它原来只判 `<clock:…>` 后面是不是对象名，正是 `value` 这一栏管的事；改由表格统一判之后就不可达了。号不复用 |
+| 形状 vs 越界分家 | `LNK2015` 只管形状；"那个名字有没有建出来 / 挂没挂组件"仍是 `PRE2011` / `PRE2013`，报在编译段解时间基准那一刻。两件事改法不同 |
+
+**文件**：`feature/modifier.h`（`ModValue` 七档 + `value` / `enumItems` 字段 + 三个查询函数）、
+`feature/modifier.cpp`（内核四件登记 + `modifierValueFits` / `modifierValueRequired` / `valueKindText`）、
+`pre/pre.cpp`（`LNK2015` 判）、`parser/compile.cpp`（`timeBaseOfMod` 撤掉 `WM2061` 分支）、
+`app/selftest.cpp`（`[3h]` 十条，共 194）、`docs/LINKER.md` §5.6、`docs/COMPILER.md` §2.6 与 §10、
+`docs/GRAMMAR.md` §3「修饰词是什么」、`docs/ERRORS.md`（§0.5 表、`LNK2015` 逐条、`WM2061` 墓碑、§9 反查）。
+
 ## 2027-01-01 · 批九：代词后面接成员段（宾语位可以以代词开头）
 
 **破坏性**：无。以前这里报 `WM1040`（"`[..]` 之后多了个 `.`"），现在收下。
