@@ -72,7 +72,7 @@ bool parseClock(Parser& p, const Modifier& m);
 
 | 许 | 不许 |
 | --- | --- |
-| `takeParams` / `takePath` / `takeInstant` / `takeValue` / `takeExpression` / `takeBlock` / `takeBody` | 自己写词法、自己切字符串、自己数括号 |
+| `proceed` / `takeParams` / `takePath` / `takeInstant` / `takeValue` / `takeExpression` / `takeBlock` | 自己写词法、自己切字符串、自己数括号 |
 | `emitSet` / `emitSpawn` / `emitTrack` / `runVerb` 交给编排器 | 直接往缓冲区里塞动作 |
 | `lookupModifier` / `lookupVerb` / `lookupComponent` 读表 | 改表，或者给自己补一项 |
 | 在代理内部按到达顺序交若干动作 | 排次序、合并同刻动作、改已交出的动作 |
@@ -91,6 +91,19 @@ bool parseClock(Parser& p, const Modifier& m);
 所以：**别指望在块内每条语句上被叫一次**；也**别在代理里等"值被用到"**——值怎么用是功能层读
 本语句修饰词集时的事。
 
+### 3.4.1 多修饰词时你只是链上的一环
+
+一句里有几个修饰词，就有几环，环环相扣（`COMPILER.md` §2.3.2）：
+
+```
+<clock:hero, reference:(hero, world)> animate(…)
+   clock 的代理 --proceed()--> reference 的代理 --proceed()--> 常规分派
+```
+
+- 你调 `proceed()`，就轮到下一环；最后一环调它，就是常规分派
+- 你不调 `proceed()`，意思只有一个：剩下的你全吃了——后面那些代理**不会被调**
+- **但后面的值不会丢**：所有键值在一读进来时就已进本句集合，语义照样生效，丢掉的只是它们各自的"读法检查"
+- 所以别为了"让后面的修饰词也生效"而硬调 `proceed()`——生效与否跟调不调你无关，值早在集合里了
 ### 3.5 交回：不许吃一半就走
 
 | 返回 | 游标 | 结果 |
@@ -99,8 +112,11 @@ bool parseClock(Parser& p, const Modifier& m);
 | `false` | 任意 | `WM2069` 不认领 |
 | `true` | 未到收口 | `WM2069` 没吃完 |
 
-理由：剩下的成分既不属于代理也不属于常规路径，没人负责。要收尾就用 `takeBody()` 把余下部分
-按常规路径处理掉；要放手就返回 `false`，让常规路径接手（此时游标可以不干净，解析器会从头丢这一句）。
+理由：剩下的成分既不属于代理也不属于常规路径，没人负责。
+
+- 往下走就调 `proceed()`：交给链的下一环，最后一环落到常规分派
+- 自己吃完整句就**不调** `proceed()`，直接返回 `true`（游标必须在收口）
+- 放手就返回 `false`，让常规路径接手（此时游标可以不干净，解析器会从头丢这一句）
 
 ### 3.6 三个骨架
 
@@ -110,8 +126,8 @@ bool parseClock(Parser& p, const Modifier& m);
 bool parseClock(Parser& p, const Modifier& m) {
     ObjId who = p.lookupObject(m.value.text);   // <clock:hero> 里的 hero
     if (!who) return p.diag(WM2061, m.where), false;
-    p.setTimeBase(who);                          // 本条语句的换算基准
-    return p.takeBody();                         // 余下部分按常规处理，返回是否吃到收口
++
+    return p.proceed();                         // 余下部分按常规处理，返回是否吃到收口
 }
 ```
 
@@ -121,7 +137,7 @@ bool parseClock(Parser& p, const Modifier& m) {
 bool parseTransform(Parser& p, const Modifier& m) {
     auto [from, to] = m.value.pair;              // 链接期已判过名字存在
     p.setRelative(from, to);                      // 相对性 = 同名参数逐层对应
-    return p.takeBody();
+    return p.proceed();
 }
 ```
 
@@ -151,7 +167,7 @@ bool parseTimeline(Parser& p, const Modifier& m) {
 ### 3.8 什么时候不该写代理
 
 修饰词如果只是"给别的成分看的标签"，就别挂代理：`inherits`（要不要往下传）、`channel`（归哪条通道）、
-`exclusive`（同组互斥）。这些字段本身已经够用，挂一个 `return p.takeBody();` 的空代理只会让人以为它有语义。
+`exclusive`（同组互斥）。这些字段本身已经够用，挂一个 `return p.proceed();` 的空代理只会让人以为它有语义。
 
 判据：**它要不要改变"接下来怎么读"，要才挂；只是"读完以后拿它做什么"，不挂。**
 
@@ -203,6 +219,5 @@ void planBindWindow(const VerbCall& call, Orchestrator& out) {
 
 1. 代理能否自己申请"跨语句状态"（比如 `<loop>` 这类要记住上一轮的修饰词）——现在规定不许，
    需要这类能力时应该改成"语句自己带状态"，还是给代理一个显式的、按语句索引的上下文？
-2. `takeBody()` 与"交回但不再处理"是不是两个接口——现在只有一个，遇到"交回但不处理剩余"的
-   需求时会含糊。
+2. ~~吃整段的那个接口与"交回但不再处理剩余"是不是两个接口~~ 已收成 `proceed()` 一个：往下交就是它，不交就是自己吃完。
 3. 插件之间的依赖顺序（A 的代理要吃 B 的语法）还没有规定，`#plugin` 的顺序是否即登记顺序，未定。
