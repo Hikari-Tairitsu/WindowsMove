@@ -112,7 +112,7 @@ events   事件表   三种动作，按时刻排好，同刻按书写顺序
 | 成分 | 认出它（只看它自己的开头） | 就地做什么 |
 | --- | --- | --- |
 | 修饰词组 | `<key:value, key:value>`，`<` 起 | 整组读进来，按书写顺序逐项记进本条语句的修饰词集 |
-| 代词 | `[key:value]`（多个时逗号分隔），`[` 起 | 记下但不用（v0.1）；形状归 `GRAMMAR.md` §3，解引用归消费方 |
+| 代词 | `[key:value]`，`[` 起；多项写成 `[k:(a, b)]`（再套一层括号），代词自己的参数写在值括号外、用 `:` 引出 `[k:(a, b):(m:1)]` | 记下但不用（v0.1）；形状归 `GRAMMAR.md` §3，解引用归消费方 |
 | 动词 | 名字后面跟 `(`、`{` 或什么都不跟 | **挂一个待定项**（§2.5.1）：记下名字与本句修饰词集，就这么多，不查表、不摊平 |
 | 参数表 | `(…)`，`(` 起 | 就地摊成 `键 → 值` 列表，填进待定项；值里的 `$…$` 就地解析成表达式 |
 | 块 | `{ 语句* }`，`{` 起 | 递归读里面的语句（各自收口各自提交），块本身记进待定项 |
@@ -639,7 +639,7 @@ path="hero.transformer.position.x" start=0 end=900 kind=fromTo from=0 to=0.5   /
 
 - **画面五件套**（`contour` / `paint` / `stroke` / `text` / `composite`）：定义已定（`docs/COMPONENTS.md` §4），
   实现随后。第一版的对象只有位置、大小、显隐
-- **代词整层**：形状已定（`docs/GRAMMAR.md` §3：`target` + `card`），但 v0.1 不实现。`group` 也先不做
+- **代词整层**：形状已定（`docs/GRAMMAR.md` §3：`target` + `card`，加 `order` / `repeat` / `inherits` 三条可选性质与 `params`），但 v0.1 不实现。`group` 也先不做
 - **`prefab.abstract` 与 `usePrefab`**：`#define` 只声明模板、`usePrefab` 复制内容，两者 v0.1 都不做
 - **`reference` / `transform` / `indeVar`**：名字收下，不生效（第 3 节）
 - **块编译与块内补全**：块能解析，不编译（`PRE3010`）
