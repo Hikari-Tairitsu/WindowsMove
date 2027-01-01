@@ -166,7 +166,8 @@ bool parseWrap(Parser& p, const Modifier& m) {
 ```
 
 三条：收尾只在 `proceed()` 返回 `true` 时做；收尾只能追加动作、不许改已交出去的动作；
-收尾排在后面靠的是**到达顺序**，不是时刻更大（`COMPILER.md` §2.3.6）。
+收尾排在后面靠的是**占位**——动词的待定项读到时就占了位，你的收尾在那之后才登记，
+不是时刻更大（`COMPILER.md` §2.3.6、§2.5.1）。
 
 ### 3.7 代理不负责"值怎么用"
 
@@ -192,16 +193,22 @@ bool parseWrap(Parser& p, const Modifier& m) {
 
 动词方案不是代理解析：它不读语法，只把"已经读好的参数"摊成动作。
 
+**它什么时候被调**：语句收口那一刻，一次。读到动词时只挂一个待定项（`COMPILER.md` §2.5.1）——
+因为宾语写在动词后面，读到动词时目标还不知道。待定项齐了才摊平，摊平的结果填进待定项占住的那个位置。
+
 ```cpp
 // 登记：{ "bindWindow", PLAN_WINDOW, ... }
 void planBindWindow(const VerbCall& call, Orchestrator& out) {
-    out.set(call.at, "window.ifBind",     true,  call.where);
     out.set(call.at, "window.targetTitle", call.arg("title"), call.where);
-    out.set(call.at, "window.fuzzy",      call.arg("fuzzy"), call.where);
+    out.set(call.at, "window.fuzzy",       call.arg("fuzzy"), call.where);
+    out.set(call.at, "window.ifBind",      true,            call.where);
 }
 ```
 
-规矩：**方案只翻译，不判断**。缺参数、类型不对在解析器查表时就报了（`WM2066` 之类），
+**顺序是语义的一部分**：上面三条的顺序就是"先把标题和模糊开关备好，最后才翻 `ifBind`"。
+播放器翻开关那一刻前两个值必须已经在表里，所以顺序写死，不靠原子性（`COMPILER.md` §2.9）。
+
+规矩：**方案只翻译，不判断**。缺参数、类型不对在摊平之前就由解析器查表报了（`WM2066` 之类），
 方案里再判一遍就会出现两套说法。
 
 ---
