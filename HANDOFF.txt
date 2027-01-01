@@ -8073,3 +8073,82 @@ v01/** 一行未改，--selftest 仍应 90/90（未重跑）。
 - `link/` 目录还没建，`#module` / `#plugin` / `#include` / `#define` 的登记仍暂住 `pre/pre.cpp`；
 - `buildInits` 仍在 `parser/compile.cpp`（该去 `pre/`）；
 - `.wmb` 里 `#randseed` 那一格仍未占位，渲染器也还没开播取种子。
+
+续二十九 · 批二：`link/` 建起来、初值表迁出解析器、`.wmb` 占上选取方式名、块体照编、残缺宾语补全
+
+用户口径（这一轮的唯一一句新增）：**"全部做完，有不清楚的再停下。"** 于是把续二十八结尾列的五项欠账
+（代词整层、修饰词代理、残缺宾语补全、`link/`、`buildInits`、`.wmb` 种子格）按"能定的先做完"的顺序推。
+本轮做完四项，剩两项（代词整层、修饰词代理）停在明确的设计岔口上，不是没时间做——岔口写在最后一节。
+
+一、`link/` 建起来（约定区搬出预处理层）
+- 新目录 `v01/src/link/`，`link.h` / `link.cpp`，唯一入口 `link::scanDirectives`：指令区右边界、
+  词头认不认、`#lang` 版本、`#randseed` 的名字查不查得到、`#include` / `#plugin` / `#define` 收下但只警告。
+- **码的前缀跟着换层**：`PRE2004`–`PRE2007` → `LNK2004`–`LNK2007`，`PRE3001`–`PRE3003` → `LNK3001`–`LNK3003`
+  （数字一个没动）。理由写在 `ERRORS.md` §0.5 底部：这几行管的是"有什么可以用、这个单元是谁"，
+  是链接器的判断，代码也住在 `link/`。顺带解决了与 §3 旧 v18 表里 `PRE3001`（插件声明过迟）的同号撞车。
+- `pre/pre.cpp` 只剩 `scanLandmarks`（数 `begin`，多于一个 `WM2002`）+ `buildObjects` + `checkNames`。
+- `build.bat` 加 `/I src\link` 与 `link\link.cpp`。
+
+二、初值表迁出解析器
+- `parser/compile.cpp` 的 `buildInits` 删了，改成 `pre::buildInitialValues(const World&, Program&)`：
+  它同时把 `prog.objects`、`prog.inits`、`prog.seedSource` 一次交过去（静态区的唯一出口）。
+- `compileChart` 不再碰静态区，只往里添事件；`pipeline.cpp` 里顺序成了
+  `scanDirectives(link) → scanLandmarks(pre) → buildObjects → checkNames → buildInitialValues → compileChart`。
+- 好处不是洁癖：编译段"只算时间"这条约束现在由代码结构保证，而不是靠注释。
+
+三、`.wmb` 占上 `#randseed` 那一格（version 3 → 4）
+- `WMB1 | version u32 | seedSource(len+bytes) | 五张表…`。**只存选取方式名，种子值永不进**。
+- `Program::seedSource`（缺省 `"default"`）；写读各一处；旧文件报 `BIN4005`（不猜）。
+- 加载期：`main.cpp` 读完 `.wmb` 就查本机 `findSeedSource(prog.seedSource)`，查不到打 `BIN4007`
+  并退出（**这就是 `PLAYER.md` §5 里一直写"码待定"的那条，本轮定成 `BIN4007`**：`.wmb` 与插件对不上的那一类）。
+- 播放期：`RenderInput::seedSource` 从 `Program` 来；`render::play()` 一进门调 `feature/seeds.cpp` 的
+  `takeSessionSeed(name, usedName)` **一次**，并打一行 `[seed] <值> (<名字>)`——"记住这次种子"就是这一行，
+  没有别的入口。名字不认得时退回 `default`（加载期已经报过，不重复报）。
+  `playHeadless` 不取种子（它演示"值长什么样"，不涉随机）。
+- 还欠一件，写在 `PLAYER.md` §5 末尾：**此刻没有任何人按这颗种子洗牌**——`compare: random` 与代词都没落地。
+
+四、块体照编 + 残缺宾语补全（本轮唯一改语义的一件）
+- `Ctx` 多了 `outer`：外层各块的宾语，从外到内（末尾最内层）。`resolveObjectPath` 从末尾往前试
+  `块宾语 + 本句宾语`，拼出完整宾语就用、不再往外看；一路拼不出报 `WM2070`；拼成但没这个成员
+  照旧 `WM2011`、**不往外试**（不替作者猜）。
+- 块按"带了什么"分三种：什么都不带（仍 `PRE3010` 不编）；带修饰词 / 带宾语（作用域块，块体照编）；
+  带块头语句（`动词 … { … }`）——**块体先编，块头最后归约**。`WM3016` 退役成墓碑。
+- 为什么块头要最后：它的宾语写在 `}` 之后，块体读的时候还不知道这块属于谁（`GRAMMAR.md` §2 那条
+  "补全的时机是块读完"）。所以外层那条动作提交得晚；同一刻仍按书写序，播放器不重排。
+- 解析器放开宾语开头的 `.`（`=> .position`）：只把点吃掉，不查值域、不拼前缀。
+- `VerbCall` 加了 `objectPath`（**补全后的**宾语），`animate.cpp` 改用它——方案只认这一条，
+  谁也不用知道补全这回事；`compile.cpp` 的 `compileAssign` / `runVerbPlan` 都改成收 `path` 参数。
+- 预处理的名字检查跟着改：`checkNames` 自己带层数走（`nested`），块里的第一段没落在对象上不再报
+  `WM2011`，留给编译段补（补不成才是 `WM2070`）。块外照旧报。
+
+结果：`--selftest` **114 passed, 0 failed**（111 → 114：补全能补 / 完整宾语不被加前缀 / 补不出 `WM2070`）；
+V01 八份示例谱面 `--check` 全 0 警告，轨道数与事件数与改前一致（`units.wmc` 仍 4 tracks）。
+
+提交：`64d297b64`（一、二、三）、`9f9b34d3b`（四）。
+
+文档同步：`ERRORS.md`（LNK 前缀搬迁 + `BIN4007` + `WM3016` 墓碑 + `PRE3010` 改义 + 反查两行）、
+`WMB.md` §1（version 4 + 那一格）、`PLAYER.md` §2/§4.1/§5（字节区、落地情况）、`LINKER.md` §2/§5.11、
+`PREPROCESSOR.md` §2（本层只剩数 begin）、`COMPILER.md`（§2.4 块口径、摊糖表、未做清单）、
+`GRAMMAR.md`（§2 块内补全 v0.1 落地）、`FEATURES.md`（`buildInits` 迁移那一行）、`CHANGELOG.md`（顶部一节）。
+
+**停在哪儿，以及为什么停（下一轮的第一件事）**
+
+剩两项，都不是"再写点代码"能推的，各有一个必须由用户拍板的岔口：
+
+1. **代词整层（`WM2071`–`WM2082`）**：形状、`into`、`compare` 四档、访问号、选取、解绑都已经写在
+   `GRAMMAR.md` §3 里，但 `compare: random` 与当前架构相冲：**展开在编译期，取到哪一个就写死进事件表的路径**；
+   而 `random` 要求"播放期定次序、重播也不同"。要落地只有两条路：
+   (a) 事件表允许"这里有个候选组、播放期挑一个"（`.wmb` 再加一格/一种动作，渲染器参与挑）；
+   (b) 把 `random` 降级成"编译期挑一次、这次播放内固定"（重播也不同要等重编）。
+   两条都不是我能替用户定的，因为一条动文件格式与播放链路，一条动语义。
+2. **修饰词代理（`WM2069`，`delegate` 代理链）**：签名是 `bool (Parser&, const Modifier&)`，但
+   `Parser` 现在是 `parse.cpp` 匿名命名空间里的私有类。要做就得先把解析器开一个**公开的扩展面**
+   （parser 只提供"读到什么就交出去"的钩子），这个面的形状应当与代词整层一起定（代词也要这一面），
+   所以两件一起做更省事。
+
+顺带记下另两条与代词同批的待定：`card = one` 第二项写成一组报哪条码（`GRAMMAR.md` 456 行"码待定"）、
+选取参数 `mode:` 在 v0.1 明确不写。
+
+环境先行事实（供下一轮省时间）：`v01/src/` 现有 `app buffer common feature gen link parser pre render`；
+`selectFiles` 名单里 `link/link.cpp` 已加；`Program` 有 `seedSource`；渲染器有 `[seed]` 那一行；
+`E:\DoubaoScratch\tmp\msg229.txt` / `msg230.txt` 已用，下一个写 `msg231.txt`。
