@@ -1,5 +1,6 @@
 #include "sym.h"
 
+#include "modifier.h"
 #include "pronouns.h"
 
 namespace wm {
@@ -98,11 +99,11 @@ SymTable kernelSymbols(std::vector<Diag>& diags) {
     put(t, diags, SymKind::component, "window");
     put(t, diags, SymKind::component, "clock");
 
-    // 修饰词：只管"这一段怎么读"
-    put(t, diags, SymKind::modifier, "clock");
-    put(t, diags, SymKind::modifier, "reference");
-    put(t, diags, SymKind::modifier, "transform");
-    put(t, diags, SymKind::modifier, "indeVar");
+    // 修饰词：名字来自修饰词表（feature/modifier.cpp）。解析器按表问"改不改结果 / 挂没挂代理"，
+    // 一个名字也不认识（docs/LINKER.md §5.6）
+    for (const ModifierDef& m : modifierTable()) {
+        put(t, diags, SymKind::modifier, m.name.c_str());
+    }
 
     // 代词：名字来自代词表（feature/pronouns.cpp）。链接器只管"这个名字能不能用"，
     // 一族代词装几个、要不要顺序是表项自己的事（docs/LINKER.md §5.7）

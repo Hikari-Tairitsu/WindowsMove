@@ -96,6 +96,26 @@ void warnUnappliedModifiers(const Stmt& s, const SymTable& sym, std::vector<Diag
     }
 }
 
+// 代理的产段（两段式的后一段，docs/COMPILER.md §2.3.6）：从捕获袋里取值，往缓冲区写动作。
+// 编译器只按表叫，不问里面写了什么——"吃"在解析期，"产"在这里，中间只有那只袋子。
+//
+// 一句里挂了几个代理时，它们是**嵌套**的（前一环把剩下的交给后一环）：
+//    A.pre  B.pre  本句自己的动作  B.post  A.post
+// 所以前置按书写次序、收尾按逆序——这样"谁包住谁"与书写次序一致。
+void runDelegateEmits(const Stmt& s, bool before, const World& world, Program& prog,
+                      std::vector<Diag>& diags) {
+    const size_t n = s.delegates.size();
+    for (size_t k = 0; k < n; ++k) {
+        const DelegateCall& c = s.delegates[before ? k : n - 1 - k];
+        const ModifierDef* def = findModifier(c.name);
+        if (def == nullptr) continue;
+        const EmitFn fn = before ? def->before : def->after;
+        if (fn == nullptr) continue;
+        EmitSurface es{s, c.cap, world, prog, diags};
+        fn(es);
+    }
+}
+
 // true / false 两种写法都认，数字非零也算真
 bool asBool(const Value& v, bool& out) {
     if (v.kind == VKind::ident) {
@@ -597,6 +617,13 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
 
         warnUnappliedModifiers(s, sym, diags);
 
+        // 整句归了代理（解析期的 `Claim::whole`）：没有主体可编，两段产段照跑
+        if (s.delegateClaimed) {
+            runDelegateEmits(s, true, world, prog, diags);
+            runDelegateEmits(s, false, world, prog, diags);
+            continue;
+        }
+
         // 宾语先解一遍：完整的原样用；残缺的由外层各块的宾语补全（GRAMMAR §2 块内补全）。
         // 补不出来就是 WM2070，这一句不再往下走。宾语位上是个代词时，展开在**这里**发生
         // （用处展开，不存影子）；`compare = random` 的只登记候选组，挑选留给装载期。
@@ -626,6 +653,9 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
             continue;
         }
         const size_t evBefore = prog.events.size();
+
+        // 代理的前置动作：在本句自己的动作之前（已在 evBefore 之后，所以 `into` 也能看见它们）
+        runDelegateEmits(s, true, world, prog, diags);
 
         if (s.block) {
             // 块分三种：
@@ -683,6 +713,9 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
             }
             bindInto(s, path, ctx, diags, known ? at : 0.0);
         }
+
+        // 代理的收尾动作：本句自己的动作之后（逆序，好让嵌套关系跟书写次序一致）
+        runDelegateEmits(s, false, world, prog, diags);
     }
 }
 

@@ -20,13 +20,14 @@
 
 ---
 
-## 1 · 接口：解析器给功能方的三样东西
+## 1 · 接口：解析器给功能方的四样东西
 
 | 接口 | 在哪 | 用途 |
 | --- | --- | --- |
 | `emitSet(prog, t, path, value, where)` | `parser/emit.h` | 写一条"此刻赋值"事件 |
 | `emitSpawn(prog, t, object, where)` | `parser/emit.h` | 写一条"此刻生成窗口"事件 |
 | `VerbCall` / `runVerbPlan` | `feature/verbs.h` + `parser/compile.cpp` | 解析器把一次动词调用摊平后交过来 |
+| `ReadSurface` / `EmitSurface` | `parser/delegate.h` | 修饰词代理的两段手段：读段借游标，产段拿捕获袋（`COMPILER.md` §2.3） |
 
 **这两个 `emit*` 造的是"动作"，不是"动词"。** 动词（`bindWindow`、`=()=`、`animate`）是 `.wmc` 里
 给人写的名字；动作（`track` / `set` / `spawn`）是 `.wmb` 里给程序做的事，只有三种。
@@ -68,6 +69,7 @@ struct VerbCall {
 | `feature/defaults.*` | 叶子表：每个参数的默认值、元组的拆包顺序、`fromChart` 判定 | 解析器（造初值表） |
 | `feature/timeunit.*` | `ClockSpec`（`origin` / `bpm` / `unit`）、`unitLength`、`timeBasisOf` | 解析器（时间换算） |
 | `feature/verbs.*` | 动词方案登记表：名字、要求哪个组件、实现 | 解析器（调度） |
+| `feature/modifier.*` | 修饰词表：名字、`inherits`、代理三段（`read` / `before` / `after`） | 符号表（名字从表里长出来）、解析器（按表问"改不改结果 / 有没有读段"）、编译器（按表叫产段） |
 | `feature/window.*` | `windowWantOf`（该绑谁、露不露）、`windowBoxOf`（该在哪、多大）、`windowPathOf` | 渲染器（动手） |
 
 `feature/window.*` 不进解析器：窗口的**值**由 `defaults` + `verbs` 写进缓冲区，
@@ -102,6 +104,26 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 只改 `feature/timeunit.cpp` 的 `unitLength`。必须是**纯函数**：认不出返回 `false`，
 报不报诊断、报哪条码由调用方定——这样同一个换算能被 `animate`、`=()=`、动词共用。
 
+### 3.4 加一个修饰词（含代理）
+
+1. 在 `feature/modifier.cpp` 的表里加一行 `ModifierDef`：名字必填，`inherits` 按需，代理三段按需；
+2. 写代理函数：
+   - 读段 `Claim (*)(ReadSurface&, const Modifier&, DelegateCapture&)`——只读，交回 `declined` / `body` / `whole`；
+   - 产段 `void (*)(EmitSurface&)`——只产，用 `emitSet` / `emitSpawn`；
+3. 符号表不用管：`kernelSymbols` 遍历 `modifierTable()`，名字自动长出来
+   （插件用自己的 `registerModifier`，与内核没有特权差别——重名照样 `LNK2001`）。
+
+解析器、编译器、缓冲区都不用改：两段式只让表多几个函数指针，`ReadSurface` / `EmitSurface` 的
+形状是解析器定的，功能方只管填。四条规矩：
+
+- **读段不产、产段不读**：产段拿不到游标，想留的东西必须塞进捕获袋（`DelegateCapture`）；
+- **不许"管一半"**：交 `whole` 就必须吃到收口，否则 `WM2069`；接管不了就交 `declined`；
+- **产段只追加**：已经交出去的动不许改，次序归编译器（前置按书写次序、收尾按逆序）；
+- **值怎么用不归代理**：块内继承、`exclusive` 互斥、时刻基准都是解析器/功能层读集合时的事。
+
+样板见 `app/selftest.cpp` 的 `[3d]` 段（`aside` / `aside2` / `sink` / `refuse` / `half`），
+写法说明见 `AUTHORING.md` §3。
+
 ---
 
 ## 4 · 边界（写代码时自查）
@@ -128,6 +150,7 @@ v0.1 只有 `unbindPronoun` 一个（退代词账，`feature/pronouns.cpp` 的 `
 | `parser/compile.cpp` 的 `compileWindowOp`（三个窗口动词） | `feature/verbs.*` |
 | `render/render.cpp` 的 `rectOf` / `readWant` | `feature/window.*` |
 | （新增）代词表与解绑 | `feature/pronouns.*`：`PronounDef` / `findPronoun` / `registerPronoun` / `compareLexical` / `orderByCompare` / `PronounAccounts` / `planUnbindPronoun` |
+| （批五）修饰词表与代理两段 | `feature/modifier.*`：`ModifierDef`（`read` / `before` / `after`）/ `findModifier` / `registerModifier` / `modifierTable`；两段的手段在 `parser/delegate.h` |
 
 解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr` / `into` / `unbindPronoun`（只是挂代词的关键词，
 不认代词名），以及 `generateObject` / `attachComponent` / `removeObject` 的"这一版不排"占位。

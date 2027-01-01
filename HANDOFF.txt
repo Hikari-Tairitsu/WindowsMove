@@ -8279,3 +8279,70 @@ selfwin 2/3、slide 3/3、unbind 2/6、units 4/5）；`--emit` + `--dump` 走通
 
 下一步按逻辑顺序该是修饰词代理解析（`WM2069`）——它要把解析与编译并成一遍，是架构级改动，
 我会先写一份"一遍式"的接入方案再动手。资源表/预制件卡在生成函数，排在它之后。
+
+## 续三十四 · 批五：修饰词代理走两段（2027-01-01）
+
+用户拍了板：**修饰词代理走"两段"，不把解析与编译并成一遍。** 于是这一批把
+`WM2069` 从文档里的"未实现"落成真能碰到的码。
+
+口径（一句话）：**读在解析期、产在编译期，中间只有一只捕获袋。**
+读段拿不到写入口，产段拿不到游标——"解析器不认识任何具体功能"这条因此不破。
+
+1. 新文件 `parser/delegate.h`（这是给功能方的第三张接口，与 `emit.h` / `verbs.h` 并列）：
+   - `class ReadSurface`：`atEnd` / `atBlock` / `takeParams` / `takePath` / `takeInstant` /
+     `takeValue` / `takeExpression` / `takeBlock`，**全是读**，没有一处写入口
+   - `enum class Claim { declined, body, whole }`：一遍式那个 `proceed()` 的三档对照——
+     `body` = 往下交（常规分派接着读）、`whole` = 自己吃完（游标必须已到收口）、`declined` = 不认领
+   - `using ReadFn = Claim (*)(ReadSurface&, const Modifier&, DelegateCapture&)`：
+     第二个参数是它自己那条修饰词（`<aside:100ms>` 的 `100ms` 在里面），省得再开一个 `takeModifier`
+   - `struct EmitSurface { stmt, cap, world, prog, diags }` + `using EmitFn = void (*)(EmitSurface&)`
+2. `parser/ast.h`：`DelegateCapture`（`args` / `path` / `times` / `value`+`hasValue` /
+   `unique_ptr<Block> block`）、`DelegateCall { name, cap, line, col }`；
+   `Stmt` 加 `std::vector<DelegateCall> delegates;` 与 `bool delegateClaimed;`。
+   捕获袋放 AST 里是必须的（两段之间要活过整个解析段），`delegate.h` 反向引用 `ast.h`，不成环。
+3. `feature/modifier.h/.cpp` 从"一个函数"长成真表：
+   `ModifierDef { name, inherits, scope, read, before, after }` + `findModifier` /
+   `registerModifier` / `modifierTable` / `modifierAffectsCompile`。
+   内核四个（`clock` `inherits=true`、`reference`、`transform`、`indeVar`，后三个无代理）。
+   `modifierAffectsCompile` 现在 = 挂了代理 or 时间基准，所以内核三个还是 `WM3015`。
+   `common/sym.cpp` 改成遍历 `modifierTable()` 长符号（与代词表同构），四个 `put` 删掉。
+4. `parser/parse.cpp`：`ParserSurface`（在匿名命名空间里）把游标借给代理——它是 `Parser` 的
+   `friend`，`Parser` 加了 `friend class ParserSurface;`。`parseModifiers` 改成
+   `parseModifiers(calls, claimed)`：**一组读完（`>` 之后）**就按组内书写次序问读段
+   （组内逗号不是调用点——值那时都已进集合），三条判据：写出来的 / 表里有 `read` / 本句没调过。
+   `delegateClaimed` 为真时 `parseStmt` 直接收行：那句已经没有主体可读。
+   新 `errAt(code, line, col, msg)`（手上只有修饰词、没有记号时用）。
+5. `parser/compile.cpp`：`runDelegateEmits(s, before, …)`——**前置按书写次序、收尾按逆序**
+   （一句挂两个代理时它们是嵌套的，见 `COMPILER.md` §2.3.2）。钩子三处：
+   - `delegateClaimed` 的整句：前后两段照跑，然后 `continue`（没有主体可编）
+   - 在 `evBefore` 之后跑 `before`（所以 `into` 的"本句最早一条"也能看见代理的前置动作）
+   - 循环体末尾（`into` 之后）跑 `after`
+6. 自测 `[3d]` 加 10 条：五个登记（`aside` / `aside2` / `sink` / `refuse` / `half`，同时塞进
+   `local` 符号表，否则 `LNK2011`）+ 五条行为：
+   - `aside`：让位型，1 条轨道 + 前后各一条 set（100ms / 300ms，0.25 / 0.75）
+   - `<aside:100ms><aside2:400ms>`：四个 set，时刻 100/300/400/600（前置正序、收尾逆序）
+   - `sink`：全吃型，0 条轨道 + 自己那一条 set（0ms、`…position.z`、1.5）
+   - `refuse`：`WM2069`，且 `errorCount == 1`
+   - `half`：`WM2069`，整句丢掉
+   `143 → 153`，九份谱面 `--check` 仍全 0 警告，轨道/事件数不变。
+
+**踩到的一个真事**：`pipeline.cpp` 里 `if (errorCount(diags) == 0)` 才编译——所以**解析期**的错误
+（`WM2069` 就在解析期）会让整份谱面这一轮不出程序。原来那条断言写的是"不认领后这句照常规编"，跑出来
+tracks=0 才发现。这不是 bug，是与其它语法错一致的待遇；断言改成正的（只要有码），并在 `ERRORS.md`
+里把这条讲明。**推论**：想让"代理不认领"变成警告就得改那道闸，别在代理里偷偷降级。
+
+7. 文档：`COMPILER.md` §2.3 整节重写（两段表、嵌套次序、三结局、两段手段表、包裹型）、
+   §2.4「与代理的次序」、§2.5.1 收尾那句、§10.2 与 §10.3（加 14/15 两批）；
+   `LINKER.md` §1.1 与 §5.6（`delegate` 一栏改成 `read`/`before`/`after`，签名两个都写）；
+   `ERRORS.md` `WM2069`（逐条说明改成三结局 + 报在解析期 + 与 `WM3015` 的界线）、§0.5 表、反查表；
+   `GRAMMAR.md` §3「读法上有序」改成嵌套、落地情况加第 10 条；
+   `AUTHORING.md` §3 整节重写成两段（三段签名、捕获袋字段、两张手段表、四个骨架、七条规矩）、§2 表、§7 第 2 条；
+   `FEATURES.md` §1 三样→四样、§2 加 `feature/modifier.*` 行、新 §3.4「加一个修饰词（含代理）」、§5 现状加一行；
+   `CHANGELOG.md` 批五。
+
+**还没做、下一次要先问用户的**：
+- 修饰词侧的 `inherits` 下沉（`COMPILER.md` §2.4 三层栈）仍是"只有 `clock` 一维真的生效"，
+  `ModifierDef::inherits` 现在只是登记值，没有任何一处读它——要真做，得先把"本句修饰词集"建起来
+- `scope` / `exclusive` / `channel` 三个字段表里还没有，`ModifierDef` 只有一个 `scope` 字符串占位
+- 代理侧不给 `runVerb`（一遍式里的 `runVerb` 通道没开）；要开就得把"待定项占位"也借给产段
+- `group` 要不要加 `inherits = true`（穿块），用户仍未表态

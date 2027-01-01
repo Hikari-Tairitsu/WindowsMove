@@ -15,6 +15,33 @@
 
 ---
 
+## 2027-01-01 · 批五：修饰词代理走两段（读在解析期、产在编译期）
+
+**破坏性**：无。谱面语法没变（v0.1 里还没有一个真代理），`.wmb` 不动，插件 ABI 不动。
+变化全在"插件怎么往语法里插入自己的读法与动作"这条通道上。
+
+| 变化 | 说法 |
+| --- | --- |
+| 表成了真表 | `feature/modifier.cpp` 从"一个函数"长成 `ModifierDef` + `findModifier` / `registerModifier` / `modifierTable`；符号表里的修饰词名由它长出来（`common/sym.cpp` 遍历表），内核与插件没有特权差别 |
+| 代理分三段 | `read`（解析期，只读）/ `before`（编译期，本句动作之前）/ `after`（编译期，之后）；三段都可空，全空 = 纯标签 |
+| 两段之间只有捕获袋 | `DelegateCapture`（`parser/ast.h`）：参数表、路径、时刻、值、块。读段拿不到写入口，产段拿不到游标 |
+| 读段三结局 | `Claim::declined`（不认领）/ `Claim::body`（让位，常规分派接着读）/ `Claim::whole`（整句归它）——一遍式的 `proceed()` 到此为止 |
+| 嵌套次序 | 一句挂多个代理：前置按书写次序（外先）、收尾按逆序（里先）；由编译器排放（`runDelegateEmits`） |
+| `WM2069` 落地 | 从"未实现"变成真能碰到：不认领、或说"整句归我"却没收口。它是解析期错误，整份谱面这一轮不出程序 |
+| 内核四个都没挂代理 | `clock` 的时间基准仍是编译期直接读值；`reference` / `transform` / `indeVar` 照旧报 `WM3015` |
+
+**文件**：`parser/delegate.h`（新：`ReadSurface` / `Claim` / `ReadFn` / `EmitSurface` / `EmitFn`）、
+`parser/ast.h`（`DelegateCapture` / `DelegateCall`，`Stmt` 加 `delegates` 与 `delegateClaimed`）、
+`parser/parse.cpp`（`ParserSurface` 读段实现 + 三条判据 + 三结局）、
+`parser/compile.cpp`（`runDelegateEmits`、整句归代理时跳过主体）、
+`feature/modifier.{h,cpp}`、`common/sym.cpp`、`app/selftest.cpp`（`[3d]` 十条）。
+
+**自测**：`143 → 153` 条（五个登记 + 五条行为：让位型前后各一条动作 / 两个代理嵌套次序 /
+全吃型自己出动作 / 不认领报 `WM2069` / 吃一半报 `WM2069` 且整句丢掉）；
+九份谱面 `--check` 仍全 0 警告，轨道与事件数不变。
+
+---
+
 ## 2027-01-01 · 批四：代词 `inherits` 落地（账按作用域分层）
 
 **破坏性**：只在"块里用代词"这件事上——`group` 没声明 `inherits`，所以它的绑定**不进块也不出块**。

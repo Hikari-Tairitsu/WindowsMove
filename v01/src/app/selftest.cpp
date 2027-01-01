@@ -9,6 +9,8 @@
 
 #include "buffer.h"
 #include "diag.h"
+#include "emit.h"
+#include "modifier.h"
 #include "pipeline.h"
 #include "pronouns.h"
 #include "render.h"
@@ -106,6 +108,79 @@ std::string tempPathOf(const char* name) {
 
 std::string tempPath() {
     return tempPathOf("wm01-selftest.wmb");
+}
+
+// ---- 自测用的修饰词代理（两段式的样板，docs/FEATURES.md）----
+//
+// 读段只读、产段只产，中间只有捕获袋。这里的单位约定是自测自己的：
+// `<aside:100ms>` 的值直接当毫秒数用（换算是功能侧的事，解析器不管）。
+
+// 让位型：自己的值是个时刻，前置在那一刻写一条 set，收尾晚 200ms 再写一条
+wm::Claim readAside(wm::ReadSurface&, const wm::Modifier& m, wm::DelegateCapture& cap) {
+    if (!m.hasValue || m.value.kind != wm::VKind::number) return wm::Claim::declined;
+    cap.value    = m.value;
+    cap.hasValue = true;
+    return wm::Claim::body;
+}
+
+void emitAsideBefore(wm::EmitSurface& es) {
+    if (!es.cap.hasValue) return;
+    wm::emitSet(es.prog, es.cap.value.num, "card.transformer.position.z", wm::numVal(0.25), es.stmt);
+}
+
+void emitAsideAfter(wm::EmitSurface& es) {
+    if (!es.cap.hasValue) return;
+    wm::emitSet(es.prog, es.cap.value.num + 200.0, "card.transformer.position.z",
+                wm::numVal(0.75), es.stmt);
+}
+
+// 第二个让位型，写的是另一条参数：用来验"一句里挂两个代理时前后嵌套的次序"
+wm::Claim readAside2(wm::ReadSurface& surf, const wm::Modifier& m, wm::DelegateCapture& cap) {
+    return readAside(surf, m, cap);
+}
+
+void emitAside2Before(wm::EmitSurface& es) {
+    if (!es.cap.hasValue) return;
+    wm::emitSet(es.prog, es.cap.value.num, "card.transformer.position.y", wm::numVal(0.5), es.stmt);
+}
+
+void emitAside2After(wm::EmitSurface& es) {
+    if (!es.cap.hasValue) return;
+    wm::emitSet(es.prog, es.cap.value.num + 200.0, "card.transformer.position.y",
+                wm::numVal(0.75), es.stmt);
+}
+
+// 全吃型：整句归它——吃一条路径、一个值，收口必须正好到行尾
+wm::Claim readSink(wm::ReadSurface& surf, const wm::Modifier&, wm::DelegateCapture& cap) {
+    std::vector<std::string> path;
+    if (!surf.takePath(path)) return wm::Claim::declined;
+    cap.path = path;
+    wm::Value v;
+    if (!surf.takeValue(v)) return wm::Claim::declined;
+    cap.value    = v;
+    cap.hasValue = true;
+    return wm::Claim::whole;
+}
+
+void emitSinkAfter(wm::EmitSurface& es) {
+    if (!es.cap.hasValue || es.cap.value.kind != wm::VKind::number) return;
+    std::string path;
+    for (size_t i = 0; i < es.cap.path.size(); ++i) {
+        if (i) path.push_back('.');
+        path += es.cap.path[i];
+    }
+    wm::emitSet(es.prog, 0.0, path, wm::numVal(es.cap.value.num), es.stmt);
+}
+
+// 不认领型：挂着代理却说"这句不归我" → WM2069
+wm::Claim readRefuse(wm::ReadSurface&, const wm::Modifier&, wm::DelegateCapture&) {
+    return wm::Claim::declined;
+}
+
+// 吃一半型：说"整句归我"却一个记号也没吃 → WM2069
+wm::Claim readHalf(wm::ReadSurface& surf, const wm::Modifier&, wm::DelegateCapture&) {
+    if (surf.atEnd()) return wm::Claim::declined;
+    return wm::Claim::whole;
 }
 
 } // namespace
@@ -995,6 +1070,135 @@ animate(0ms, 1s, from:0, to:100) => card.transformer.position.x into [chain, f1]
 )A", "selftest:pronoun-scope-unbind-twice", kernel);
         t.truth("the second unbind in the same scope is WM2076",
                 hasCode(unbindTwice.diags, 2076));
+    }
+
+    // ---- 3d. 修饰词代理：两段式（读在解析期、产在编译期，中间只传捕获袋）----
+    std::printf("[3d] modifier delegates\n");
+    {
+        // 表可补：宿主/插件 registerModifier 加一条，与内核的没有特权差别
+        ModifierDef aside;
+        aside.name   = "aside";
+        aside.read   = &readAside;
+        aside.before = &emitAsideBefore;
+        aside.after  = &emitAsideAfter;
+        t.truth("a proxy modifier can be registered", registerModifier(aside));
+
+        ModifierDef aside2 = aside;          // 名字之外都一样：另一条参数，验嵌套次序
+        aside2.name   = "aside2";
+        aside2.read   = &readAside2;
+        aside2.before = &emitAside2Before;
+        aside2.after  = &emitAside2After;
+        t.truth("a second proxy can be registered", registerModifier(aside2));
+
+        ModifierDef sink;
+        sink.name  = "sink";
+        sink.read  = &readSink;
+        sink.after = &emitSinkAfter;
+        t.truth("a whole-statement proxy can be registered", registerModifier(sink));
+
+        ModifierDef refuse;
+        refuse.name = "refuse";
+        refuse.read = &readRefuse;
+        t.truth("a proxy that claims nothing can be registered", registerModifier(refuse));
+
+        ModifierDef half;
+        half.name = "half";
+        half.read = &readHalf;
+        t.truth("a proxy that would stop early can be registered", registerModifier(half));
+
+        // 名字要能用，还得在符号表里（不认识的名字是 LNK2011，链接层的事）
+        SymTable local = kernel;
+        {
+            std::vector<Diag> quiet;
+            for (const char* name : {"aside", "aside2", "sink", "refuse", "half"}) {
+                Sym s;
+                s.name  = name;
+                s.kind  = SymKind::modifier;
+                s.owner = "selftest";
+                local.add(s, quiet);
+            }
+        }
+
+        // 让位型：这句照常规编（1 条轨道），前置与收尾各写一条 set
+        const Loaded asideRun = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<aside:100ms> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:modifier-aside", local);
+        bool asideOk = errorCount(asideRun.diags) == 0 && asideRun.prog.tracks.size() == 1;
+        bool beforeOk = false;
+        bool afterOk  = false;
+        for (const Event& e : asideRun.prog.events) {
+            if (e.kind != EventKind::set || e.path != "card.transformer.position.z") continue;
+            if (e.time == 100.0 && e.value.num == 0.25) beforeOk = true;
+            if (e.time == 300.0 && e.value.num == 0.75) afterOk  = true;
+        }
+        t.truth("a proxy that steps aside writes one action before and one after",
+                asideOk && beforeOk && afterOk);
+
+        // 一句挂两个代理：前置按书写次序（100、400），收尾逆序回卷（600、300）
+        const Loaded nested = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<aside:100ms><aside2:400ms> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:modifier-nested", local);
+        std::vector<double> setTimes;
+        for (const Event& e : nested.prog.events) {
+            if (e.kind == EventKind::set) setTimes.push_back(e.time);
+        }
+        t.truth("two proxies nest: befores in written order, afters unwound",
+                errorCount(nested.diags) == 0 && setTimes.size() == 4 && setTimes[0] == 100.0 &&
+                setTimes[1] == 300.0 && setTimes[2] == 400.0 && setTimes[3] == 600.0);
+
+        // 全吃型：整句归代理——没有轨道，只有它自己写的那一条动作
+        const Loaded sinkRun = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<sink> card.transformer.position.z 1.5
+)A", "selftest:modifier-sink", local);
+        bool sinkOk = errorCount(sinkRun.diags) == 0 && sinkRun.prog.tracks.empty() &&
+                      sinkRun.prog.events.size() == 1;
+        if (sinkOk) {
+            const Event& ev = sinkRun.prog.events[0];
+            sinkOk = ev.kind == EventKind::set && ev.path == "card.transformer.position.z" &&
+                     ev.time == 0.0 && ev.value.num == 1.5;
+        }
+        t.truth("a proxy that takes the whole statement emits its own action", sinkOk);
+
+        // 不认领：这句不是它要的形状。说出来（WM2069）；语法错误照老规矩挡住编译，
+        // 所以这里连轨道也没有——与其它解析期错误一个待遇
+        const Loaded refused = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<refuse:1> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:modifier-declined", local);
+
+        t.truth("a proxy that claims nothing is WM2069",
+                hasCode(refused.diags, 2069) && errorCount(refused.diags) == 1);
+
+        // 吃一半：说"整句归我"却没收口——WM2069，整句丢掉，不半懂不懂地往下编
+        const Loaded halved = loadSource(R"A(
+#lang 1
+generateObject(card){
+  attachComponent(transformer, position:(0, 0, 0))
+}
+begin
+<half> animate(0ms, 1s, from:0, to:1) => card.transformer.position.x
+)A", "selftest:modifier-half", local);
+        t.truth("a proxy that stops early is WM2069 and its statement is dropped",
+                hasCode(halved.diags, 2069) && halved.prog.tracks.empty());
     }
 
     // ---- 4. .wmb 写出去再读回来，字段不许变 ----

@@ -31,6 +31,26 @@ struct Block {
     std::vector<Stmt> body;
 };
 
+// 修饰词代理的"捕获袋"：两段式的中间物（docs/COMPILER.md §2.3）。
+// 读段（解析期）只往里放东西，产段（编译期）从里面取东西——两段之间**没有别的**通路，
+// 所以代理在编译期看不到游标，解析期也拿不到写入口。
+struct DelegateCapture {
+    std::vector<Arg>          args;      // takeParams 吃到的参数表
+    std::vector<std::string>  path;      // takePath 吃到的路径
+    std::vector<Value>        times;     // takeInstant 吃到的时刻（原样，换算是功能侧的事）
+    Value                     value;     // takeValue / takeExpression 吃到的值
+    bool                      hasValue = false;
+    std::unique_ptr<Block>    block;     // takeBlock 吃到的块（块体已按常规读好）
+};
+
+// 一次代理调用：修饰词名 + 它捕获到的东西（parse 段填，compile 段用）
+struct DelegateCall {
+    std::string       name;
+    DelegateCapture   cap;
+    int               line = 0;
+    int               col  = 0;
+};
+
 // 代词引用：`[代词名, 访问号, 属性:值…][下标, 属性:值…]`（docs/GRAMMAR.md §3.1）
 //
 // 三件东西分开存：代词名、访问号（可能一括号里列举几项）、选取（第二对方括号）。
@@ -74,6 +94,11 @@ struct Stmt {
     bool                       hasAssignTime = false;
     Value                      assignTime;
     std::vector<Value>         assignValues;
+
+    // 修饰词代理：解析期问过的那些（按书写次序），以及"整句归了代理"这个事实。
+    // 代理拿不出来东西的时候，编译器不许当没看见（WM2069，docs/COMPILER.md §2.3.5）。
+    std::vector<DelegateCall>  delegates;
+    bool                       delegateClaimed = false;
 
     int                        line = 0;
     int                        col  = 0;

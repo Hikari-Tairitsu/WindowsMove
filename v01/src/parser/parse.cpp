@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "modifier.h"
+
 namespace wm {
 
 const char* valueKindText(VKind k) {
@@ -18,6 +20,27 @@ const char* valueKindText(VKind k) {
 }
 
 namespace {
+
+class Parser;
+
+// 读段的手段（两段式的前一段，parser/delegate.h）：把游标借给代理，只借"读"。
+// 方法体在 Parser 定义之后——它要看见 Parser 的私有成员。
+class ParserSurface : public ReadSurface {
+public:
+    explicit ParserSurface(Parser& p) : p_(p) {}
+
+    bool atEnd() const override;
+    bool atBlock() const override;
+    bool takeParams(std::vector<Arg>& out) override;
+    bool takePath(std::vector<std::string>& out) override;
+    bool takeInstant(Value& out) override;
+    bool takeValue(Value& out) override;
+    bool takeExpression(Value& out) override;
+    bool takeBlock(Block& out) override;
+
+private:
+    Parser& p_;
+};
 
 class Parser {
 public:
@@ -40,6 +63,8 @@ public:
     }
 
 private:
+    friend class ParserSurface;
+
     const Token& cur() const { return toks_[pos_ < toks_.size() ? pos_ : toks_.size() - 1]; }
     const Token& peek(size_t n) const {
         size_t i = pos_ + n;
@@ -64,14 +89,23 @@ private:
         push(diags_, Layer::wm, Level::error, code, t.line, t.col, msg);
     }
 
+    // 手上只有一个修饰词（没有记号）时用这个报位置
+    void errAt(int code, int line, int col, const std::string& msg) {
+        push(diags_, Layer::wm, Level::error, code, line, col, msg);
+    }
+
     // 跳过直到本行结束（或块的右括号）：报过错之后不连锁
     void recoverToEol() {
         while (!atStmtEnd()) advance();
     }
 
-    std::vector<Modifier> parseModifiers() {
+    // 修饰词组：`<a:x>` 或 `<a:x, b:y>`。一组读完（`>` 之后）就按组内书写次序
+    // 问代理"这后半段归不归你"（docs/COMPILER.md §2.3.3）。组内的逗号不是调用点——
+    // 值在读到时就都进了本句集合，代理不必替后面的修饰词操心。
+    std::vector<Modifier> parseModifiers(std::vector<DelegateCall>& calls, bool& claimed) {
         std::vector<Modifier> out;
         while (is(Tok::langle)) {
+            const size_t from = out.size();
             Modifier m;
             m.line = cur().line;
             m.col  = cur().col;
@@ -112,8 +146,53 @@ private:
                 recoverToAngle();
             }
             out.push_back(std::move(m));
+            runDelegates(out, from, calls, claimed);
+            if (claimed) break;      // 整句归了代理：后面的修饰词不再读（这一句已经没有主体了）
         }
         return out;
+    }
+
+    // 修饰词代理：两段式的前一段（docs/COMPILER.md §2.3）。
+    // 三条机械判据：这一项是写出来的、表里有 read、本句还没调过它。
+    // 三种结局：不认领 → WM2069；让位 → 常规分派接着读主体；全吃 → 收口必须已经到（否则 WM2069）。
+    void runDelegates(const std::vector<Modifier>& mods, size_t from,
+                      std::vector<DelegateCall>& calls, bool& claimed) {
+        for (size_t i = from; i < mods.size(); ++i) {
+            const Modifier& m = mods[i];
+            bool called = false;
+            for (const DelegateCall& c : calls) {
+                if (c.name == m.name) { called = true; break; }
+            }
+            if (called) continue;                       // 同一句同一个只调一次
+
+            const ModifierDef* def = findModifier(m.name);
+            if (def == nullptr || def->read == nullptr) continue;   // 标签型：照常规路径走
+
+            DelegateCall call;
+            call.name = m.name;
+            call.line = m.line;
+            call.col  = m.col;
+
+            ParserSurface surf(*this);
+            switch (def->read(surf, m, call.cap)) {
+            case Claim::declined:
+                errAt(2069, m.line, m.col,
+                      "'<" + m.name + ">' is a proxy but does not claim this statement");
+                break;
+            case Claim::whole:
+                if (!atStmtEnd()) {
+                    errAt(2069, m.line, m.col,
+                          "'<" + m.name + ">' takes the whole statement but stopped before the end");
+                    recoverToEol();
+                }
+                claimed = true;
+                calls.push_back(std::move(call));
+                return;                                  // 整句归它，链到此为止
+            case Claim::body:
+                calls.push_back(std::move(call));
+                break;
+            }
+        }
     }
 
     void recoverToAngle() {
@@ -400,7 +479,14 @@ private:
             return s;
         }
 
-        s.mods = parseModifiers();
+        bool claimed = false;
+        s.mods = parseModifiers(s.delegates, claimed);
+        if (claimed) {
+            // 整句归了代理：没有主体要读，`=> …` / `into [ … ]` 也归它（代理自己已经吃完了）
+            s.delegateClaimed = true;
+            accept(Tok::eol);
+            return s;
+        }
 
         if (is(Tok::lbrace)) {
             s.block = parseBlock();
@@ -481,6 +567,49 @@ private:
     std::vector<Diag>& diags_;
     size_t pos_ = 0;
 };
+
+// ---- 读段的手段（parser/delegate.h）：只读，一个写入口也没有 ----
+bool ParserSurface::atEnd() const { return p_.atStmtEnd(); }
+
+bool ParserSurface::atBlock() const { return p_.is(Tok::lbrace); }
+
+bool ParserSurface::takeParams(std::vector<Arg>& out) {
+    if (!p_.is(Tok::lparen)) return false;
+    out = p_.parseArgs();
+    return true;
+}
+
+bool ParserSurface::takePath(std::vector<std::string>& out) {
+    if (!p_.is(Tok::ident)) return false;
+    out = p_.parsePath();
+    return true;
+}
+
+bool ParserSurface::takeInstant(Value& out) {
+    const bool negative = p_.is(Tok::op) && p_.cur().text == "-";
+    if (!p_.is(Tok::number) && !negative) return false;
+    out = p_.parseValue();
+    return true;
+}
+
+bool ParserSurface::takeValue(Value& out) {
+    if (p_.atStmtEnd()) return false;
+    out = p_.parseValue();
+    return true;
+}
+
+bool ParserSurface::takeExpression(Value& out) {
+    if (!p_.is(Tok::expr)) return false;
+    out = p_.parseValue();
+    return true;
+}
+
+bool ParserSurface::takeBlock(Block& out) {
+    if (!p_.is(Tok::lbrace)) return false;
+    std::unique_ptr<Block> b = p_.parseBlock();
+    if (b) out = std::move(*b);
+    return true;
+}
 
 } // namespace
 
