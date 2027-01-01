@@ -82,9 +82,10 @@ animate(1s,  1.5s,  expr:$80 * sin(t * 0.003)$) => hero.transformer.position.y
 3. **宾语一律在句末**（`=> 对象.组件.成员`），块算主体的一部分。
 4. **时刻带单位**：`900ms` / `1.5s` / `75b`；不写后缀就用这个对象 clock 的 `unit`。
 
-`v01\charts\` 有八份可以直接跑的：`hello`（样板）、`slide`（对角线 + 长大）、`center`（用负半个尺寸
+`v01\charts\` 有九份可以直接跑的：`hello`（样板）、`slide`（对角线 + 长大）、`center`（用负半个尺寸
 把窗口摆在某点正中）、`units`（四种单位、多套时钟、表达式平移、到点就改）、`bind` / `unbind`
-（绑一个真窗口、解绑弹回）、`selfwin`（自己造窗口）、`hide`（藏起来还在算位置，露面就到位）。
+（绑一个真窗口、解绑弹回）、`selfwin`（自己造窗口）、`hide`（藏起来还在算位置，露面就到位）、
+`pronouns`（代词：两句各绑一个访问号，之后按组展开、按下标取一项，解绑再重绑）。
 
 ---
 
@@ -137,7 +138,7 @@ animate(1s,  1.5s,  expr:$80 * sin(t * 0.003)$) => hero.transformer.position.y
 v01/                 现在的东西（v0.1）
   build.bat
   bin/               构建产物 wm01.exe
-  charts/            八份示例谱面
+  charts/            九份示例谱面
   src/
     common/          诊断、符号表、Value            （公共设施，不含具体功能）
     feature/         组件模式、默认值、时间读法、动词方案、窗口语义

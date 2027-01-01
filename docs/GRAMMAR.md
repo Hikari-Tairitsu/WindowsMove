@@ -718,6 +718,8 @@ createColor(deepPurple){ rgb=#1f1e33 } into [color, c1]        // 生成动词�
 7. **内核只装一族** `group`（`target = group, card = many, compare = none`）。别的代词由
    `registerPronoun` 添进来，与内核没有特权差别；`solo`（`card = one`）与 `pool`（`compare = random`）
    是自测里添的两族
+8. **样板谱面** `v01/charts/pronouns.wmc`：两句各绑一个号（x 与 y），之后 `[group, a1]` 展开续一段、
+   `[group, (a1, a2)][1]` 按下标取一项，`unbindPronoun => [group, a1]` 退账后再把同一个号绑给别的路径
 
 还没落地的（写清了、没有实现，别当它已经在）：
 

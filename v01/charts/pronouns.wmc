@@ -1,0 +1,30 @@
+// pronouns.wmc：代词整层的样板。x 与 y 各绑一个访问号，之后按组展开、按下标取一项，
+// 解绑之后再把号绑给别的路径——窗口一路推走，最后解绑复原。
+// animate 的两个时刻都是**绝对**时刻：animate(0ms, 2s) 就是 0ms 到 2000ms 这一段。
+#lang 1
+
+generateObject(target){
+  attachComponent(transformer, position:(0.1, 0.1, 0))
+  attachComponent(window, size:(600, 400))
+}
+
+begin
+
+bindWindow(0ms, "wm01test", fuzzy:true) => target.window
+
+// 两段各绑一个号：绑定时刻就是动词的起始时刻
+animate(0ms, 2s, from:0.1, to:0.4) => target.transformer.position.x into [group, a1]
+animate(0ms, 2s, from:0.1, to:0.3) => target.transformer.position.y into [group, a2]
+
+// 展开：[group, a1] 写在宾语位上，就是第 1 段 `into` 挂上去的那个产物路径
+animate(2s, 4s, from:0.4, to:0.8) => [group, a1]
+
+// 选取：一组里按下标取一项（只许非负、不越界），取到的还是那条路径
+animate(2s, 4s, from:0.3, to:0.6) => [group, (a1, a2)][1]
+
+// 解绑之后再绑同一个号不算撞号：解绑是编译期的账，退了就能再绑
+unbindPronoun => [group, a1]
+animate(4s, 6s, from:0.8, to:0.2) => target.transformer.position.x into [group, a1]
+animate(4s, 6s, from:0.6, to:0.5) => [group, a1]
+
+unbindWindow(6s) => target.window
