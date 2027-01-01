@@ -229,7 +229,7 @@ World {
 | --- | --- | --- |
 | 模块展开（`#include` / `#define` / `#plugin`） | 声明本该由链接器登记，v0.1 里暂由 `scanDirectives` 收下；只警告（`PRE3001`–`PRE3003`），不读第二个文件 | `LINKER.md` §2、§4 |
 | `usePrefab` 把预制件内容复制给对象 | 没有这个动词；`#define` 只发警告，也没有资源表 | `LINKER.md` §5.5、本节 §3.0 |
-| 块与块内补全（残缺宾语沿层级回溯） | 块能解析，编译段报 `PRE3010` 不编译 | `GRAMMAR.md` §2「块内补全」 |
+| 块与块内补全（残缺宾语沿层级回溯） | 块能解析；**带修饰词的块**（`<…> { … }`）编译段照常编（作用域块，`COMPILER.md` §2.4），**裸块**报 `PRE3010` 不编译。预处理段本身不做块内继承 | `GRAMMAR.md` §4 |
 | 父子关系（`basicInfo.parent` / `children`） | 有名字、没语义，谁也不读 | `COMPONENTS.md` §1 |
 | `begin` 之后造对象 / 销毁对象 | `PRE3011` / `PRE3012` 警告，不落地 | `COMPONENTS.md`、`GRAMMAR.md` §6 |
 | `prefab.abstract` 与派生 | `#define` 只声明，不派生 | `LINKER.md` §5.5 |
