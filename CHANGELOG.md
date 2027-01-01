@@ -15,6 +15,29 @@
 
 ---
 
+## 2026-12-31 · 修饰词挂了代理解析函数，解析器只给手段
+
+**破坏性**：无。只补文档，代码未动。
+
+修饰词不再只是标签：表里每一项可以挂一个**代理解析函数**（`delegate`）。解析器读到 `<k:v>`
+就把接下来的部分交给它，它解析完被修饰的语句后交回，解析器从它停下的位置继续读，
+**不重新解释已被吃掉的成分**。`delegate` 为空合法——只当标签，解析器照常规路径走。
+
+交出去的是**位置**，不是切好的语句：代理拿到游标，自己用接口读到哪算到哪，默认吃到本语句收口。
+连写 `<a><b> verb()` 从左到右一个一个代理，先来的代理可调 `takeModifiers()` 决定后面那个，没有"合成一组"。
+
+解析器给代理三类手段（`parser/hand.h`）：读（`takeParams` / `takePath` / `takeInstant` / `takeValue` /
+`takeExpression` / `takeBlock` / `takeBody` / `atStatementEnd`）、产（`emitSet` / `emitSpawn` / `emitTrack` /
+`runVerb`）、查（`lookupModifier` / `lookupVerb` / `lookupComponent`）。不给缓冲区排序、时刻基准、
+事件表结构——排序仍归解析器统一做，代理交回后不重排。
+
+交回只有三种结局：到收口且返回 `true`＝正常；返回 `false`＝不认领；返回 `true` 但没到收口＝吃一半就走。
+后两种报新增的 `WM2069`。代理可以不管，但不许管一半——剩下的成分没人负责就是错。
+
+改动：`docs/COMPILER.md`（新增 §2.3，原 2.3–2.8 顺移为 2.4–2.9）、`docs/LINKER.md` §5.6（加 `delegate`
+字段与四条规矩）、`docs/ERRORS.md`（新增 `WM2069`）、`docs/PREPROCESSOR.md` §3.1（交叉引用改指 §2.5）。
+
+---
 ## 2026-12-31 · 认成分是逐件的，不是整条流程分两段
 
 **破坏性**：无。只补文档，代码未动。
