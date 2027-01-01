@@ -37,6 +37,7 @@ path="hero.transformer.position.x"  start=0  end=900  kind=fromTo  from=0  to=0.
 | `unbindWindow(t)` | `set` × 1 | 开关置假 |
 | `selfGenerate(t)` | `spawn` × 1 | 它真造一个窗口，不是改某个值 |
 | `generateObject` / `attachComponent` | **零条** | 编译期就把对象造好，落在对象表与初值表里，不进动作表 |
+| `unbindPronoun` | **零条** | 删的是编译期那本"号 → 产物"的账，播放器从没见过代词，所以没有可撤销的动作。它只影响**此后**还能不能展开 |
 
 四条规矩，写编译器或写插件时都按这个自查：
 

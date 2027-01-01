@@ -124,7 +124,7 @@ struct VerbCall {
 | `parser/compile.cpp` 的 `compileWindowOp`（三个窗口动词） | `feature/verbs.*` |
 | `render/render.cpp` 的 `rectOf` / `readWant` | `feature/window.*` |
 
-解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr` / `into`（只是挂代词的关键词，
+解析器里剩下的字面量，都是内核自己的：`begin` / `animate` / `from` / `to` / `expr` / `into` / `unbindPronoun`（只是挂代词的关键词，
 不认代词名），以及 `generateObject` / `attachComponent` / `removeObject` 的"这一版不排"占位。
 
 `compile.cpp` 因此只剩三段：词的排版（轨道与事件怎么写）、内核两式（`animate`、`=()=`）、
