@@ -364,7 +364,7 @@ modifier {
 
 ### 5.7 代词（`pronoun`）
 
-> 代词这一层**v0.1 不实现**，但表项的**形状现在定下来了**：一个代词必须回答两个问题
+> 代词这一层**已落地**（2027-01-01 批三）：表项的**形状**就是这张表——一个代词必须回答两个问题
 > （见 `GRAMMAR.md` §3）——**它能指代什么**、**是单个还是多个**。其余字段都由这两问推出来。
 
 ```
@@ -555,10 +555,11 @@ seedSources {
   `randseed` 起步的随机引擎递下去，谁要打乱谁用标准库（`std::shuffle`）办（`PREPROCESSOR.md` §3.3）
 - **v0.1 落地情况**：表在 `feature/seeds.cpp`（两档内核名 `default` / `entropy` 都在，函数是 `uint64_t()`）；
   `World::seedSource` 记下谱面选的名字（缺省 `"default"`），`#randseed` 念名字、查表、查不通报 `LNK2010`。
-  名字经 `pre::buildInitialValues` 进静态区（`Program::seedSource`），`.wmb` 头部那格存它（version 4，
-  `WMB.md` §1）；加载期本机不认识这个名字报 `BIN4007`，播放期 `render::play()` 一进门调
-  `takeSessionSeed` **一次**、打一行 `[seed] 值 (名字)`。还欠一件：还没有谁按这颗种子洗牌
-  （`compare: random` 与代词整层未落地，`PLAYER.md` §5 末尾）
+  名字经 `pre::buildInitialValues` 进静态区（`Program::seedSource`），`.wmb` 头部那格存它（version 5，
+  `WMB.md` §1）；加载期本机不认识这个名字报 `BIN4007`。**取种子与洗牌都在装载那一段**
+  （`app/main.cpp`：读完 `.wmb` 之后调 `takeSessionSeed` 一次、打一行 `[seed] 值 (名字)`，紧接着
+  `resolvePicks` 按 `compare` 排过的次序洗候选组、各处按自己的序号取定，见 `PLAYER.md` §4.3）；
+  渲染器既不认识种子、也不参与挑选，它拿到的每条路径都是定死的
 
 ## 6 · 边界上的两个实例
 

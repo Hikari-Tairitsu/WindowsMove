@@ -289,9 +289,12 @@ World {
 | 父子关系（`basicInfo.parent` / `children`） | 有名字、没语义，谁也不读 | `COMPONENTS.md` §1 |
 | `begin` 之后造对象 / 销毁对象 | `PRE3011` / `PRE3012` 警告，不落地 | `COMPONENTS.md`、`GRAMMAR.md` §6 |
 | `prefab.abstract` 与派生 | `#define` 只声明，不派生 | `LINKER.md` §5.5 |
-| 代词整层 | 符号表里有位置，语法上不实现 | `GRAMMAR.md` §3「代词」 |
 
 这些一律按"**定了不实现**"处理：规范里留着，代码里诚实报出来，不半做、也不假装支持。
+
+> **代词整层已经不在这一列**（2027-01-01 批三）：代词名经 `pronounTable()` 进符号表，
+> 绑定 / 展开 / 选取 / 解绑都在编译段（`GRAMMAR.md` §3、`LINKER.md` §5.7），预处理器照旧只造初始对象表，
+> 不碰代词这一层。
 
 ---
 

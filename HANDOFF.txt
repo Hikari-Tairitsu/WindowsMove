@@ -8201,3 +8201,27 @@ selfwin 2/3、slide 3/3、unbind 2/6、units 4/5）；`--emit` + `--dump` 走通
 - 修饰词代理 `WM2069`：把 `Parser` 从 `parse.cpp` 匿名命名空间变成公开扩展面
 - 资源表 / 预制件（`LNK2012`、`PRE3013`）
 - `only:` 真筛（现在只提醒）；`mode:` 一类选取参数若要从"重播可复现"里拿出来，先定口径
+
+## 续三十一 · 文档收口：把还写着"代词不实现"的四处理掉（2027-01-01）
+
+批三落了代词整层，但文档里有四处仍写着"v0.1 不实现"，与代码矛盾。这一轮只改这些事实陈述，不动代码：
+
+- `COMPILER.md` §10.2 代词整层一行 → 已落地，还欠 `inherits` 与 `target` 三族
+- `GRAMMAR.md` §3「`card = one` 写一对括号」→ 报 `WM2074`（不是"码待定"）
+- `GRAMMAR.md` §3 末尾"留给下一轮：值域不符与基数不符各报哪条码" → 已定：`WM2072` 值域、
+  `WM2074` / `WM2075` 两个方向各一条，且 `2072` / `2075` 在 v0.1 碰不到
+- `GRAMMAR.md` §7 第 7 条"代词这一层先不实现" → 已收
+- `LINKER.md` §5.7 抬头 → 已落地
+- `LINKER.md` §5 末注（种子那段）→ version 5、取种子与洗牌都在装载段、渲染器不认识种子
+- `PREPROCESSOR.md` §6 表里"代词整层"一行 → 撤掉，改成表下的注：代词不归预处理器
+
+### 下一件要用户拍板的三条岔口（本轮到此停）
+
+1. **`inherits`（作用域继承）**：账现在是整张谱面一个。要按作用域分就必须回答"块内绑的出了块还看得见吗"——
+   文档只写了向内（"`true` 才下沉到块内"），向外没说。改动集中在 `parser/compile.cpp` 的 `Ctx` 与
+   `PronounAccounts`，不碰解析/编译分家。
+2. **修饰词代理解析（`WM2069`）**：`COMPILER.md` §2.3 已写全（proceed / peek / next / atStatementEnd /
+   takeModifier / takeParams / takePath / takeInstant / takeValue / takeExpression / takeBlock / lookup*），
+   但它是"边读边 emit"的一遍式设计，而现在是解析出 AST、再走编译两遍。落了它等于把两遍并成一遍——架构级。
+3. **资源表 / 预制件（`LNK2012` / `PRE3013`）**：`#define` 只登记名字，内容要由该类型的生成函数创建，
+   而 v0.1 没有生成函数。这条实际上卡在生成函数上。

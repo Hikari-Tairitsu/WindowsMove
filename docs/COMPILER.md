@@ -750,7 +750,9 @@ path="hero.transformer.position.x" start=0 end=900 kind=fromTo from=0 to=0.5   /
 
 - **画面五件套**（`contour` / `paint` / `stroke` / `text` / `composite`）：定义已定（`docs/COMPONENTS.md` §4），
   实现随后。第一版的对象只有位置、大小、显隐
-- **代词整层**：形状与写法已定（`docs/GRAMMAR.md` §3：`[代词名, 访问号, 参数…]` + `target` / `card`，加 `compare` / `compareModes` / `repeat` / `inherits` 可选字段与 `params`；两处挂点写 `into`），但 v0.1 不实现。`group` 也先不做
+- **代词整层**：已落地（2027-01-01 批三，`GRAMMAR.md` §3「落地情况」、本文 §3.1）——绑定 / 展开 / 选取 /
+  解绑 / `compare` 四档都在这条链上，`.wmb` 因此到 version 5（候选组表）。
+  还欠的是 `inherits`（账现在是整张谱面一个）与 `target = object / action / resource` 三族
 - **`prefab.abstract` 与 `usePrefab`**：`#define` 只声明模板、`usePrefab` 复制内容，两者 v0.1 都不做
 - **`reference` / `transform` / `indeVar`**：名字收下，不生效（第 3 节）
 - **块编译与块内补全**：已落地（`COMPILER.md` §2.4 / §2.5.1，`GRAMMAR.md` §2 块内补全）
