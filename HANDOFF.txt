@@ -7992,3 +7992,33 @@ WM1050–WM1059（表达式 8 条）、WM2069、WM2070–WM2082（代词层 14 �
 再给 diagnose 加"码表与文档对账"的自测项。
 
 另记：`#randseed` 在 .wmb 里遇到本机没有的选取方式名，那个加载期码仍写着"码待定"。
+
+续二十七（同日）：编译器（parser/pre）全局未规划项审计
+
+用户："检查一下编译器全局有没有未规划的东西。" 本轮只审计，没改代码。
+
+先更正续二十六的一个数：1030–1041 与 1050–1059 其实**有**发，是我正则只扫了 push(diags, Layer::…)
+而 parse.cpp / expr.cpp 走的是本地 err()/fail() 助手。改正后：文档 101 条、代码实发 79 条，
+未发的 22 条 = LNK2012 / LNK2013(墓碑) / LNK2014 / PRE3013 / WM1041 / WM2064(墓碑) / WM2065(墓碑) /
+WM2069 / WM2070–WM2082 / WM3014(墓碑)。
+
+审计出的实质问题（按危险度）：
+1. 未知 `#指令` 完全静默——scanDirectives 只认 #lang/#module/#include/#plugin/#define，没有 else。
+   直接后果：我们这几天定的 `#randseed 选取方式名` 现在写进谱面会被**悄悄吞掉**，而且不报错。
+2. `begin` 之前的动作动词被静默跳过（compileChart: `if (!afterBegin) continue;`），而文档写的是
+   "它之前不得出现动作动词"——该报错却没报。
+3. 块：只要有块就报 PRE3010 并从不遍历 block->body，块内语句整片不编；而 PRE3010 的说明是
+   "裸块不编译，带修饰词的块照编"，COMPILER §2.4 还有块三层栈设计——文档与代码两回事。
+4. reference / transform / indeVar 三个修饰词只查名字（LNK2011），语义零实现、零警告——写成
+   `<reference:hero>` 现在等于没写，还不报"未实现"。
+5. 解析器里仍写死具体功能：begin / animate / generateObject / attachComponent / removeObject 五个动词名、
+   from/to/expr 三个键、expr.cpp 里的函数 arity 表——与"解析器不含具体功能"的契约相抵。
+6. 指令位置不校验：文档要求指令区在最前（#plugin 写在中间要报错），scanDirectives 不查顺序。
+7. #lang 写什么都认；#define 只有第一条报 3003（prefabsDeclared 哨兵）。
+8. parse 的死循环保护是静默 advance() 吞一个记号，没有诊断。
+9. 宽容没进文档：元组/参数表尾逗号合法（parse.cpp:216）、$f$n 的自变量平移（167-171）。
+
+结论：真正的"未规划"集中在两类——**该报没报（静默吞）**与**文档写了代码没做（且不吭声）**。
+按优先级建议先补 1（含 #randseed 识别）与 2、3，其余可继续挂在欠账表上。
+
+v01/** 一行未改，--selftest 仍应 90/90（未重跑）。
