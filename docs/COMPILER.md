@@ -508,7 +508,7 @@ std::stable_sort(events, [](a, b){ return a.time < b.time; });
 **准确的次序只有播放阶段才有**（`randseed` 在开播那一刻才定，`PLAYER.md` §5）。
 `compare` 写了不认识的名字，链接期就报 `LNK2014`，走不到这张表。
 
-**编译器只照抄策略名，不碰种子**：`World.seedSource`（谱面那一行 `#randseed` 给的策略名，缺省 `default`）
+**编译器只照抄选取方式名，不碰种子**：`World.seedSource`（谱面那一行 `#randseed` 给的选取方式名，缺省 `default`）
 原样写进 `.wmb`——它是静态的，编译期就知道；`randseed` 的值编不出来，也不该编（`WMB.md` §1、`PREPROCESSOR.md` §3.3）。
 
 **选取在展开之后**：`[group, (a, b)][0]` 先展开成一组，再按位次取——取的是**顺序里的第几个**，
