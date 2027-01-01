@@ -27,4 +27,8 @@ const SeedSourceDef* findSeedSource(const std::string& name);
 std::uint64_t seedFromClock();
 std::uint64_t seedFromEntropy();
 
+// 开播那一刻调一次。名字查不到时退回 `default`（加载期已经报过 BIN4007，
+// 这里不再报第二遍），并把真正用到的名字写回 usedName，好让人照着复现。
+std::uint64_t takeSessionSeed(const std::string& source, std::string& usedName);
+
 } // namespace wm

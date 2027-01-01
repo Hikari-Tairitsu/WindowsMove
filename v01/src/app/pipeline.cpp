@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "compile.h"
+#include "link.h"
 #include "parse.h"
 
 namespace wm {
@@ -36,7 +37,8 @@ Loaded loadSource(const std::string& src, const std::string& name, const SymTabl
     out.readOk  = true;
     out.toks    = lex(src, out.diags);
     out.stmts   = parse(out.toks, out.diags);
-    scanDirectives(out.stmts, out.world, out.diags);
+    scanDirectives(out.stmts, out.world, out.diags);     // 链接层：约定区登记
+    scanLandmarks(out.stmts, out.world, out.diags);      // 预处理层：数 begin
     buildObjects(out.stmts, out.world, kernel, out.diags);
     checkNames(out.stmts, out.world, kernel, out.diags);
     if (out.world.beginCount == 0) {
@@ -44,6 +46,8 @@ Loaded loadSource(const std::string& src, const std::string& name, const SymTabl
              "the chart has no 'begin': it never leaves the init section");
     }
     if (errorCount(out.diags) == 0) {
+        // 预处理器出口：静态区（对象表 + 初值表）先交给缓冲区，编译段只往里添事件
+        buildInitialValues(out.world, out.prog);
         compileChart(out.stmts, out.world, kernel, out.prog, out.diags);
     }
     return out;

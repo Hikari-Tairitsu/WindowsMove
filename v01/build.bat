@@ -8,6 +8,7 @@ rem 目录就是分层（docs/PLAYER.md）：
 rem   common\   公共设施：诊断、符号表、Value（不含任何具体功能）
 rem   feature\  功能：组件模式、组件默认值、时间读法、窗口语义、动词方案
 rem   pre\      预处理器：对象表 + 名字检查（IR-0）
+rem   link\     链接器：约定区登记（单元名、选取方式名、插件与预制件声明）
 rem   parser\   解析器：词法 → 语法 → 表达式 → 编译进缓冲区（只提供接口）
 rem   buffer\   缓冲区：数据契约 + 取值查询 + .wmb 读写
 rem   render\   渲染器：把缓冲区的值搬到窗口上
@@ -29,7 +30,7 @@ if errorlevel 1 (
 if not exist "%~dp0bin" mkdir "%~dp0bin"
 
 cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX ^
-   /I"%~dp0src\common" /I"%~dp0src\feature" /I"%~dp0src\pre" /I"%~dp0src\parser" /I"%~dp0src\buffer" /I"%~dp0src\render" /I"%~dp0src\gen" /I"%~dp0src\app" ^
+   /I"%~dp0src\common" /I"%~dp0src\feature" /I"%~dp0src\pre" /I"%~dp0src\link" /I"%~dp0src\parser" /I"%~dp0src\buffer" /I"%~dp0src\render" /I"%~dp0src\gen" /I"%~dp0src\app" ^
    /Fo:"%~dp0bin\\" /Fe:"%~dp0bin\\wm01.exe" ^
    "%~dp0src\common\diag.cpp" "%~dp0src\common\sym.cpp" ^
    "%~dp0src\feature\comp.cpp" "%~dp0src\feature\defaults.cpp" "%~dp0src\feature\timeunit.cpp" ^
@@ -37,7 +38,7 @@ cl /nologo /EHsc /std:c++20 /utf-8 /W4 /WX ^
    "%~dp0src\feature\animate.cpp" "%~dp0src\feature\verbs.cpp" "%~dp0src\feature\window.cpp" ^
    "%~dp0src\parser\lex.cpp" "%~dp0src\parser\parse.cpp" ^
    "%~dp0src\parser\expr.cpp" "%~dp0src\parser\compile.cpp" ^
-   "%~dp0src\pre\pre.cpp" ^
+   "%~dp0src\pre\pre.cpp" "%~dp0src\link\link.cpp" ^
    "%~dp0src\buffer\object.cpp" "%~dp0src\buffer\exprval.cpp" ^
    "%~dp0src\buffer\buffer.cpp" "%~dp0src\buffer\wmb.cpp" "%~dp0src\buffer\wma.cpp" ^
    "%~dp0src\render\render.cpp" ^

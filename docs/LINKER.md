@@ -85,9 +85,15 @@
 一个动词落成 0..n 条动作（`WMB.md` §0.1）。所以动词表里存"归约成什么"，动作表里存
 "动作本身长什么样"——后者由内核固定，谁也不能加减种类。
 
-不在六张表里的三样：**代词表**（代词整层 v0.1 不实现）、**单元表**（`#include` 不展开，
+不在六张表里的三样：**代词表**（代词整层的形状定在 `GRAMMAR.md` §3，还没有实现）、**单元表**（`#include` 不展开，
 链接器只读入口文件）、**未解析表**（那不叫表，是错，一条条报出去就完了）。
 `enum` 型修饰词的取值域（旧写法里的 `method`）不单列一张表，作为该修饰词的一项挂在它下面。
+
+> **v0.1 落地情况**：`v01/src/link/` 已经存在，但目前只负责**约定区**（`link::scanDirectives`：
+> 指令区边界、词头认不认、`#lang` 版本、`#randseed` 的名字查不查得到、`#include` / `#plugin` / `#define`
+> 收下但只警告）。六张表本身还没搬过来：内核基础集在 `common/sym.cpp`，组件与动词方案在 `feature/`
+> （`comp.cpp` / `verbs.cpp` / `animate.cpp`），插件加载要等插件 ABI。所以这一层现在"只有一个门房"，
+> 不做合并、不发名字——那两件事留到插件与模块真的进来的时候。
 
 ## 3 · 五个判据
 
@@ -537,8 +543,10 @@ seedSources {
   `randseed` 起步的随机引擎递下去，谁要打乱谁用标准库（`std::shuffle`）办（`PREPROCESSOR.md` §3.3）
 - **v0.1 落地情况**：表在 `feature/seeds.cpp`（两档内核名 `default` / `entropy` 都在，函数是 `uint64_t()`）；
   `World::seedSource` 记下谱面选的名字（缺省 `"default"`），`#randseed` 念名字、查表、查不通报 `LNK2010`。
-  编译段目前只把名字拿在手上，`.wmb` 里还没占这一格（`WMB.md` §1），渲染器也还没开播取种子——
-  影子要等播放链路接上；那一段的剩余欠账写在 `PLAYER.md` §5
+  名字经 `pre::buildInitialValues` 进静态区（`Program::seedSource`），`.wmb` 头部那格存它（version 4，
+  `WMB.md` §1）；加载期本机不认识这个名字报 `BIN4007`，播放期 `render::play()` 一进门调
+  `takeSessionSeed` **一次**、打一行 `[seed] 值 (名字)`。还欠一件：还没有谁按这颗种子洗牌
+  （`compare: random` 与代词整层未落地，`PLAYER.md` §5 末尾）
 
 ## 6 · 边界上的两个实例
 

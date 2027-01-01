@@ -119,7 +119,7 @@ struct VerbCall {
 | 原来在 | 现在在 |
 | --- | --- |
 | `common/comp.*`（四张组件模式表） | `feature/comp.*` |
-| `parser/compile.cpp` 的 `buildInits`（硬编码默认值与拆包） | `feature/defaults.*` |
+| `parser/compile.cpp`（硬编码默认值与拆包） | `feature/defaults.*`，然后整个函数搬到 `pre::buildInitialValues` |
 | `parser/compile.cpp` 的 `unitLen` / `clockOf` 后半（读 `origin` / `bpm` / `unit`） | `feature/timeunit.*` |
 | `parser/compile.cpp` 的 `compileWindowOp`（三个窗口动词） | `feature/verbs.*` |
 | `render/render.cpp` 的 `rectOf` / `readWant` | `feature/window.*` |

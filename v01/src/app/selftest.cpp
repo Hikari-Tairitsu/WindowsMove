@@ -1,6 +1,7 @@
 #include "selftest.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -10,6 +11,7 @@
 #include "diag.h"
 #include "pipeline.h"
 #include "render.h"
+#include "seeds.h"
 #include "wmb.h"
 #include "wma.h"
 
@@ -460,6 +462,19 @@ begin
 )A", "selftest:seed", kernel);
         t.truth("#randseed entropy is accepted and recorded",
                 errorCount(seedOk.diags) == 0 && seedOk.world.seedSource == "entropy");
+        t.truth("the source name reaches the static area",
+                seedOk.prog.seedSource == "entropy");
+
+        {
+            // 开播那一刻取一次：名字不认得时退回 default，并把真正用的名字报回来
+            std::string used;
+            const std::uint64_t seed = takeSessionSeed("nosuchsource", used);
+            t.truth("an unknown source falls back to default at playback", used == "default");
+            t.truth("a session seed is a real 64-bit value", seed != 0);
+            std::string used2;
+            const std::uint64_t seed2 = takeSessionSeed("entropy", used2);
+            t.truth("a named source reports itself", used2 == "entropy" && seed2 != 0);
+        }
 
         const Loaded seedDefault = loadSource(R"A(
 #lang 1
@@ -598,6 +613,9 @@ selfGenerate(900ms) => card.window
                        static_cast<double>(L.prog.events.size()));
                 t.near("inits survive", static_cast<double>(back.inits.size()),
                        static_cast<double>(L.prog.inits.size()));
+                // 选取方式名走头部一格：名字进文件，种子值不进
+                t.truth("seed source survives the file", back.seedSource == L.prog.seedSource);
+                t.truth("seed value is not in the static area", L.prog.seedSource == "default");
 
                 bool initsSame = back.inits.size() == L.prog.inits.size();
                 if (initsSame) {

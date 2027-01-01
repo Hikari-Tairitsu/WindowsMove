@@ -2,7 +2,6 @@
 #include "emit.h"
 #include "expr.h"
 
-#include "defaults.h"
 #include "modifier.h"
 #include "timeunit.h"
 #include "verbs.h"
@@ -241,15 +240,6 @@ void runVerbPlan(const Stmt& s, const World& world, const SymTable& sym, Program
 void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
                  Program& prog, std::vector<Diag>& diags, bool afterBegin, const Ctx& ctx);
 
-// 初值表：每个对象此刻的样子。组件参数长什么样、默认值多少、元组怎么拆，
-// 全在 feature/defaults.cpp 的叶子表里——解析器只照顺序抄进缓冲区。
-void buildInits(const World& world, Program& prog) {
-    for (const ObjectDef& o : world.objects) {
-        std::vector<InitEntry> vals = initialValues(o);
-        for (InitEntry& e : vals) prog.inits.push_back(std::move(e));
-    }
-}
-
 // 一段语句（文件层，或某个块体）。`afterBegin` 说谱面段开始了没有；
 // `ctx` 是外面几层块头定下的默认值。
 void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
@@ -340,9 +330,8 @@ void compileBody(const std::vector<Stmt>& stmts, const World& world, const SymTa
 
 void compileChart(const std::vector<Stmt>& stmts, const World& world, const SymTable& sym,
                   Program& prog, std::vector<Diag>& diags) {
-    prog.objects = world.objects;
-    buildInits(world, prog);
-
+    // 静态区（对象表与初值表）由预处理器出口交过来（`pre::buildInitialValues`）；
+    // 编译段只往里添事件，不动对象与初值——它算的是"什么时候变成什么"。
     compileBody(stmts, world, sym, prog, diags, false, Ctx{});
 
     // 事件按时刻排；同一刻保持书写顺序（顺序就是语义，不去猜依赖）

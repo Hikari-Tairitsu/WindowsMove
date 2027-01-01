@@ -84,6 +84,11 @@ struct Program {
     std::vector<InitEntry> inits;
     std::vector<Track>     tracks;
     std::vector<Event>     events;
+    // 约定区 `#randseed` 定下的**选取方式名**（静态、随谱面走）。
+    // 注意这里没有种子值：值是渲染器开播那一刻才生出来的，谱面写不了、也不进文件
+    // （docs/LINKER.md §5.11、docs/PLAYER.md §5）。v0.1 里还没有谁按它洗牌，
+    // 但"取一次、记下来"这件事已经在了。
+    std::string            seedSource = "default";
 };
 
 // 某一刻整张谱面的样子：路径 -> 值。初值打底，事件按时刻、同刻按书写顺序覆盖

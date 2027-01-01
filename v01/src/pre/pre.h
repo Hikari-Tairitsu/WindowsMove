@@ -16,6 +16,8 @@
 
 namespace wm {
 
+struct Program;
+
 struct World {
     std::vector<ObjectDef> objects;
     int                    nextId = 0;      // 编号顺序发放、不复用
@@ -28,8 +30,8 @@ struct World {
     ObjectDef*       find(std::string_view name);
 };
 
-// 第一遍：指令与界标（#lang / #module / #randseed / begin 的位置）
-void scanDirectives(const std::vector<Stmt>& stmts, World& world, std::vector<Diag>& diags);
+// 第一遍：界标（`begin` 的位置）
+void scanLandmarks(const std::vector<Stmt>& stmts, World& world, std::vector<Diag>& diags);
 
 // 第二遍：初始化段建对象、挂组件、发编号
 void buildObjects(const std::vector<Stmt>& stmts, World& world, const SymTable& sym,
@@ -38,5 +40,10 @@ void buildObjects(const std::vector<Stmt>& stmts, World& world, const SymTable& 
 // 第三遍：所有语句的名字检查（动词、修饰词、宾语路径）
 void checkNames(const std::vector<Stmt>& stmts, World& world, const SymTable& sym,
                 std::vector<Diag>& diags);
+
+// 出口：把对象表的初值抄成缓冲区的静态区（docs/PLAYER.md §2、§4.1）。
+// 组件参数长什么样、默认值多少、元组怎么拆，全在 feature/defaults.cpp 的叶子表里；
+// 这一步只照顺序抄，不算时间、不排事件——那是编译段的事。
+void buildInitialValues(const World& world, Program& prog);
 
 } // namespace wm

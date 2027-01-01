@@ -39,4 +39,15 @@ const SeedSourceDef* findSeedSource(const std::string& name) {
     return nullptr;
 }
 
+std::uint64_t takeSessionSeed(const std::string& source, std::string& usedName) {
+    const SeedSourceDef* def = findSeedSource(source);
+    if (!def) {
+        def = findSeedSource("default");
+        usedName = "default";
+    } else {
+        usedName = def->name;
+    }
+    return def->get();
+}
+
 } // namespace wm

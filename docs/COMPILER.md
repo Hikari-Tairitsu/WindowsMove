@@ -573,7 +573,7 @@ std::stable_sort(events, [](a, b){ return a.time < b.time; });
 | 表 | 一条长什么样 | 谁写 | 谁读 |
 | --- | --- | --- | --- |
 | `objects` | `name` / `id` / 组件名单 | 预处理器造，编译段整表拷进来 | 渲染器（谁知道有 `window`） |
-| `inits` | `path → Val`，外加 `fromChart` | 预处理器出口前按 `feature/defaults.cpp` 的叶子表补齐（v0.1 仍在 `parser/compile.cpp` 的 `buildInits`） | 缓冲区（初值打底）、生成器 |
+| `inits` | `path → Val`，外加 `fromChart` | 预处理器出口前按 `feature/defaults.cpp` 的叶子表补齐（`pre::buildInitialValues`，v0.1 已经在预处理层） | 缓冲区（初值打底）、生成器 |
 | `tracks` | `object` / `param` / `start` / `end` / `kind` / `from,to` / `expr` | `compileAnimate` | 缓冲区（`trackValue`）、生成器 |
 | `events` | `time` / `kind` / `track` 或 `path+value` 或 `object` | `compileAnimate`、`emitSet`、`emitSpawn` | 缓冲区（`sampleAt`） |
 

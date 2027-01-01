@@ -19,6 +19,7 @@
 #include "pipeline.h"
 #include "render.h"
 #include "selftest.h"
+#include "seeds.h"
 #include "pre.h"
 #include "sym.h"
 #include "wmb.h"
@@ -482,6 +483,13 @@ int main(int argc, char** argv) {
         std::vector<wm::Diag> diags;
         if (!wm::readWmb(path, kernel, prog, diags)) {
             printDiags(path, diags);
+            return 1;
+        }
+        // 谱面声明的选取方式名在 .wmb 里，是本机得提供的一档。
+        // 名字查不到就是"这个播放器没有那档"，加载期报 BIN4007（docs/ERRORS.md）
+        if (!wm::findSeedSource(prog.seedSource)) {
+            std::printf("%s: error BIN4007: this build has no seed source '%s'\n",
+                        path.c_str(), prog.seedSource.c_str());
             return 1;
         }
         if (isDump) {

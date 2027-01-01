@@ -10,9 +10,10 @@ namespace wm {
 
 namespace {
 
+// 4 = 头部加一格：`#randseed` 的选取方式名（种子值仍然不进文件）
 // 3 = 初值带类型（数 / 布尔 / 字符串）；事件表一张表装 track / set / spawn，
 //     窗口动作表取消（绑定就是赋值）
-constexpr std::uint32_t kVersion = 3;
+constexpr std::uint32_t kVersion = 4;
 
 std::uint32_t kindCode(ValKind k) {
     switch (k) {
@@ -104,6 +105,8 @@ bool writeWmb(const std::string& path, const Program& prog, std::vector<Diag>& d
     Writer w{f, diags};
     std::fwrite("WMB1", 1, 4, f);
     w.u32(kVersion);
+    // 头部最后一格：选取方式名。只存名字，不存种子值——值是开播那一刻才有的
+    w.str(prog.seedSource);
 
     // 字符串表：把所有要写出去的名字先攒成一张表，后面只写下标
     std::vector<std::string> strings;
@@ -219,6 +222,14 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
         return false;
     }
 
+    // 头部最后一格：选取方式名（种子值不在文件里）
+    std::string seedSource;
+    if (!r.str(seedSource)) {
+        std::fclose(f);
+        push(diags, Layer::bin, Level::error, 4006, 0, 0, "truncated header");
+        return false;
+    }
+
     std::uint32_t count = 0;
     std::vector<std::string> strings;
     if (!r.u32(count)) { std::fclose(f); push(diags, Layer::bin, Level::error, 4006, 0, 0, "truncated string table"); return false; }
@@ -229,6 +240,7 @@ bool readWmb(const std::string& path, const SymTable& sym, Program& prog, std::v
     }
 
     prog = Program{};
+    prog.seedSource = std::move(seedSource);
     auto sref = [&strings](std::uint32_t idx) {
         return idx < strings.size() ? strings[idx] : std::string();
     };

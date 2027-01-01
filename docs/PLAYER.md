@@ -79,9 +79,10 @@
 
 跨段不变量：**预处理出口处，被静态引用的对象已全部就位。**
 
-> v0.1 现状：`pre/pre.*` 就是这一层（`scanDirectives` / `buildObjects` / `checkNames` 三遍），
-> 组织的顺序写在 `app/pipeline.cpp` 里。三遍里的 `scanDirectives` 读的是**约定区**，那一段
-> 设计上归链接器（`LINKER.md` §2），只是 `link/` 还没建，暂住在这里。它交出的对象表放在 `buffer/object.h`（`ObjectDef`），
+> v0.1 现状：`pre/pre.*` 是这一层（`scanLandmarks` / `buildObjects` / `checkNames` 三遍 +
+> 出口的 `buildInitialValues`），组织的顺序写在 `app/pipeline.cpp` 里。约定区那一遍已经搬到
+> `link/link.cpp`（`link::scanDirectives`，`LINKER.md` §2），预处理器只剩"数 `begin`"。
+> 它交出的对象表放在 `buffer/object.h`（`ObjectDef`），
 > 解析器与缓冲区都读这一份定义，谁也不需要 include 谁。
 
 ---
@@ -128,8 +129,9 @@ valAt(frame, path)            某个参数现在是什么（数 / 布尔 / 字�
 programDuration(static)       这份谱面多长
 ```
 
-**静态区里没有 `randseed`**：它是播放期才选定的（§5）。把它编进 `.wmb`，等于把某一次播放的结果钉死——
-同一份谱面每次播都一样，"随机"就名不副实了。
+**静态区里没有 `randseed` 的值**：值是播放期才生出来的（§5）。把它编进 `.wmb`，等于把某一次播放的结果钉死——
+同一份谱面每次播都一样，"随机"就名不副实了。**但静态区里有它的选取方式名**（`Program::seedSource`，
+写在 `.wmb` 头部那一格，`WMB.md` §1）：名字是谱面写死的，值不是。
 
 ### 4.2 动态区在渲染器里，不在这里
 
@@ -156,8 +158,14 @@ programDuration(static)       这份谱面多长
 - **种子值不是谱面写的，也不进 `.wmb`**：同一份 `.wmb` 播两次，随机结果本来就可以不同；想复现，
   就记住这一次的种子（`PREPROCESSOR.md` §3.3）
 - **选取方式名进 `.wmb`**，所以播放端必须认识它：本机没装提供这个选取方式的插件，是加载期的错
-  （`.wmb` 与插件对不上那一类，码待定），不在播起来之后才失败
+  `BIN4007`（`.wmb` 与插件对不上那一类），不在播起来之后才失败。加载期查一次就够，播放期不再问第二遍：
+  `takeSessionSeed` 查不到名字时退回 `default`，不重复报错
 - **只取一次**：取两次就是两颗种子，等于没有种子；重播不重取，重播就是新的一次播放
+
+> v0.1 落地情况：`RenderInput::seedSource` 从 `Program::seedSource` 来，`render::play()` 一进门就调
+> `takeSessionSeed` 一次，并打出 `[seed] <值> (<选取方式名>)` 一行——**"记下这次种子"就是这一行**，
+> 没有别的入口。此刻还没有谁按它洗牌（`compare: random` 与代词都还没实现），所以这颗种子只被取出、报出，
+> 未被使用。`playHeadless`（控制台逐帧、采样表播放）不取种子：它演示的是"值长什么样"，不涉及随机。
 - **打乱用它起步的引擎，算法不归内核**：把 `randseed` 播进一个 `std::mt19937_64`，谁要打乱谁拿它
   过 `std::shuffle`——`compare: random` 的组、插件自己的随机都走这条路。语言层与内核都不规定洗牌算法，
   只要求"**从这颗种子起**"，否则同一份谱面重播就解释不通
