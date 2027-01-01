@@ -117,8 +117,9 @@ bool parseClock(Parser& p, const Modifier& m);
 - 往下走就调 `proceed()`：交给链的下一环，最后一环落到常规分派
 - 自己吃完整句就**不调** `proceed()`，直接返回 `true`（游标必须在收口）
 - 放手就返回 `false`，让常规路径接手（此时游标可以不干净，解析器会从头丢这一句）
+- **`proceed()` 返回之后你还在栈上**，可以接着办事——那一段就是你的"收尾"（§3.6 D 骨架）
 
-### 3.6 三个骨架
+### 3.6 四个骨架
 
 **A. 只记基准，其余照常**（`clock` 就是这一类）：
 
@@ -126,8 +127,8 @@ bool parseClock(Parser& p, const Modifier& m);
 bool parseClock(Parser& p, const Modifier& m) {
     ObjId who = p.lookupObject(m.value.text);   // <clock:hero> 里的 hero
     if (!who) return p.diag(WM2061, m.where), false;
-+
-    return p.proceed();                         // 余下部分按常规处理，返回是否吃到收口
+    p.setTimeBase(who);                          // 本条语句的换算基准
+    return p.proceed();                          // 往下交：下一环，或常规分派
 }
 ```
 
@@ -136,7 +137,7 @@ bool parseClock(Parser& p, const Modifier& m) {
 ```cpp
 bool parseTransform(Parser& p, const Modifier& m) {
     auto [from, to] = m.value.pair;              // 链接期已判过名字存在
-    p.setRelative(from, to);                      // 相对性 = 同名参数逐层对应
+    p.setRelative(from, to);                     // 相对性 = 同名参数逐层对应
     return p.proceed();
 }
 ```
@@ -152,6 +153,20 @@ bool parseTimeline(Parser& p, const Modifier& m) {
     return true;                                  // 已到收口
 }
 ```
+
+**D. 前后包裹**（整段之前插一条、之后补一条——`proceed()` 返回后你还在栈上）：
+
+```cpp
+bool parseWrap(Parser& p, const Modifier& m) {
+    p.emitTrack(...);                             // 之前：这一句之前
+    if (!p.proceed()) return false;               // 下一环没认领 → 这句不成立，收尾也别做
+    p.emitTrack(...);                             // 之后：等下一环读完、整句收口了再补
+    return p.atStatementEnd();
+}
+```
+
+三条：收尾只在 `proceed()` 返回 `true` 时做；收尾只能追加动作、不许改已交出去的动作；
+收尾排在后面靠的是**到达顺序**，不是时刻更大（`COMPILER.md` §2.3.6）。
 
 ### 3.7 代理不负责"值怎么用"
 
